@@ -113,10 +113,14 @@ export async function recalculateOrderPaymentStatus(
     updateData.payment_method = latestPaymentMethod
   }
 
-  await supabase
+  const { error: orderUpdateErr } = await supabase
     .from('orders')
     .update(updateData)
     .eq('id', orderId)
+
+  if (orderUpdateErr) {
+    console.error('[recalculateOrderPaymentStatus] Failed to update orders:', orderUpdateErr.message)
+  }
 
   return { netPaid, paymentStatus, outstanding, latestPaymentMethod }
 }
@@ -155,7 +159,7 @@ export async function recordOrderPayment(params: RecordPaymentParams): Promise<P
   // 1. Fetch order
   const { data: order, error: orderErr } = await supabase
     .from('orders')
-    .select('id, order_number, customer_id, grand_total, amount_paid, payment_status, status')
+    .select('id, order_number, customer_id, grand_total, amount_paid, payment_status, status, order_date, payment_method')
     .eq('id', orderId)
     .eq('business_id', businessId)
     .single()
@@ -293,6 +297,27 @@ export async function recordOrderPayment(params: RecordPaymentParams): Promise<P
       payTxId = postRes?.transactionId || null
     } catch (jErr: any) {
       console.warn('[recordOrderPayment] Journal posting warning:', jErr?.message)
+    }
+  }
+
+  // 3b. Legacy Baseline Guard: preserve prior amount_paid if order_payments had no rows yet
+  if (currentPaid > 0) {
+    const { count: existingPayCount, error: countErr } = await supabase
+      .from('order_payments')
+      .select('id', { count: 'exact', head: true })
+      .eq('order_id', order.id)
+
+    if (!countErr && existingPayCount === 0) {
+      await supabase.from('order_payments').insert({
+        business_id: businessId,
+        order_id: order.id,
+        date: String(order.order_date || resolvedDateOnly).split('T')[0],
+        amount: currentPaid,
+        payment_method: order.payment_method || 'Pembayaran Awal',
+        notes: `Saldo Pembayaran Awal #${order.order_number} (Data Historis)`,
+        payment_kind: 'payment',
+        created_at: order.order_date || resolvedIsoDate
+      })
     }
   }
 

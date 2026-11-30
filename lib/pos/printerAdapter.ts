@@ -487,6 +487,13 @@ export interface ReceiptLoyaltyInfo {
   currentBalance?: number
 }
 
+export interface PriorOrderSettlementReceiptLine {
+  orderNumber: string
+  previousBalance: number
+  paidAmount: number
+  remainingBalance: number
+}
+
 export interface ReceiptData {
   businessName: string
   businessAddress?: string
@@ -527,6 +534,8 @@ export interface ReceiptData {
   originalOrderNumber?: string
   returnReason?: string
   refundBreakdown?: Array<{ method: string; amount: number }>
+  priorOrderSettlements?: PriorOrderSettlementReceiptLine[]
+  totalCustomerRemainingDebt?: number
 }
 
 export interface PrintResult {
@@ -791,6 +800,39 @@ export function generateReceiptHtml(receipt: ReceiptData, paperSize?: PaperSize)
     `
     : ''
 
+  const totalCustomerDebtHtml = receipt.totalCustomerRemainingDebt !== undefined
+    ? `
+      <div style="display: flex; justify-content: space-between; margin-bottom: 2px;">
+        <span>TOTAL SISA PIUTANG:</span>
+        <span>${receipt.totalCustomerRemainingDebt.toLocaleString('id-ID')}</span>
+      </div>
+    `
+    : ''
+
+  const priorSettlements = Array.isArray(receipt.priorOrderSettlements) ? receipt.priorOrderSettlements : []
+  const priorSettlementPaidSum = priorSettlements.reduce((sum, s) => sum + Number(s.paidAmount || 0), 0)
+  const priorSettlementsHtml = priorSettlements.length > 0
+    ? `
+      <div class="divider"></div>
+      <div style="margin: 4px 0;">
+        <div style="margin-bottom: 2px;">TAGIHAN NOTA LAMA (${priorSettlements.length}):</div>
+        ${priorSettlements.map((s) => {
+          const statusTag = s.remainingBalance <= 0 ? 'LUNAS' : 'CICIL'
+          return `
+            <div style="display: flex; justify-content: space-between; margin-bottom: 1px; gap: 4px;">
+              <span style="word-break: break-all;">#${escapeHtml(s.orderNumber)} (${statusTag})</span>
+              <span style="white-space: nowrap;">${Number(s.paidAmount || 0).toLocaleString('id-ID')}</span>
+            </div>
+          `
+        }).join('')}
+        <div style="display: flex; justify-content: space-between; font-size: 1.1em; border-top: 1px dashed #000; padding-top: 3px; margin-top: 3px;">
+          <span>TOTAL GABUNGAN:</span>
+          <span>${(receipt.grandTotal + priorSettlementPaidSum).toLocaleString('id-ID')}</span>
+        </div>
+      </div>
+    `
+    : ''
+
   const defaultFooterNote = 'Terima kasih atas kunjungan Anda!\nBarang yang sudah dibeli tidak dapat ditukar/dikembalikan.'
   const footerNoteContent = escapeHtml(receipt.note || defaultFooterNote).replace(/\n/g, '<br>')
 
@@ -970,6 +1012,8 @@ export function generateReceiptHtml(receipt: ReceiptData, paperSize?: PaperSize)
       </div>
     </div>
 
+    ${priorSettlementsHtml}
+
     <div class="divider"></div>
 
     <!-- Detail Pembayaran & Piutang -->
@@ -980,6 +1024,7 @@ export function generateReceiptHtml(receipt: ReceiptData, paperSize?: PaperSize)
       </div>
       ${cashDetailsHtml}
       ${outstandingHtml}
+      ${totalCustomerDebtHtml}
     </div>
 
     ${orderNoteHtml}
@@ -1197,6 +1242,19 @@ export function encodeReceiptToEscPos(receipt: ReceiptData, paperSize?: PaperSiz
   // Grand Total (Normal text for sharp thermal clarity)
   writeText(padColumns('TOTAL:', receipt.grandTotal.toLocaleString('id-ID')))
 
+  // Prior Order Settlements (Nota Berjalan Piutang)
+  const priorList = Array.isArray(receipt.priorOrderSettlements) ? receipt.priorOrderSettlements : []
+  if (priorList.length > 0) {
+    const priorPaidSum = priorList.reduce((sum, s) => sum + Number(s.paidAmount || 0), 0)
+    writeText(divider + '\n')
+    writeText(`TAGIHAN NOTA LAMA (${priorList.length}):\n`)
+    for (const s of priorList) {
+      const statusTag = s.remainingBalance <= 0 ? 'LUNAS' : 'CICIL'
+      writeText(padColumns(`#${s.orderNumber} (${statusTag})`, Number(s.paidAmount || 0).toLocaleString('id-ID')))
+    }
+    writeText(padColumns('TOTAL GABUNGAN:', (receipt.grandTotal + priorPaidSum).toLocaleString('id-ID')))
+  }
+
   // Divider
   writeText(divider + '\n')
 
@@ -1213,6 +1271,9 @@ export function encodeReceiptToEscPos(receipt: ReceiptData, paperSize?: PaperSiz
     writeText(padColumns('SISA PIUTANG:', receipt.outstandingAmount.toLocaleString('id-ID')))
   } else if (receipt.paymentStatus === 'paid' || (receipt.amountPaid !== undefined && (receipt.outstandingAmount || 0) <= 0.01)) {
     writeText(padColumns('STATUS:', 'LUNAS'))
+  }
+  if (receipt.totalCustomerRemainingDebt !== undefined) {
+    writeText(padColumns('TOTAL SISA PIUTANG:', receipt.totalCustomerRemainingDebt.toLocaleString('id-ID')))
   }
 
   // 7. Catatan Global Pesanan (Moved to bottom below payment details)

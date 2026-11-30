@@ -163,3 +163,117 @@ export function generateQuickCashChips(target: number): number[] {
 
   return chips.slice(0, 4)
 }
+
+export interface PriorDebtInput {
+  id: string
+  order_number: string
+  order_date?: string
+  remaining_balance: number
+}
+
+export interface TenderSliceInput {
+  account_id?: string
+  payment_method_account_id?: string
+  account_code?: string
+  account_name?: string
+  method: 'cash' | 'bank' | 'qris'
+  is_cash?: boolean
+  amount: number
+  cash_received?: number
+  change_amount?: number
+  reference_number?: string
+  notes?: string
+}
+
+export interface AllocatedPriorOrderResult<T extends TenderSliceInput = TenderSliceInput> {
+  order_id: string
+  order_number: string
+  order_date?: string
+  previous_balance: number
+  allocated_amount: number
+  remaining_after: number
+  payments: T[]
+}
+
+/**
+ * Allocates multi-tender payment lines across prior unpaid orders (FIFO: oldest first)
+ * and assigns any leftover funds to the current new POS order.
+ */
+export function allocatePaymentFifoWaterfall<T extends TenderSliceInput>(params: {
+  priorOrders: PriorDebtInput[]
+  newOrderTotal: number
+  tenderPayments: T[]
+}): {
+  priorAllocations: AllocatedPriorOrderResult<T>[]
+  totalPriorAllocated: number
+  newOrderAmountPaid: number
+  newOrderPayments: T[]
+} {
+  const { priorOrders, newOrderTotal, tenderPayments } = params
+
+  // Mutable remaining pool per tender line
+  const pools = tenderPayments
+    .map((p) => ({
+      template: p,
+      remaining: Math.max(0, Math.round(Number(p.amount) || 0))
+    }))
+    .filter((p) => p.remaining > 0)
+
+  const consumeFromPools = (needed: number): { taken: number; slices: T[] } => {
+    let left = Math.max(0, Math.round(needed))
+    let taken = 0
+    const slices: T[] = []
+
+    for (const pool of pools) {
+      if (left <= 0) break
+      if (pool.remaining <= 0) continue
+
+      const take = Math.min(left, pool.remaining)
+      pool.remaining -= take
+      left -= take
+      taken += take
+
+      slices.push({
+        ...pool.template,
+        amount: take,
+        cash_received: take,
+        change_amount: 0
+      })
+    }
+
+    return { taken, slices }
+  }
+
+  const priorAllocations: AllocatedPriorOrderResult<T>[] = []
+  let totalPriorAllocated = 0
+
+  for (const po of priorOrders) {
+    const prevBal = Math.max(0, Math.round(Number(po.remaining_balance) || 0))
+    if (prevBal <= 0) continue
+
+    const { taken, slices } = consumeFromPools(prevBal)
+    totalPriorAllocated += taken
+
+    priorAllocations.push({
+      order_id: po.id,
+      order_number: po.order_number,
+      order_date: po.order_date,
+      previous_balance: prevBal,
+      allocated_amount: taken,
+      remaining_after: Math.max(0, prevBal - taken),
+      payments: slices
+    })
+  }
+
+  // Remaining tender pools go toward the new order (up to newOrderTotal)
+  const { taken: newOrderAmountPaid, slices: newOrderPayments } = consumeFromPools(
+    Math.max(0, Math.round(newOrderTotal))
+  )
+
+  return {
+    priorAllocations,
+    totalPriorAllocated,
+    newOrderAmountPaid,
+    newOrderPayments
+  }
+}

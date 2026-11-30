@@ -1,5 +1,5 @@
 // ShapeUp POS Unified Receipt Data Builder (Single Source of Truth)
-import { ReceiptData, ReceiptItem, ReceiptLoyaltyInfo, PaperSize } from './printerAdapter'
+import { ReceiptData, ReceiptItem, ReceiptLoyaltyInfo, PaperSize, PriorOrderSettlementReceiptLine } from './printerAdapter'
 import { getStoredReceiptSettings, ReceiptSettings } from './receiptSettings'
 import { formatDisplayDate, DEFAULT_TIMEZONE } from '@/lib/timeUtils'
 import { base64ToUint8Array } from './imageDither'
@@ -15,6 +15,8 @@ export interface ReceiptBuildOptions {
   paperSize?: PaperSize
   cashReceived?: number
   changeAmount?: number
+  priorOrderSettlements?: PriorOrderSettlementReceiptLine[]
+  totalCustomerRemainingDebt?: number
 }
 
 /**
@@ -122,12 +124,17 @@ export function buildReceiptDataFromOrder(order: any, options: ReceiptBuildOptio
   const effectivePayments = options.payments || order.payments || raw.payments || []
   if (Array.isArray(effectivePayments) && effectivePayments.length > 0) {
     const cashPay = effectivePayments.slice().reverse().find(
-      (p: any) => (p.payment_kind === 'payment' || !p.payment_kind) &&
-                  (String(p.payment_method).toLowerCase() === 'cash' || String(p.payment_method).toLowerCase() === 'tunai')
+      (p: any) => {
+        const kindOk = p.payment_kind === 'payment' || !p.payment_kind
+        const m = String(p.payment_method || p.method || '').toLowerCase()
+        return kindOk && (m === 'cash' || m === 'tunai')
+      }
     )
     if (cashPay) {
-      cashReceived = Number(cashPay.cash_received || cashPay.amount || cashReceived || 0)
-      changeAmount = Number(cashPay.change_amount || changeAmount || 0)
+      const sliceCashRec = Number(cashPay.cash_received || cashPay.amount || 0)
+      const sliceChange = Number(cashPay.change_amount || 0)
+      cashReceived = Math.max(sliceCashRec, Number(cashReceived || 0))
+      changeAmount = Math.max(sliceChange, Number(changeAmount || 0))
     }
   }
 
@@ -149,6 +156,14 @@ export function buildReceiptDataFromOrder(order: any, options: ReceiptBuildOptio
     candidateReconciledFrom.toUpperCase() !== String(effectiveOrderNumber).toUpperCase()
       ? candidateReconciledFrom
       : undefined
+
+  const resolvedPriorSettlements =
+    options.priorOrderSettlements ||
+    (Array.isArray(raw.prior_order_settlements) ? raw.prior_order_settlements : undefined)
+  const resolvedTotalCustomerDebt =
+    options.totalCustomerRemainingDebt !== undefined
+      ? options.totalCustomerRemainingDebt
+      : (typeof raw.total_customer_remaining_debt === 'number' ? raw.total_customer_remaining_debt : undefined)
 
   return {
     businessName: settings.storeName || businessName,
@@ -178,6 +193,8 @@ export function buildReceiptDataFromOrder(order: any, options: ReceiptBuildOptio
     amountPaid: amountPaid,
     outstandingAmount: outstandingAmount,
     paymentStatus: paymentStatus,
+    priorOrderSettlements: resolvedPriorSettlements,
+    totalCustomerRemainingDebt: resolvedTotalCustomerDebt,
     note: settings.footerNote || undefined,
     orderNote: extractedNote || undefined,
     paperSize: options.paperSize || settings.paperSize || '58mm',

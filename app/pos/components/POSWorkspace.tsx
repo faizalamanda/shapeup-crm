@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
 import { parseProductSearchQuery, scoreProductMatch } from '@/lib/productSearchHelper'
 import VariantSelectorModal from './VariantSelectorModal'
-import CashPaymentModal, { type PaymentResult } from './CashPaymentModal'
+import CashPaymentModal, { type PaymentResult, type PriorUnpaidOrder } from './CashPaymentModal'
 import { getPosTendersCache, setPosTendersCache, type POSTender } from '@/lib/pos/tenderResolver'
 import ReceiptPreviewModal from './ReceiptPreviewModal'
 import PaymentSuccessView from './PaymentSuccessView'
@@ -138,6 +138,102 @@ export default function POSWorkspace({
   const [cart, setCart] = useState<any[]>([])
   const [salesType, setSalesType] = useState<PosSalesType>(() => (posMode.mode === 'fnb' ? 'dine_in' : 'basic'))
   const [selectedCustomer, setSelectedCustomer] = useState<any | null>(null)
+  const [customerUnpaidOrders, setCustomerUnpaidOrders] = useState<PriorUnpaidOrder[]>([])
+
+  const readOfflineCachedReceivables = useCallback((custId: string, custName: string | undefined, bizId: string): PriorUnpaidOrder[] => {
+    if (typeof window === 'undefined' || !bizId || !custId) return []
+    try {
+      const raw = sessionStorage.getItem(`su_pos_order_history_${bizId}`)
+      if (!raw) return []
+      const parsed = JSON.parse(raw)
+      if (!Array.isArray(parsed)) return []
+      const normName = (custName || '').trim().toLowerCase()
+      return parsed
+        .filter((o: any) => {
+          if (!o || !o.id || String(o.id).startsWith('offline-')) return false
+          if (o.status === 'cancelled' || o.status === 'pending') return false
+          if (o.payment_status !== 'unpaid' && o.payment_status !== 'partial') return false
+          const rem = Math.max(0, Math.round(Number(o.grand_total || 0) - Number(o.amount_paid || 0)))
+          if (rem <= 0) return false
+          if (o.customer_id && o.customer_id === custId) return true
+          const ordCustName = String(o.customer?.name || o.customer_name || '').trim().toLowerCase()
+          return Boolean(normName && ordCustName && ordCustName === normName)
+        })
+        .map((o: any) => {
+          const grandTotal = Math.max(0, Math.round(Number(o.grand_total || 0)))
+          const amountPaid = Math.max(0, Math.round(Number(o.amount_paid || 0)))
+          return {
+            id: o.id,
+            order_number: o.order_number || o.id,
+            order_date: o.order_date || o.created_at,
+            grand_total: grandTotal,
+            amount_paid: amountPaid,
+            remaining_balance: Math.max(0, grandTotal - amountPaid),
+            payment_status: o.payment_status || 'unpaid',
+            source_platform: o.source_platform || 'POS'
+          }
+        })
+        .sort((a, b) => new Date(a.order_date).getTime() - new Date(b.order_date).getTime())
+    } catch {
+      return []
+    }
+  }, [])
+
+  const fetchCustomerReceivables = useCallback(async (custId?: string | null, custName?: string, targetBizId?: string) => {
+    const bizId = targetBizId || activeBusiness?.id || businessId
+    if (!custId || custId === 'guest' || !bizId) {
+      setCustomerUnpaidOrders([])
+      return
+    }
+    try {
+      const res = await fetch(
+        `/api/pos/customer-receivables?customer_id=${encodeURIComponent(custId)}&business_id=${encodeURIComponent(bizId)}`,
+        { headers: { 'x-business-id': bizId } }
+      )
+      const data = res.ok ? await res.json().catch(() => null) : null
+      if (data?.success && Array.isArray(data.unpaidOrders)) {
+        setCustomerUnpaidOrders(data.unpaidOrders)
+      } else {
+        setCustomerUnpaidOrders(readOfflineCachedReceivables(custId, custName, bizId))
+      }
+    } catch {
+      setCustomerUnpaidOrders(readOfflineCachedReceivables(custId, custName, bizId))
+    }
+  }, [activeBusiness?.id, businessId, readOfflineCachedReceivables])
+
+  // Silent non-blocking prefetch of customer's unpaid/partial orders (Zero-Clutter AR Carry-Forward)
+  useEffect(() => {
+    let cancelled = false
+    const custId = selectedCustomer?.id
+    const custName = selectedCustomer?.name
+    const bizId = activeBusiness?.id || businessId
+    if (!custId || custId === 'guest' || !bizId) {
+      setCustomerUnpaidOrders([])
+      return
+    }
+    void (async () => {
+      try {
+        const res = await fetch(
+          `/api/pos/customer-receivables?customer_id=${encodeURIComponent(custId)}&business_id=${encodeURIComponent(bizId)}`,
+          { headers: { 'x-business-id': bizId } }
+        )
+        const data = res.ok ? await res.json().catch(() => null) : null
+        if (cancelled) return
+        if (data?.success && Array.isArray(data.unpaidOrders)) {
+          setCustomerUnpaidOrders(data.unpaidOrders)
+        } else {
+          setCustomerUnpaidOrders(readOfflineCachedReceivables(custId, custName, bizId))
+        }
+      } catch {
+        if (!cancelled) {
+          setCustomerUnpaidOrders(readOfflineCachedReceivables(custId, custName, bizId))
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [selectedCustomer?.id, selectedCustomer?.name, activeBusiness?.id, businessId, readOfflineCachedReceivables])
 
   // Sync default salesType when business posMode changes (F&B -> dine_in, Retail/Print -> basic)
   useEffect(() => {
@@ -474,9 +570,12 @@ export default function POSWorkspace({
     if (!businessId) return
     await Promise.all([
       refreshCatalog(),
-      loadSecondaryData(businessId)
+      loadSecondaryData(businessId),
+      selectedCustomer?.id
+        ? fetchCustomerReceivables(selectedCustomer.id, selectedCustomer.name, businessId)
+        : Promise.resolve()
     ])
-  }, [businessId, refreshCatalog, loadSecondaryData])
+  }, [businessId, refreshCatalog, loadSecondaryData, selectedCustomer?.id, selectedCustomer?.name, fetchCustomerReceivables])
 
   // Smart Exact-Match vs Weighted BM25F Matches Separation (Universal Product Search Engine)
   const { exactMatches, otherMatches, hasExactMatch, nameMatchCount } = useMemo(() => {
@@ -1194,10 +1293,26 @@ export default function POSWorkspace({
       const effectiveCustomerId = selectedCustomer?.id || 'guest'
       const attemptId = createCheckoutAttemptId()
 
-      const paymentTitle = paymentInfo.isPartial 
-        ? `Sebagian / Sisa Piutang (Rp ${paymentInfo.amountPaid.toLocaleString('id-ID')})`
-        : (paymentInfo.method === 'split' 
-            ? 'Split Kas & Bank' 
+      const hasPriorAllocations = Boolean(paymentInfo.priorOrderAllocations && paymentInfo.priorOrderAllocations.length > 0)
+      const newOrderAmountPaid =
+        paymentInfo.newOrderAmountPaid !== undefined ? paymentInfo.newOrderAmountPaid : paymentInfo.amountPaid
+      const newOrderPayments =
+        paymentInfo.newOrderPayments !== undefined ? paymentInfo.newOrderPayments : paymentInfo.payments
+      const priorSettlementsForReceipt = hasPriorAllocations
+        ? paymentInfo.priorOrderAllocations!.map((a) => ({
+            orderNumber: a.order_number,
+            previousBalance: a.previous_balance,
+            paidAmount: a.allocated_amount,
+            remainingBalance: a.remaining_after
+          }))
+        : undefined
+
+      const paymentTitle = newOrderAmountPaid <= 0
+        ? 'Belum Bayar (Piutang)'
+        : paymentInfo.isPartial
+        ? `Sebagian / Sisa Piutang (Rp ${newOrderAmountPaid.toLocaleString('id-ID')})`
+        : (paymentInfo.method === 'split'
+            ? 'Split Kas & Bank'
             : (paymentInfo.payments[0]?.account_name || (paymentInfo.method === 'cash' ? 'Tunai (Cash)' : paymentInfo.method === 'qris' ? 'QRIS' : 'Transfer/Kartu')))
 
       // Read stored receipt settings synchronously (0ms)
@@ -1246,8 +1361,8 @@ export default function POSWorkspace({
         discount_amount: discountAmount,
         grand_total: grandTotal,
         payment_method: paymentTitle,
-        amount_paid: paymentInfo.amountPaid,
-        payments: paymentInfo.payments,
+        amount_paid: newOrderAmountPaid,
+        payments: newOrderPayments,
         order_note: effectiveOrderNote
       }, {
         businessName: defaultStoreTitle,
@@ -1256,7 +1371,9 @@ export default function POSWorkspace({
         timezone: activeBusiness?.timezone,
         loyaltyInfo: loyaltyInfo,
         cashReceived: paymentInfo.cashReceived,
-        changeAmount: paymentInfo.changeAmount
+        changeAmount: paymentInfo.changeAmount,
+        priorOrderSettlements: priorSettlementsForReceipt,
+        totalCustomerRemainingDebt: paymentInfo.totalCustomerRemainingDebt
       })
 
       // 2. Instant Optimistic Action (0ms Latency for Customer & Cashier)
@@ -1288,6 +1405,7 @@ export default function POSWorkspace({
 
       setCart([])
       setSelectedCustomer(null)
+      setCustomerUnpaidOrders([])
       setGlobalDiscountInput('')
       setOrderNote('')
       setAuthorizations(new Map())
@@ -1314,8 +1432,10 @@ export default function POSWorkspace({
           customer_id: effectiveCustomerId,
           items: itemsPayload,
           payment_method: paymentInfo.method,
-          payments: paymentInfo.payments,
-          amount_paid: paymentInfo.amountPaid,
+          payments: newOrderPayments,
+          amount_paid: newOrderAmountPaid,
+          prior_order_allocations: hasPriorAllocations ? paymentInfo.priorOrderAllocations : undefined,
+          total_customer_remaining_debt: paymentInfo.totalCustomerRemainingDebt,
           subtotal: checkoutSubtotal,
           discount_amount: checkoutDiscount,
           grand_total: checkoutGrandTotal,
@@ -2411,6 +2531,8 @@ export default function POSWorkspace({
         }))}
         customerName={selectedCustomer?.name || 'Walk-in Customer'}
         customerPhone={selectedCustomer?.phone || ''}
+        customerUnpaidOrders={customerUnpaidOrders}
+        timezone={activeBusiness?.timezone}
         accounts={accounts}
         activeShift={activeShift}
         activeRegisterAccountId={activeShift?.register_id ? posRegisters.find((r) => r.id === activeShift.register_id)?.account_id : null}

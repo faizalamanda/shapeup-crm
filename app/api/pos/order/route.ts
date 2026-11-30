@@ -1,6 +1,7 @@
 import { getApiContext } from '@/lib/apiContext'
 import { resolveGuestCustomerId } from '@/lib/guestCustomer'
 import { syncOrderToLedger } from '@/lib/orderLedger'
+import { recordOrderPayment } from '@/lib/paymentLedger'
 import { generatePosOrderNumber } from '@/lib/pos/orderNumberHelper'
 import { getBusinessTimezone } from '@/lib/localzone'
 import { getPriceGuardSettings } from '@/lib/priceGuard/settings'
@@ -15,6 +16,109 @@ const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.tes
 // when a slow initial request (> 5s) is still running on the server while the client's
 // offline/timeout reconciliation retry arrives with the same client_attempt_id.
 const inFlightCheckoutAttempts = new Map<string, Promise<void>>()
+
+async function settlePriorOrderAllocations(params: {
+  validPriorAllocations: any[]
+  businessId: string
+  orderId: string
+  orderNumber: string
+  clientAttemptId: string
+  paymentMethod?: string | null
+  shiftId: string | null
+  cashierName: string
+  userId: string
+  ledgerClient: any
+}) {
+  const {
+    validPriorAllocations,
+    businessId,
+    orderId,
+    orderNumber,
+    clientAttemptId,
+    paymentMethod,
+    shiftId,
+    cashierName,
+    userId,
+    ledgerClient
+  } = params
+
+  if (!Array.isArray(validPriorAllocations) || validPriorAllocations.length === 0) return
+
+  const attemptTag = clientAttemptId ? `[attempt:${clientAttemptId}]` : `[checkout:${orderId}]`
+
+  await Promise.all(
+    validPriorAllocations.map(async (alloc: any) => {
+      try {
+        // 1. Idempotency check: skip if this checkout attempt already posted to this prior order
+        const { count: existingCount } = await ledgerClient
+          .from('order_payments')
+          .select('id', { count: 'exact', head: true })
+          .eq('order_id', alloc.order_id)
+          .ilike('notes', `%${attemptTag}%`)
+
+        if ((existingCount ?? 0) > 0) return
+
+        // 2. Fetch live remaining balance for defensive clamping (prevents throw if another cashier paid partially)
+        const { data: livePriorOrder } = await ledgerClient
+          .from('orders')
+          .select('id, grand_total, amount_paid, status')
+          .eq('id', alloc.order_id)
+          .eq('business_id', businessId)
+          .maybeSingle()
+
+        if (!livePriorOrder || livePriorOrder.status === 'cancelled') return
+
+        let liveRemaining = Math.max(
+          0,
+          Math.round(Number(livePriorOrder.grand_total || 0) - Number(livePriorOrder.amount_paid || 0))
+        )
+        if (liveRemaining <= 0) return
+
+        const slices = Array.isArray(alloc.payments) && alloc.payments.length > 0
+          ? alloc.payments.filter((s: any) => Number(s?.amount || 0) > 0)
+          : [{
+              method: String(paymentMethod || 'cash').toLowerCase(),
+              amount: Number(alloc.allocated_amount),
+              payment_method_account_id: null,
+              account_id: null,
+              reference_number: null
+            }]
+
+        for (const slice of slices) {
+          if (liveRemaining <= 0) break
+          const requestedAmt = Math.round(Number(slice.amount) || 0)
+          const sliceAmt = Math.min(requestedAmt, liveRemaining)
+          if (sliceAmt <= 0) continue
+
+          const isCashSlice = slice.method === 'cash' || slice.is_cash === true
+          const accId = isUuid(slice.payment_method_account_id)
+            ? slice.payment_method_account_id
+            : (isUuid(slice.account_id) ? slice.account_id : null)
+
+          await recordOrderPayment({
+            businessId,
+            orderId: alloc.order_id,
+            amount: sliceAmt,
+            paymentMethod: isCashSlice ? 'cash' : (slice.method || 'bank'),
+            paymentMethodAccountId: accId,
+            cashReceived: sliceAmt,
+            changeAmount: 0,
+            referenceNumber: slice.reference_number || null,
+            notes: `Pelunasan Nota Lama via POS #${orderNumber} ${attemptTag}`,
+            shiftId,
+            cashierName,
+            actorId: userId,
+            supabase: ledgerClient
+          })
+
+          liveRemaining = Math.max(0, liveRemaining - sliceAmt)
+        }
+      } catch (priorErr: any) {
+        console.warn(`[POS Order] Failed settling prior order ${alloc.order_id}:`, priorErr?.message)
+      }
+    })
+  )
+}
 
 export async function POST(req: Request) {
   let releaseAttemptLock: (() => void) | null = null
@@ -32,6 +136,7 @@ export async function POST(req: Request) {
     const ctx = await getApiContext({ req, requestedBusinessId: reqBizId })
     if (ctx.error) return ctx.error
     const { user, businessId, supabase, supabaseAdmin } = ctx
+    const dbClient = supabaseAdmin || supabase
 
     const clientAttemptId = typeof body?.client_attempt_id === 'string' ? body.client_attempt_id.trim() : ''
 
@@ -54,9 +159,9 @@ export async function POST(req: Request) {
     //     (e.g. POS-YYYYMMDD-XXXX) while client timed out (> 5s) and printed an offline receipt
     //     (POS-YYMMDD-OF<TAG>-<SEQ>), merge the printed offline number into raw_source_data for full auditability.
     if (clientAttemptId) {
-      const { data: existingOrder } = await (supabaseAdmin || supabase)
+      const { data: existingOrder } = await dbClient
         .from('orders')
-        .select('id, order_number, payment_status, amount_paid, grand_total, raw_source_data')
+        .select('id, order_number, payment_status, amount_paid, grand_total, raw_source_data, shift_id')
         .eq('business_id', businessId)
         .contains('raw_source_data', { client_attempt_id: clientAttemptId })
         .maybeSingle()
@@ -94,11 +199,30 @@ export async function POST(req: Request) {
             reconciled_at: new Date().toISOString()
           }
 
-          await (supabaseAdmin || supabase)
+          await dbClient
             .from('orders')
             .update({ raw_source_data: updatedRaw })
             .eq('id', existingOrder.id)
             .eq('business_id', businessId)
+        }
+
+        // Retry fallback: ensure any prior order allocations are also idempotently settled
+        const retryPriorAllocations = Array.isArray(body?.prior_order_allocations)
+          ? body.prior_order_allocations.filter((a: any) => isUuid(a?.order_id) && Number(a?.allocated_amount || 0) > 0)
+          : []
+        if (retryPriorAllocations.length > 0) {
+          await settlePriorOrderAllocations({
+            validPriorAllocations: retryPriorAllocations,
+            businessId,
+            orderId: existingOrder.id,
+            orderNumber: existingOrder.order_number,
+            clientAttemptId,
+            paymentMethod: body?.payment_method,
+            shiftId: existingOrder.shift_id || null,
+            cashierName: user.user_metadata?.full_name || 'Kasir',
+            userId: user.id,
+            ledgerClient: dbClient
+          })
         }
 
         return NextResponse.json({
@@ -131,7 +255,9 @@ export async function POST(req: Request) {
       reference_number = null,
       order_note = null,
       note = null,
-      authorizations = [] // Price Guard Authorization tokens/IDs
+      authorizations = [], // Price Guard Authorization tokens/IDs
+      prior_order_allocations = [],
+      total_customer_remaining_debt = undefined
     } = body
 
     if (!items || !Array.isArray(items) || items.length === 0) {
@@ -158,7 +284,7 @@ export async function POST(req: Request) {
       guestCustomerId,
       bizRes
     ] = await Promise.all([
-      supabase
+      dbClient
         .from('pos_shifts')
         .select('id, register_id, cashier_name')
         .eq('business_id', businessId)
@@ -168,12 +294,12 @@ export async function POST(req: Request) {
         .maybeSingle(),
       productIds.length > 0
         ? (async () => {
-            let res = await supabase
+            let res = await dbClient
               .from('products')
               .select('id, name, sku, type, price, cost_price, stock_type, stock_quantity, prevent_below_hpp, hpp_type')
               .in('id', productIds)
             if (res.error && res.error.message?.includes('prevent_below_hpp')) {
-              res = (await supabase
+              res = (await dbClient
                 .from('products')
                 .select('id, name, sku, type, price, cost_price, stock_type, stock_quantity')
                 .in('id', productIds)) as any
@@ -182,7 +308,7 @@ export async function POST(req: Request) {
           })()
         : Promise.resolve({ data: [] as any[], error: null }),
       variantIds.length > 0
-        ? supabase
+        ? dbClient
             .from('product_variants')
             .select('id, product_id, cost_price, price')
             .in('id', variantIds)
@@ -191,7 +317,7 @@ export async function POST(req: Request) {
       needsGuestCustomer
         ? resolveGuestCustomerId(businessId, ctx.supabaseAdmin)
         : Promise.resolve(customer_id as string),
-      (supabaseAdmin || supabase)
+      dbClient
         .from('businesses')
         .select('timezone')
         .eq('id', businessId)
@@ -299,6 +425,7 @@ export async function POST(req: Request) {
     const resolvedCustomerId = guestCustomerId
 
     // 5. Build Payments List & Calculate Status (Multi-Tender / Installment Support)
+    const hasExplicitPaymentsArray = Array.isArray(payments)
     const effectivePayments: Array<{
       method: string
       amount: number
@@ -310,7 +437,7 @@ export async function POST(req: Request) {
       payment_method_account_id?: string | null
       account_id?: string | null
       account_name?: string | null
-    }> = Array.isArray(payments) && payments.length > 0
+    }> = hasExplicitPaymentsArray && payments.length > 0
       ? payments.map((p: any) => ({
           method: String(p.method || 'cash').toLowerCase(),
           amount: Number(p.amount) || 0,
@@ -323,6 +450,8 @@ export async function POST(req: Request) {
           account_id: p.account_id || p.payment_method_account_id || null,
           account_name: p.account_name || null
         }))
+      : (hasExplicitPaymentsArray && payments.length === 0 && Number(amount_paid ?? 0) <= 0)
+      ? []
       : [
           {
             method: String(payment_method || 'cash').toLowerCase(),
@@ -421,6 +550,18 @@ export async function POST(req: Request) {
 
     const isLegacyOrderFormat = /^POS-\d{8}$/i.test(candidateOfflineNum)
 
+    const validPriorAllocations = Array.isArray(prior_order_allocations)
+      ? prior_order_allocations.filter((a: any) => isUuid(a?.order_id) && Number(a?.allocated_amount || 0) > 0)
+      : []
+
+    const priorSettlementSummaries = validPriorAllocations.map((a: any) => ({
+      order_id: a.order_id,
+      orderNumber: String(a.order_number || a.orderNumber || a.order_id),
+      previousBalance: Math.max(0, Math.round(Number(a.previous_balance || 0))),
+      paidAmount: Math.max(0, Math.round(Number(a.allocated_amount || 0))),
+      remainingBalance: Math.max(0, Math.round(Number(a.remaining_after || 0)))
+    }))
+
     const rawSourceData = {
       id: orderNumber,
       queue_number: queueNumber,
@@ -441,13 +582,18 @@ export async function POST(req: Request) {
       total: String(numGrandTotal),
       discount_total: String(discount_amount),
       shipping_total: '0.00',
-      payment_method: payment_method === 'cash' ? 'cod' : 'bacs',
-      payment_method_title: payment_method === 'cash' ? 'Cash (Tunai)' : 'Bank Card / QRIS',
+      payment_method: totalPaid <= 0 ? 'unpaid' : (payment_method === 'cash' ? 'cod' : 'bacs'),
+      payment_method_title: totalPaid <= 0 ? 'Belum Bayar (Piutang)' : (payment_method === 'cash' ? 'Cash (Tunai)' : 'Bank Card / QRIS'),
       cash_received: Number(cash_received) || 0,
       change_amount: Number(change_amount) || 0,
       payments: effectivePayments,
       amount_paid: totalPaid,
       payment_status: paymentStatus,
+      prior_order_settlements: priorSettlementSummaries.length > 0 ? priorSettlementSummaries : undefined,
+      total_customer_remaining_debt:
+        typeof total_customer_remaining_debt === 'number' && Number.isFinite(total_customer_remaining_debt)
+          ? Math.max(0, Math.round(total_customer_remaining_debt))
+          : undefined,
       line_items: lineItems,
       customer_note: (order_note || note || '').trim() || undefined,
       notes: (order_note || note || '').trim() || undefined,
@@ -470,7 +616,7 @@ export async function POST(req: Request) {
       discount_amount: discount_amount,
       other_fees: 0,
       grand_total: numGrandTotal,
-      payment_method: payment_method === 'cash' ? 'Cash' : (effectivePayments.length > 1 ? 'Split Payment' : 'Bank/QRIS'),
+      payment_method: totalPaid <= 0 ? null : (payment_method === 'cash' ? 'Cash' : (effectivePayments.length > 1 ? 'Split Payment' : 'Bank/QRIS')),
       status: 'completed',
       payment_status: paymentStatus,
       amount_paid: totalPaid,
@@ -480,7 +626,7 @@ export async function POST(req: Request) {
       register_id: assignedRegisterId
     }
 
-    const { data: order, error: orderInsertErr } = await supabase
+    const { data: order, error: orderInsertErr } = await dbClient
       .from('orders')
       .insert(orderPayload)
       .select('id')
@@ -493,11 +639,11 @@ export async function POST(req: Request) {
     // 7. Insert Order Payments (Single Source of Truth)
     try {
       const { getOrCreateDefaultAccounts } = await import('@/lib/accountHelper')
-      const accountMap = await getOrCreateDefaultAccounts(businessId, supabaseAdmin || supabase)
+      const accountMap = await getOrCreateDefaultAccounts(businessId, dbClient)
 
       let shiftCashAccId = accountMap['101000']
       if (assignedRegisterId) {
-        const { data: regData } = await supabase
+        const { data: regData } = await dbClient
           .from('pos_registers')
           .select('account_id')
           .eq('id', assignedRegisterId)
@@ -534,7 +680,7 @@ export async function POST(req: Request) {
         })
 
       if (paymentInserts.length > 0) {
-        const { error: payErr } = await supabase
+        const { error: payErr } = await dbClient
           .from('order_payments')
           .insert(paymentInserts)
 
@@ -548,10 +694,26 @@ export async function POST(req: Request) {
 
     const fullOrder = { id: order.id, ...orderPayload }
 
+    // 7b. Process FIFO AR Settlement for Prior Unpaid Orders (Nota Berjalan Piutang)
+    if (validPriorAllocations.length > 0) {
+      await settlePriorOrderAllocations({
+        validPriorAllocations,
+        businessId,
+        orderId: order.id,
+        orderNumber,
+        clientAttemptId,
+        paymentMethod: payment_method,
+        shiftId: activeShift.id,
+        cashierName: activeShift.cashier_name || 'Kasir',
+        userId: user.id,
+        ledgerClient: dbClient
+      })
+    }
+
     // 8. Record Ledger transaction, stock reduction & journal lines in background
     after(async () => {
       try {
-        const syncRes = await syncOrderToLedger(order.id, supabaseAdmin || supabase, fullOrder)
+        const syncRes = await syncOrderToLedger(order.id, dbClient, fullOrder)
         if (!syncRes.success) {
           console.error(`[Background Sync] Failed to sync order ${order.id} to ledger:`, syncRes.message)
         }

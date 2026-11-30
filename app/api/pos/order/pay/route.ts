@@ -8,14 +8,16 @@ const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.tes
 // POST /api/pos/order/pay - Record an installment / additional payment for an order
 export async function POST(req: Request) {
   try {
-    const ctx = await getApiContext()
-    if (ctx.error) return ctx.error
-    const { user, businessId, supabase } = ctx
-
     const body = await req.json().catch(() => null)
     if (!body) {
       return NextResponse.json({ error: 'Body permintaan tidak valid' }, { status: 400 })
     }
+
+    const reqBizId = typeof body?.business_id === 'string' ? body.business_id : undefined
+    const ctx = await getApiContext({ req, requestedBusinessId: reqBizId })
+    if (ctx.error) return ctx.error
+    const { user, businessId, supabase, supabaseAdmin } = ctx
+    const dbClient = supabaseAdmin || supabase
 
     const {
       order_id,
@@ -33,7 +35,7 @@ export async function POST(req: Request) {
     }
 
     // 1. Session Gating: Enforce active shift for Cash (Floating Drawer)
-    const { data: activeShift, error: shiftErr } = await supabase
+    const { data: activeShift, error: shiftErr } = await dbClient
       .from('pos_shifts')
       .select('id, register_id, cashier_name')
       .eq('business_id', businessId)
@@ -62,7 +64,8 @@ export async function POST(req: Request) {
       notes,
       shiftId: activeShift ? activeShift.id : null,
       cashierName: activeShift ? activeShift.cashier_name : (user.user_metadata?.full_name || 'Staff'),
-      supabase
+      actorId: user.id,
+      supabase: dbClient
     })
 
     return NextResponse.json(result, { status: 200 })

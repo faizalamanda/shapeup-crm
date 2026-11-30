@@ -7,8 +7,10 @@ import { useModalBackHandler } from '@/hooks/useModalBackHandler'
 import {
   type KeypadTenderLine,
   calculatePaymentBalance,
-  processNumpadAction
+  processNumpadAction,
+  allocatePaymentFifoWaterfall
 } from '@/lib/pos/paymentKeypadCalculator'
+import { formatDisplayDate } from '@/lib/timeUtils'
 
 export type PaymentMethod = 'cash' | 'bank' | 'qris'
 
@@ -26,6 +28,27 @@ export type PaymentPayloadItem = {
   notes?: string
 }
 
+export type PriorUnpaidOrder = {
+  id: string
+  order_number: string
+  order_date: string
+  grand_total: number
+  amount_paid: number
+  remaining_balance: number
+  payment_status?: string
+  source_platform?: string
+}
+
+export type PriorOrderAllocation = {
+  order_id: string
+  order_number: string
+  order_date?: string
+  previous_balance: number
+  allocated_amount: number
+  remaining_after: number
+  payments: PaymentPayloadItem[]
+}
+
 export type PaymentResult = {
   method: string
   cashReceived: number
@@ -33,6 +56,11 @@ export type PaymentResult = {
   amountPaid: number
   isPartial: boolean
   payments: PaymentPayloadItem[]
+  priorOrderAllocations?: PriorOrderAllocation[]
+  totalPriorAllocated?: number
+  newOrderAmountPaid?: number
+  newOrderPayments?: PaymentPayloadItem[]
+  totalCustomerRemainingDebt?: number
   splitBillInfo?: {
     type: 'full' | 'split_item' | 'split_equal' | 'partial' | 'item' | 'equal'
     billNumber?: number
@@ -73,6 +101,8 @@ type Props = {
   subtitle?: string
   customerName?: string
   customerPhone?: string
+  customerUnpaidOrders?: PriorUnpaidOrder[]
+  timezone?: string
   defaultMode?: 'full' | 'split_item' | 'split_equal' | 'partial' | 'split'
   onConfirmPayment: (result: PaymentResult) => Promise<void> | void
 }
@@ -113,6 +143,8 @@ export default function CashPaymentModal({
   subtitle,
   customerName = 'Walk-in Customer',
   customerPhone = '',
+  customerUnpaidOrders = [],
+  timezone,
   defaultMode = 'full',
   onConfirmPayment
 }: Props) {
@@ -122,6 +154,10 @@ export default function CashPaymentModal({
   const [selectedItemIds, setSelectedItemIds] = useState<Set<string>>(new Set())
   const [splitCount, setSplitCount] = useState<number>(2)
   const [partialAmountInput, setPartialAmountInput] = useState<string>('')
+
+  // 1b. Nota Berjalan Piutang (Prior Unpaid Orders)
+  const [selectedPriorOrderIds, setSelectedPriorOrderIds] = useState<Set<string>>(new Set())
+  const [isPriorDebtModalOpen, setIsPriorDebtModalOpen] = useState(false)
 
   // 2. Dialog Pop-Up Terpisah untuk Split Bill, Rincian Pesanan & Keypad Modal Odoo (New Amount)
   const [isSplitBillOpen, setIsSplitBillOpen] = useState(false)
@@ -138,6 +174,7 @@ export default function CashPaymentModal({
   })
   useModalBackHandler(isSplitBillOpen, () => setIsSplitBillOpen(false))
   useModalBackHandler(isReceiptDetailsOpen, () => setIsReceiptDetailsOpen(false))
+  useModalBackHandler(isPriorDebtModalOpen, () => setIsPriorDebtModalOpen(false))
 
   // 3. Akun Kas & Bank dan Metode Tender dari Pengaturan (0ms Instant Hydration via Cache)
   const [fetchedAccounts, setFetchedAccounts] = useState<CashBankAccount[]>([])
@@ -244,8 +281,8 @@ export default function CashPaymentModal({
     })
   }, [cashBankAccounts, propCustomTenders, fetchedCustomTenders, activeRegisterAccountId])
 
-  // Hitung target tagihan aktif berdasarkan mode split bill
-  const activeBillTarget = useMemo(() => {
+  // Hitung target tagihan belanja baru berdasarkan mode split bill
+  const baseNewBillTarget = useMemo(() => {
     if (billMode === 'full') return grandTotal
     if (billMode === 'split_item') {
       if (cartItems.length === 0) return grandTotal
@@ -265,9 +302,32 @@ export default function CashPaymentModal({
     return grandTotal
   }, [billMode, grandTotal, cartItems, selectedItemIds, splitCount, partialAmountInput])
 
+  // Nota Berjalan Piutang: daftar nota lama terpilih (urut FIFO) & total piutang tersedia
+  const selectedPriorOrders = useMemo(() => {
+    if (!Array.isArray(customerUnpaidOrders) || customerUnpaidOrders.length === 0) return []
+    return customerUnpaidOrders.filter((o) => selectedPriorOrderIds.has(o.id))
+  }, [customerUnpaidOrders, selectedPriorOrderIds])
+
+  const selectedPriorTotal = useMemo(() => {
+    return selectedPriorOrders.reduce(
+      (sum, o) => sum + Math.max(0, Math.round(Number(o.remaining_balance || 0))),
+      0
+    )
+  }, [selectedPriorOrders])
+
+  const totalAvailablePriorDebt = useMemo(() => {
+    if (!Array.isArray(customerUnpaidOrders) || customerUnpaidOrders.length === 0) return 0
+    return customerUnpaidOrders.reduce(
+      (sum, o) => sum + Math.max(0, Math.round(Number(o.remaining_balance || 0))),
+      0
+    )
+  }, [customerUnpaidOrders])
+
+  const activeBillTarget = baseNewBillTarget + selectedPriorTotal
+
   const unpaidOutsideBill = useMemo(() => {
-    return Math.max(0, grandTotal - activeBillTarget)
-  }, [grandTotal, activeBillTarget])
+    return Math.max(0, grandTotal - baseNewBillTarget)
+  }, [grandTotal, baseNewBillTarget])
 
   // Saran pecahan uang tunai cerdas (Smart Quick-Cash Suggestions)
   const smartCashSuggestions = useMemo(() => {
@@ -313,6 +373,8 @@ export default function CashPaymentModal({
     setIsSubmitting(false)
     setSplitCount(2)
     setPartialAmountInput(String(Math.floor(grandTotal / 2)))
+    setSelectedPriorOrderIds(new Set())
+    setIsPriorDebtModalOpen(false)
 
     if (cartItems.length > 0) {
       setSelectedItemIds(new Set([cartItems[0].id]))
@@ -411,6 +473,27 @@ export default function CashPaymentModal({
   const calculation = useMemo(() => {
     return calculatePaymentBalance(tenderLines, activeBillTarget)
   }, [tenderLines, activeBillTarget])
+
+  // Live Preview Alokasi FIFO (Nota Tertua Lunas Dulu) untuk Nota Berjalan Piutang
+  const fifoPreview = useMemo(() => {
+    if (selectedPriorOrders.length === 0) return null
+    const mockTenders = tenderLines
+      .filter((l) => Number(l.amount) > 0)
+      .map((l) => ({
+        account_id: l.accountId,
+        payment_method_account_id: l.accountId,
+        account_code: l.accountCode,
+        account_name: l.accountName || l.tenderName,
+        method: (l.category === 'cash' ? 'cash' : (l.category === 'qris' ? 'qris' : 'bank')) as PaymentMethod,
+        is_cash: l.category === 'cash',
+        amount: Number(l.amount) || 0
+      }))
+    return allocatePaymentFifoWaterfall({
+      priorOrders: selectedPriorOrders,
+      newOrderTotal: grandTotal,
+      tenderPayments: mockTenders
+    })
+  }, [selectedPriorOrders, tenderLines, grandTotal])
 
   // Baris yang sedang aktif / terfokus
   const activeLine = useMemo(() => {
@@ -755,7 +838,7 @@ export default function CashPaymentModal({
     if (!isOpen) return
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (isSplitBillOpen || isReceiptDetailsOpen) return
+      if (isSplitBillOpen || isReceiptDetailsOpen || isPriorDebtModalOpen) return
       if (e.target instanceof HTMLInputElement && e.target.type === 'text') return
 
       const key = e.key
@@ -818,6 +901,7 @@ export default function CashPaymentModal({
     isOpen,
     isSplitBillOpen,
     isReceiptDetailsOpen,
+    isPriorDebtModalOpen,
     isAmountModalOpen,
     modalInputValue,
     modalTargetLine,
@@ -853,7 +937,6 @@ export default function CashPaymentModal({
     }
 
     const effectivePaid = calculation.totalAllocated
-    const isPartialOrder = effectivePaid < grandTotal
 
     const payloadItems: PaymentPayloadItem[] = tenderLines
       .filter((l) => Number(l.amount) > 0)
@@ -879,6 +962,33 @@ export default function CashPaymentModal({
         }
       })
 
+    // Alokasi Waterfall FIFO untuk Nota Berjalan Piutang (jika ada nota lama yang digabung)
+    let priorOrderAllocations: PriorOrderAllocation[] | undefined = undefined
+    let totalPriorAllocated = 0
+    let newOrderAmountPaid = effectivePaid
+    let newOrderPayments = payloadItems
+    let totalCustomerRemainingDebt: number | undefined = undefined
+
+    if (selectedPriorOrders.length > 0) {
+      const allocRes = allocatePaymentFifoWaterfall({
+        priorOrders: selectedPriorOrders,
+        newOrderTotal: grandTotal,
+        tenderPayments: payloadItems
+      })
+      priorOrderAllocations = allocRes.priorAllocations.filter((a) => a.allocated_amount > 0)
+      totalPriorAllocated = allocRes.totalPriorAllocated
+      newOrderAmountPaid = allocRes.newOrderAmountPaid
+      newOrderPayments = allocRes.newOrderPayments
+
+      const newOrderRemaining = Math.max(0, grandTotal - newOrderAmountPaid)
+      const remainingPriorAll = Math.max(0, totalAvailablePriorDebt - totalPriorAllocated)
+      totalCustomerRemainingDebt = remainingPriorAll + newOrderRemaining
+    } else if (customerUnpaidOrders.length > 0) {
+      const newOrderRemaining = Math.max(0, grandTotal - effectivePaid)
+      totalCustomerRemainingDebt = totalAvailablePriorDebt + newOrderRemaining
+    }
+
+    const isPartialOrder = newOrderAmountPaid < grandTotal
     const primaryMethod = payloadItems.length > 1 ? 'split' : (payloadItems[0]?.method || 'cash')
     const coveredItemIds = billMode === 'split_item' ? Array.from(selectedItemIds) : undefined
     const unpaidItemIds = billMode === 'split_item'
@@ -894,13 +1004,18 @@ export default function CashPaymentModal({
         amountPaid: effectivePaid,
         isPartial: isPartialOrder,
         payments: payloadItems,
+        priorOrderAllocations,
+        totalPriorAllocated,
+        newOrderAmountPaid,
+        newOrderPayments,
+        totalCustomerRemainingDebt,
         splitBillInfo: {
           type: billMode,
           billNumber: 1,
           totalBills: billMode === 'split_equal' ? splitCount : (billMode === 'split_item' ? 2 : 1),
           coveredItems: coveredItemIds,
           unpaidItems: unpaidItemIds,
-          remainingAmount: Math.max(0, grandTotal - effectivePaid)
+          remainingAmount: Math.max(0, grandTotal - newOrderAmountPaid)
         }
       })
     } catch (err: any) {
@@ -964,6 +1079,24 @@ export default function CashPaymentModal({
               <span>🧾</span>
               <span>Rincian Pesanan ({cartItems.length})</span>
             </button>
+
+            {/* Tombol Tagihan Lama (Hanya tampil jika pelanggan memiliki piutang lama) */}
+            {customerUnpaidOrders.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setIsPriorDebtModalOpen(true)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                  selectedPriorOrderIds.size > 0
+                    ? 'bg-amber-500 text-slate-950 shadow-xs'
+                    : 'bg-amber-950/90 hover:bg-amber-900 text-amber-200 border border-amber-700'
+                }`}
+                title="Lihat & gabungkan nota lama yang belum lunas"
+              >
+                <span>📋</span>
+                <span className="hidden sm:inline">Piutang ({customerUnpaidOrders.length})</span>
+                <span className="sm:hidden">{customerUnpaidOrders.length}</span>
+              </button>
+            )}
 
             {/* Tombol Split Tagihan di Header */}
             <button
@@ -1140,12 +1273,63 @@ export default function CashPaymentModal({
             {/* TOTAL TAGIHAN RAKSASA DI BAGIAN ATAS (HIJAU TEBAL SEPERTI ODOO) */}
             <div className="text-center py-1.5 sm:py-2.5 border-b border-slate-100 shrink-0">
               <span className="text-[10px] sm:text-xs font-black uppercase tracking-widest text-slate-400 block">
-                {billMode === 'full' ? 'TOTAL TAGIHAN' : 'TAGIHAN SUB-BILL'}
+                {selectedPriorTotal > 0
+                  ? `TOTAL GABUNGAN (BARU + ${selectedPriorOrders.length} NOTA LAMA)`
+                  : (billMode === 'full' ? 'TOTAL TAGIHAN' : 'TAGIHAN SUB-BILL')}
               </span>
               <div className="text-3xl sm:text-4xl lg:text-5xl font-black font-mono text-emerald-600 tracking-tight mt-0.5 sm:mt-1">
                 {formatIDR(activeBillTarget)}
               </div>
             </div>
+
+            {/* STRIP ULTRA-RINGKAS NOTA BERJALAN PIUTANG (HANYA TAMPIL JIKA PELANGGAN PUNYA HUTANG LAMA) */}
+            {customerUnpaidOrders.length > 0 && (
+              <div className={`shrink-0 my-1 py-1.5 px-3 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                selectedPriorOrderIds.size > 0
+                  ? 'bg-amber-50 border-amber-300 text-amber-950'
+                  : 'bg-slate-50 border-slate-200 text-slate-700'
+              }`}>
+                <div className="min-w-0 truncate">
+                  {selectedPriorOrderIds.size > 0 ? (
+                    <span>
+                      <b className="text-amber-900">📋 {selectedPriorOrders.length} Nota Lama</b> (+{formatIDR(selectedPriorTotal)})
+                      <span className="text-slate-500 ml-1.5 hidden sm:inline">• Baru: {formatIDR(baseNewBillTarget)}</span>
+                    </span>
+                  ) : (
+                    <span>
+                      📋 Ada <b>{customerUnpaidOrders.length} Nota Lama</b> belum lunas (<b>{formatIDR(totalAvailablePriorDebt)}</b>)
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setIsPriorDebtModalOpen(true)}
+                    className="px-2 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 font-bold text-[11px] cursor-pointer"
+                  >
+                    {selectedPriorOrderIds.size > 0 ? 'Atur' : 'Pilih'}
+                  </button>
+                  {selectedPriorOrderIds.size > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPriorOrderIds(new Set())}
+                      className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[11px] cursor-pointer"
+                    >
+                      Lepas
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPriorOrderIds(new Set(customerUnpaidOrders.map((o) => o.id)))}
+                      className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-[11px] cursor-pointer"
+                    >
+                      + Gabung Semua
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* BANNER SPLIT BILL (JIKA SEDANG AKTIF) */}
             {billMode !== 'full' && (
@@ -1708,6 +1892,138 @@ export default function CashPaymentModal({
                 Discard
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* POP-UP PILIH NOTA LAMA BELUM LUNAS (FIFO WATERFALL) */}
+      {isPriorDebtModalOpen && customerUnpaidOrders.length > 0 && (
+        <div className="fixed inset-0 z-[1350] flex items-end sm:items-center justify-center bg-black/60 p-0 sm:p-4">
+          <div className="w-full sm:max-w-lg bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl p-4 sm:p-5 shadow-2xl space-y-3.5 text-slate-900 max-h-[88vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5 shrink-0">
+              <div>
+                <h3 className="font-extrabold text-sm sm:text-base text-slate-900 flex items-center gap-2">
+                  <span>📋</span>
+                  <span>Tagihan Nota Lama Belum Lunas</span>
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Urutan FIFO (nota paling tua dilunasi lebih dulu)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsPriorDebtModalOpen(false)}
+                className="w-7 h-7 rounded-lg bg-slate-100 text-slate-600 hover:text-slate-900 flex items-center justify-center font-bold text-xs cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between text-xs shrink-0">
+              <span className="text-slate-600 font-semibold">
+                Dipilih: <b className="text-slate-900">{selectedPriorOrders.length}/{customerUnpaidOrders.length} Nota</b>
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedPriorOrderIds(new Set(customerUnpaidOrders.map((o) => o.id)))}
+                  className="text-xs font-bold text-indigo-700 hover:underline cursor-pointer"
+                >
+                  Pilih Semua
+                </button>
+                {selectedPriorOrderIds.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPriorOrderIds(new Set())}
+                    className="text-xs font-bold text-rose-600 hover:underline cursor-pointer"
+                  >
+                    Lepas Semua
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl bg-slate-50 p-1">
+              {customerUnpaidOrders.map((ord) => {
+                const isChecked = selectedPriorOrderIds.has(ord.id)
+                const allocEntry = fifoPreview?.priorAllocations.find((a) => a.order_id === ord.id)
+                return (
+                  <label
+                    key={ord.id}
+                    className={`p-2.5 flex items-center justify-between text-xs cursor-pointer rounded-lg transition ${
+                      isChecked ? 'bg-amber-50/90' : 'hover:bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={(e) => {
+                          const next = new Set(selectedPriorOrderIds)
+                          if (e.target.checked) next.add(ord.id)
+                          else next.delete(ord.id)
+                          setSelectedPriorOrderIds(next)
+                        }}
+                        className="w-4 h-4 rounded text-amber-600 border-slate-300 focus:ring-amber-500 cursor-pointer shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="font-mono font-bold text-slate-900 truncate">
+                          #{ord.order_number}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          {formatDisplayDate(ord.order_date, 'short', timezone)} • {ord.source_platform || 'POS'}
+                          {ord.amount_paid > 0 && ` • Terbayar ${formatIDR(ord.amount_paid)}`}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0 ml-2">
+                      <div className="font-mono font-bold text-slate-900">
+                        {formatIDR(ord.remaining_balance)}
+                      </div>
+                      {isChecked && allocEntry && (
+                        <div className={`text-[10px] font-bold ${
+                          allocEntry.remaining_after === 0
+                            ? 'text-emerald-700'
+                            : allocEntry.allocated_amount > 0
+                            ? 'text-amber-700'
+                            : 'text-rose-600'
+                        }`}>
+                          {allocEntry.remaining_after === 0
+                            ? '→ Lunas'
+                            : allocEntry.allocated_amount > 0
+                            ? `→ Bayar ${formatIDR(allocEntry.allocated_amount)}`
+                            : '→ Belum kebagian'}
+                        </div>
+                      )}
+                    </div>
+                  </label>
+                )
+              })}
+            </div>
+
+            <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 text-xs space-y-1 shrink-0">
+              <div className="flex justify-between text-slate-600">
+                <span>Belanja Baru Hari Ini:</span>
+                <span className="font-mono font-bold text-slate-900">{formatIDR(baseNewBillTarget)}</span>
+              </div>
+              <div className="flex justify-between text-amber-800">
+                <span>Nota Lama Terpilih ({selectedPriorOrders.length}):</span>
+                <span className="font-mono font-bold">+{formatIDR(selectedPriorTotal)}</span>
+              </div>
+              <div className="flex justify-between font-black text-emerald-700 border-t border-slate-200 pt-1">
+                <span>Total Tagihan Gabungan:</span>
+                <span className="font-mono">{formatIDR(activeBillTarget)}</span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setIsPriorDebtModalOpen(false)}
+              className="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs tracking-wider uppercase transition cursor-pointer shrink-0"
+            >
+              Terapkan ({formatIDR(activeBillTarget)})
+            </button>
           </div>
         </div>
       )}
