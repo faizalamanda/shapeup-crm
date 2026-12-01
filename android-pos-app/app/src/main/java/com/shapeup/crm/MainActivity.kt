@@ -40,7 +40,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         // Sama persis dengan start_url di manifest.json PWA (/onboarding)
-        const val DEFAULT_SERVER_URL = "https://shapeup-crm.vercel.app/onboarding"
+        const val DEFAULT_SERVER_URL = "https://app.shapeupcrm.biz.id/onboarding"
         private const val PREFS_NAME = "shapeup_pos_prefs"
         private const val KEY_SERVER_URL = "server_url"
         private const val REQUEST_BT_PERMS = 101
@@ -99,7 +99,7 @@ class MainActivity : AppCompatActivity() {
             setSupportZoom(false)
             builtInZoomControls = false
             displayZoomControls = false
-            userAgentString = "$userAgentString ShapeUpNativeApp/1.2"
+            userAgentString = "$userAgentString ShapeUpNativeApp/1.2.1"
         }
 
         webView.webViewClient = object : WebViewClient() {
@@ -380,8 +380,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadServerUrl() {
         var targetUrl = prefs.getString(KEY_SERVER_URL, DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL
-        // Migrasi otomatis jika sebelumnya tersimpan root domain tanpa /onboarding
-        if (targetUrl == "https://shapeup-crm.vercel.app" || targetUrl == "https://shapeup-crm.vercel.app/") {
+        val normalized = targetUrl.trim().trimEnd('/')
+        // Migrasi otomatis dari domain lama (shapeup-crm.vercel.app) atau root domain baru tanpa /onboarding
+        if (
+            normalized.startsWith("https://shapeup-crm.vercel.app", ignoreCase = true) ||
+            normalized.startsWith("http://shapeup-crm.vercel.app", ignoreCase = true) ||
+            normalized.equals("https://app.shapeupcrm.biz.id", ignoreCase = true) ||
+            normalized.equals("http://app.shapeupcrm.biz.id", ignoreCase = true)
+        ) {
             targetUrl = DEFAULT_SERVER_URL
             prefs.edit().putString(KEY_SERVER_URL, targetUrl).apply()
         }

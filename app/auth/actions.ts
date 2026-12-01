@@ -271,7 +271,7 @@ export async function forgotPasswordAction(formData: FormData) {
     }
 
     if (!origin) {
-      origin = process.env.NEXT_PUBLIC_SITE_URL || 'https://shapeup-crm.vercel.app'
+      origin = process.env.NEXT_PUBLIC_SITE_URL || 'https://app.shapeupcrm.biz.id'
     }
 
     const redirectTo = `${origin}/reset-password?email=${encodeURIComponent(email)}`
