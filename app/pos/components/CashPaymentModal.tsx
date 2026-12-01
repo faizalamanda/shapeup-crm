@@ -191,30 +191,28 @@ export default function CashPaymentModal({
 
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const fallbackNotaRef = useRef<string>(Date.now().toString().slice(-6))
 
-  // Fetch Akun Kas & Bank
+  // Fetch Akun Kas & Bank (Strict multi-tenant scoping: never query without businessId)
   useEffect(() => {
     if (!isOpen) return
     if (propAccounts && propAccounts.length > 0) {
       setFetchedAccounts(propAccounts)
       return
     }
+    if (!businessId) return
 
     let isSubscribed = true
     const fetchBizAccounts = async () => {
       setLoadingAccounts(true)
       try {
-        let query = supabase
+        const { data, error } = await supabase
           .from('accounts')
           .select('id, code, name, type, sub_type')
           .eq('type', 'ASSET')
+          .eq('business_id', businessId)
           .order('code', { ascending: true })
 
-        if (businessId) {
-          query = query.eq('business_id', businessId)
-        }
-
-        const { data, error } = await query
         if (!error && data && isSubscribed) {
           setFetchedAccounts(data as CashBankAccount[])
         }
@@ -233,14 +231,14 @@ export default function CashPaymentModal({
   useEffect(() => {
     if (!businessId) return
 
-    // Jika belum ada di state, baca segera dari L1/L2 cache (0ms)
-    if (!fetchedCustomTenders && !propCustomTenders) {
+    // Jika propCustomTenders tidak ada, sinkronkan segera dari L1/L2 cache (0ms) sesuai businessId aktif
+    if (!propCustomTenders) {
       const cached = getPosTendersCache(businessId)
-      if (cached) setFetchedCustomTenders(cached)
+      setFetchedCustomTenders(cached || null)
     }
 
     let isSubscribed = true
-    fetch('/api/settings/pos/tenders', {
+    fetch(`/api/settings/pos/tenders?business_id=${encodeURIComponent(businessId)}`, {
       headers: {
         'x-business-id': businessId
       }
@@ -272,13 +270,15 @@ export default function CashPaymentModal({
     ]
   }, [fetchedAccounts])
 
-  // Resolusi Opsi Tender Sesuai Pengaturan Bisnis
+  // Resolusi Opsi Tender Sesuai Pengaturan Bisnis (hanya tampilkan tender aktif di layar kasir)
   const tenderOptions = useMemo(() => {
-    return resolveBusinessTenders({
+    const resolved = resolveBusinessTenders({
       accounts: cashBankAccounts,
       customTenders: propCustomTenders || fetchedCustomTenders,
       activeRegisterAccountId
     })
+    const activeOnly = resolved.filter((t) => t.is_active !== false)
+    return activeOnly.length > 0 ? activeOnly : resolved
   }, [cashBankAccounts, propCustomTenders, fetchedCustomTenders, activeRegisterAccountId])
 
   // Hitung target tagihan belanja baru berdasarkan mode split bill
@@ -412,15 +412,21 @@ export default function CashPaymentModal({
   useEffect(() => {
     if (!isOpen || tenderLines.length !== 1) return
     const curLine = tenderLines[0]
-    const matched = tenderOptions.find(
+    const exactMatch = tenderOptions.find(
       (t) =>
         t.id === curLine.tenderId ||
-        (t.account_id && curLine.accountId && t.account_id === curLine.accountId) ||
-        (t.category === curLine.category && (
-          (t.account_code && curLine.accountCode && t.account_code === curLine.accountCode) ||
-          t.name.toLowerCase() === curLine.tenderName.toLowerCase()
-        ))
-    ) || (curLine.category === 'cash' ? tenderOptions.find((t) => t.category === 'cash') : null)
+        (Boolean(t.account_id) && Boolean(curLine.accountId) && t.account_id === curLine.accountId)
+    )
+    const matched =
+      exactMatch ||
+      tenderOptions.find(
+        (t) =>
+          t.category === curLine.category &&
+          ((Boolean(t.account_code) && Boolean(curLine.accountCode) && t.account_code === curLine.accountCode) ||
+            t.name.toLowerCase() === curLine.tenderName.toLowerCase())
+      ) ||
+      tenderOptions.find((t) => t.category === curLine.category) ||
+      tenderOptions[0]
 
     if (matched && (curLine.tenderId !== matched.id || curLine.accountId !== matched.account_id)) {
       setTenderLines((prev) => {
@@ -1056,7 +1062,7 @@ export default function CashPaymentModal({
 
             <div className="flex items-center gap-2">
               <span className="font-mono font-bold text-xs text-slate-300">
-                Nota #{Date.now().toString().slice(-6)}
+                {title || `Nota #${fallbackNotaRef.current}`}
               </span>
               <span className="text-slate-500 hidden sm:inline">•</span>
               <span className="text-xs text-slate-300 flex items-center gap-1">
@@ -1145,15 +1151,18 @@ export default function CashPaymentModal({
 
                 <div className="grid grid-cols-2 gap-2">
                   {tenderOptions.map((t) => {
-                    const lineEntry = tenderLines.find(
-                      (l) =>
-                        l.tenderId === t.id ||
-                        (l.accountId && t.account_id && l.accountId === t.account_id) ||
-                        (l.category === t.category && (
-                          (l.accountCode && t.account_code && l.accountCode === t.account_code) ||
+                    const lineEntry = tenderLines.find((l) => {
+                      if (l.tenderId === t.id) return true
+                      if (l.accountId && t.account_id && l.accountId === t.account_id) return true
+                      const isPlaceholderAcc = !l.accountId || l.accountId.startsWith('default-')
+                      if (isPlaceholderAcc && l.category === t.category) {
+                        return (
+                          (Boolean(l.accountCode) && Boolean(t.account_code) && l.accountCode === t.account_code) ||
                           l.tenderName.toLowerCase() === t.name.toLowerCase()
-                        ))
-                    )
+                        )
+                      }
+                      return false
+                    })
                     const isTurnedOn = Boolean(lineEntry)
                     const glyph = CATEGORY_GLYPHS[t.category] || '💳'
 

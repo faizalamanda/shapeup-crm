@@ -52,6 +52,7 @@ function mapOfflineQueueItemToHistoryItem(item: OfflineOrderQueueItem): POSOrder
 
   return {
     id: `offline-${item.attemptId}`,
+    business_id: item.businessId,
     order_number: item.orderNumber,
     created_at: item.createdAt,
     order_date: item.createdAt,
@@ -88,6 +89,7 @@ type CustomerInfo = {
 
 export type POSOrderHistoryItem = {
   id: string
+  business_id?: string
   order_number: string
   created_at: string
   order_date?: string
@@ -176,6 +178,7 @@ export default function OrderHistoryModal({
 
         return {
           id: o.id,
+          business_id: o.business_id || businessId,
           order_number: o.order_number,
           created_at: o.created_at,
           order_date: o.order_date,

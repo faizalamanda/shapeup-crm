@@ -331,10 +331,12 @@ export default function POSOrderDetailModal({
     setRefundError(null)
 
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (effectiveBusinessId) headers['x-business-id'] = effectiveBusinessId
       const res = await fetch('/api/pos/refund', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ order_id: currentOrder.id })
+        headers,
+        body: JSON.stringify({ order_id: currentOrder.id, business_id: effectiveBusinessId || undefined })
       })
 
       const data = await res.json()
@@ -358,11 +360,14 @@ export default function POSOrderDetailModal({
     if (!currentOrder) return
     try {
       for (const item of paymentResult.payments) {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+        if (effectiveBusinessId) headers['x-business-id'] = effectiveBusinessId
         const res = await fetch('/api/pos/order/pay', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             order_id: currentOrder.id,
+            business_id: effectiveBusinessId || undefined,
             amount: item.amount,
             payment_method: item.method,
             payment_method_account_id: item.payment_method_account_id || item.account_id || null,
@@ -408,11 +413,14 @@ export default function POSOrderDetailModal({
 
     setProcessingVoidId(paymentItem.id)
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (effectiveBusinessId) headers['x-business-id'] = effectiveBusinessId
       const res = await fetch('/api/pos/order/payment-void', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           payment_id: paymentItem.id,
+          business_id: effectiveBusinessId || undefined,
           void_reason: reason.trim() || 'Pembatalan Kasir'
         })
       })
@@ -961,11 +969,19 @@ export default function POSOrderDetailModal({
           isOpen={isPayModalOpen}
           onClose={() => setIsPayModalOpen(false)}
           grandTotal={outstanding}
-          businessId={currentOrder.business_id}
+          cartItems={parsedItems.map((item: any, idx: number) => ({
+            id: String(item.product_id || item.id || `item-${idx}`),
+            name: item.name || item.product_name || 'Item',
+            price: Number(item.price || 0),
+            quantity: Number(item.quantity || item.qty || 1),
+            variantName: item.variant_name || undefined
+          }))}
+          businessId={effectiveBusinessId}
+          timezone={timezone}
           title={`Pelunasan Tagihan #${currentOrder.order_number}`}
           subtitle={`Sisa yang belum dibayar: ${formatIDR(outstanding)}`}
-          customerName={currentOrder.customer_name || 'Walk-in Customer'}
-          customerPhone={currentOrder.customer_phone || ''}
+          customerName={customerInfo.name}
+          customerPhone={customerInfo.phone || ''}
           defaultMode="full"
           onConfirmPayment={handleConfirmPayRemaining}
         />
