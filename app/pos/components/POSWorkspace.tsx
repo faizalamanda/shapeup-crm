@@ -546,7 +546,9 @@ export default function POSWorkspace({
     }
   }, [bizLoading, activeBusiness?.id, ctxProfile, loadSecondaryData])
 
-  // Local-First Outbox: hydrate durable sequence counter, run background sync, and subscribe to live counts
+  const activeCashierName = activeShift?.cashier_name || userProfile?.full_name || ''
+
+  // Local-First Outbox: run background sync and subscribe to live counts per business
   useEffect(() => {
     const bId = activeBusiness?.id
     if (!bId) {
@@ -557,14 +559,20 @@ export default function POSWorkspace({
       setOutboxCounts(getOutboxCountsSync(bId))
     }
     refreshCounts()
-    void hydrateLocalSequenceCounter(bId, activeBusiness?.timezone)
     const stopSync = startOutboxBackgroundSync(bId)
     const unsub = subscribeOutboxChanged(bId, refreshCounts)
     return () => {
       stopSync()
       unsub()
     }
-  }, [activeBusiness?.id, activeBusiness?.timezone])
+  }, [activeBusiness?.id])
+
+  // Hydrate daily cashier+device sequence counter from IndexedDB whenever cashier or business changes
+  useEffect(() => {
+    const bId = activeBusiness?.id
+    if (!bId) return
+    void hydrateLocalSequenceCounter(bId, activeBusiness?.timezone, activeCashierName)
+  }, [activeBusiness?.id, activeBusiness?.timezone, activeCashierName])
 
   const checkActiveShift = useCallback(async () => {
     try {
@@ -1360,8 +1368,8 @@ export default function POSWorkspace({
         }
       }
 
-      // 1. Allocate permanent sequential per-device order number synchronously (0ms) & Build Receipt immediately
-      const localSeq = allocateLocalPosOrderNumber(targetBizId, activeBusiness?.timezone)
+      // 1. Allocate permanent sequential cashier+device order number synchronously (0ms) & Build Receipt immediately
+      const localSeq = allocateLocalPosOrderNumber(targetBizId, activeBusiness?.timezone, activeCashierName)
       const checkoutCreatedAt = new Date().toISOString()
 
       const receipt = buildReceiptDataFromOrder({

@@ -135,17 +135,64 @@ function getLocalSeqStorageKey(businessId: string, tag: string, dShort: string):
   return `${LOCAL_SEQ_PREFIX_V2}${businessId}_${tag}_${dShort}`
 }
 
+const GENERIC_CASHIER_WORDS = new Set(['KASIR', 'STAFF', 'ADMIN', 'USER', 'CASHIER'])
+
+/**
+ * Extracts clean 2-character uppercase initials from the active cashier's name
+ * (e.g. "siti" -> "SI", "Siti Rahma" -> "SR", "Kasir Budi" -> "BU").
+ * Never returns "OF" to avoid colliding with legacy offline-fallback prefix `OF...`.
+ */
+export function buildCashierInitials(cashierName?: string | null): string {
+  if (!cashierName || typeof cashierName !== 'string') return ''
+  const rawWords = cashierName
+    .toUpperCase()
+    .replace(/[^A-Z0-9\s]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((w) => /[A-Z]/.test(w))
+
+  if (rawWords.length === 0) return ''
+
+  const meaningful = rawWords.filter((w) => !GENERIC_CASHIER_WORDS.has(w))
+  const words = meaningful.length > 0 ? meaningful : rawWords
+
+  let initials = ''
+  if (words.length >= 2) {
+    initials = `${words[0][0]}${words[1][0]}`
+  } else {
+    const clean = words[0].replace(/[^A-Z0-9]/g, '')
+    initials = clean.length >= 2 ? clean.slice(0, 2) : `${clean}X`
+  }
+
+  // Anti-OF guard: never start with "OF" so Local-First tags never match legacy OF-fallback regex
+  if (initials === 'OF') {
+    initials = 'KF'
+  }
+  return initials
+}
+
+/**
+ * Combines 2-char cashier initials with permanent 2-char device tag (e.g. "SI5Q"),
+ * falling back to device tag alone ("5Q") when cashier name is unavailable.
+ */
+export function resolveCashierDeviceTag(cashierName?: string | null): string {
+  const deviceTag = getOrCreateDeviceTag()
+  const initials = buildCashierInitials(cashierName)
+  return initials ? `${initials}${deviceTag}` : deviceTag
+}
+
 /**
  * Hydrates the synchronous localStorage sequence counter from IndexedDB on mount
  * so cleared/glitching localStorage never re-uses an already-printed sequence number.
  */
 export async function hydrateLocalSequenceCounter(
   businessId: string,
-  timezone?: string
+  timezone?: string,
+  cashierName?: string | null
 ): Promise<void> {
   if (typeof window === 'undefined' || !businessId) return
   const dShort = getLocalDateShort(timezone)
-  const tag = getOrCreateDeviceTag()
+  const tag = resolveCashierDeviceTag(cashierName)
   const seqKey = getLocalSeqStorageKey(businessId, tag, dShort)
   try {
     const idbVal = await hydrateCounterFromIdb(seqKey)
@@ -164,14 +211,15 @@ export async function hydrateLocalSequenceCounter(
 
 /**
  * Allocates a permanent, collision-free sequential order number synchronously (0ms):
- * Format: POS-YYMMDD-<TAG>-XXXX (18 chars, fits 58mm 32-col thermal width).
+ * Format: POS-YYMMDD-<INISIAL><TAG>-XXXX (e.g. POS-261201-SI5Q-0001, 20 chars, fits 58mm thermal).
  */
 export function allocateLocalPosOrderNumber(
   businessId: string,
-  timezone?: string
+  timezone?: string,
+  cashierName?: string | null
 ): { orderNumber: string; queueNumber: number; deviceTag: string } {
   const dShort = getLocalDateShort(timezone)
-  const tag = getOrCreateDeviceTag()
+  const tag = resolveCashierDeviceTag(cashierName)
   const seqKey = getLocalSeqStorageKey(businessId, tag, dShort)
 
   let nextVal = 1
@@ -517,6 +565,7 @@ export async function flushOfflineOrderQueue(
 export async function submitPosCheckout(params: {
   businessId: string
   timezone?: string
+  cashierName?: string | null
   attemptId: string
   orderNumber?: string
   queueNumber?: number
@@ -526,16 +575,16 @@ export async function submitPosCheckout(params: {
   timeoutMs?: number
   onSynced?: (res: PosSyncedCallbackPayload) => void
 }): Promise<PosCheckoutResult> {
-  const { businessId, timezone, attemptId, payload, onSynced } = params
+  const { businessId, timezone, cashierName, attemptId, payload, onSynced } = params
 
   const allocated =
     params.orderNumber && params.queueNumber
       ? {
           orderNumber: params.orderNumber,
           queueNumber: params.queueNumber,
-          deviceTag: params.deviceTag || getOrCreateDeviceTag()
+          deviceTag: params.deviceTag || resolveCashierDeviceTag(cashierName)
         }
-      : allocateLocalPosOrderNumber(businessId, timezone)
+      : allocateLocalPosOrderNumber(businessId, timezone, cashierName)
 
   const createdAt = params.createdAt || new Date().toISOString()
 
