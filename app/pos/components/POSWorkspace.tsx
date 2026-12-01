@@ -45,8 +45,13 @@ import { useModalBackHandler } from '@/hooks/useModalBackHandler'
 import { isDimensionUnit, resolveWholesaleUnitPrice } from '@/lib/pricing/wholesalePricing'
 import {
   createCheckoutAttemptId,
+  allocateLocalPosOrderNumber,
+  hydrateLocalSequenceCounter,
   submitPosCheckout,
-  flushOfflineOrderQueue
+  flushOfflineOrderQueue,
+  startOutboxBackgroundSync,
+  getOutboxCountsSync,
+  subscribeOutboxChanged
 } from '@/lib/pos/posCheckoutService'
 
 // Pastel badge colors for product cards
@@ -106,6 +111,7 @@ export default function POSWorkspace({
   const [heldOrders, setHeldOrders] = useState<any[]>([])
   const [activeHoldId, setActiveHoldId] = useState<string | null>(null)
   const [customTenders, setCustomTenders] = useState<POSTender[] | null>(() => getPosTendersCache(activeBusiness?.id) || null)
+  const [outboxCounts, setOutboxCounts] = useState<{ pending: number; failed: number }>({ pending: 0, failed: 0 })
 
   // Search, Filter & Windowing State
   const [searchQuery, setSearchQuery] = useState('')
@@ -540,16 +546,25 @@ export default function POSWorkspace({
     }
   }, [bizLoading, activeBusiness?.id, ctxProfile, loadSecondaryData])
 
-  // Auto-flush offline POS queue whenever browser regains internet connectivity
+  // Local-First Outbox: hydrate durable sequence counter, run background sync, and subscribe to live counts
   useEffect(() => {
     const bId = activeBusiness?.id
-    if (!bId) return
-    const handleOnline = () => {
-      void flushOfflineOrderQueue(bId)
+    if (!bId) {
+      setOutboxCounts({ pending: 0, failed: 0 })
+      return
     }
-    window.addEventListener('online', handleOnline)
-    return () => window.removeEventListener('online', handleOnline)
-  }, [activeBusiness?.id])
+    const refreshCounts = () => {
+      setOutboxCounts(getOutboxCountsSync(bId))
+    }
+    refreshCounts()
+    void hydrateLocalSequenceCounter(bId, activeBusiness?.timezone)
+    const stopSync = startOutboxBackgroundSync(bId)
+    const unsub = subscribeOutboxChanged(bId, refreshCounts)
+    return () => {
+      stopSync()
+      unsub()
+    }
+  }, [activeBusiness?.id, activeBusiness?.timezone])
 
   const checkActiveShift = useCallback(async () => {
     try {
@@ -1345,11 +1360,14 @@ export default function POSWorkspace({
         }
       }
 
-      // 1. Build Receipt immediately (0ms Optimistic UI; printing waits for confirmed/offline number)
+      // 1. Allocate permanent sequential per-device order number synchronously (0ms) & Build Receipt immediately
+      const localSeq = allocateLocalPosOrderNumber(targetBizId, activeBusiness?.timezone)
+      const checkoutCreatedAt = new Date().toISOString()
+
       const receipt = buildReceiptDataFromOrder({
-        order_number: 'Menyinkronkan...',
-        queue_number: undefined,
-        created_at: new Date().toISOString(),
+        order_number: localSeq.orderNumber,
+        queue_number: localSeq.queueNumber,
+        created_at: checkoutCreatedAt,
         items: cart.map((i) => ({
           name: i.product.name,
           variant: i.selectedVariant?.name,
@@ -1380,10 +1398,10 @@ export default function POSWorkspace({
         totalCustomerRemainingDebt: paymentInfo.totalCustomerRemainingDebt
       })
 
-      // 2. Instant Optimistic Action (0ms Latency for Customer & Cashier)
+      // 2. Instant Optimistic Action (0ms Latency for Customer & Cashier — zero waiting for server!)
       setLastCreatedOrderId(null)
       setActiveCheckoutAttemptId(attemptId)
-      setIsSyncingOrderNumber(true)
+      setIsSyncingOrderNumber(false)
       setReceiptData(receipt)
       setIsPaymentModalOpen(false)
       setIsMobileCartOpen(false)
@@ -1428,11 +1446,15 @@ export default function POSWorkspace({
         }).catch((err) => console.error('[POS] Failed to cleanup completed hold:', err))
       }
 
-      // 3. Submit via isolated posCheckoutService (Hybrid Adaptive: Server ~200ms or Offline Fallback 5s)
+      // 3. Persist to Durable IndexedDB Outbox (0ms) & Sync in Background (Opsi A Local-First)
       void submitPosCheckout({
         businessId: targetBizId,
         timezone: activeBusiness?.timezone,
         attemptId,
+        orderNumber: localSeq.orderNumber,
+        queueNumber: localSeq.queueNumber,
+        deviceTag: localSeq.deviceTag,
+        createdAt: checkoutCreatedAt,
         payload: {
           customer_id: effectiveCustomerId,
           items: itemsPayload,
@@ -1451,28 +1473,22 @@ export default function POSWorkspace({
           register_id: checkoutRegisterId,
           order_note: effectiveOrderNote,
           authorizations: authValues
+        },
+        onSynced: (syncRes) => {
+          if (syncRes.orderId) {
+            setLastCreatedOrderId(syncRes.orderId)
+          }
+          if (syncRes.orderNumber && syncRes.orderNumber !== localSeq.orderNumber) {
+            setReceiptData((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    orderNumber: syncRes.orderNumber
+                  }
+                : null
+            )
+          }
         }
-      }).then((res) => {
-        if (res.status === 'rejected') {
-          setIsSyncingOrderNumber(false)
-          console.error('[POS Checkout Rejected]:', res.error)
-          alert(`⚠️ Peringatan: Pesanan gagal disimpan ke server.\nPesan: ${res.error || 'Server error'}`)
-          return
-        }
-
-        if (res.orderId) {
-          setLastCreatedOrderId(res.orderId)
-        }
-        setReceiptData((prev) =>
-          prev
-            ? {
-                ...prev,
-                orderNumber: res.orderNumber || prev.orderNumber,
-                queueNumber: res.queueNumber ?? prev.queueNumber
-              }
-            : null
-        )
-        setIsSyncingOrderNumber(false)
       })
     } catch (err: any) {
       setIsSyncingOrderNumber(false)
@@ -1979,6 +1995,21 @@ export default function POSWorkspace({
             <span>📋</span>
             <span className="hidden xl:inline">Layanan Nota</span>
             <span className="hidden sm:inline xl:hidden">Nota</span>
+            {outboxCounts.failed > 0 ? (
+              <span
+                className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-black flex items-center justify-center animate-pulse"
+                title={`${outboxCounts.failed} nota gagal sinkron ke server`}
+              >
+                ⚠️ {outboxCounts.failed}
+              </span>
+            ) : outboxCounts.pending > 0 ? (
+              <span
+                className="px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black flex items-center justify-center"
+                title={`${outboxCounts.pending} nota menunggu sinkronisasi server`}
+              >
+                ⏳ {outboxCounts.pending}
+              </span>
+            ) : null}
             {unpaidOrdersCount > 0 && (
               <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black flex items-center justify-center animate-pulse">
                 {unpaidOrdersCount}

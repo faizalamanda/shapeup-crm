@@ -1,5 +1,6 @@
 import { getApiContext } from '@/lib/apiContext'
 import { resolveGuestCustomerId } from '@/lib/guestCustomer'
+import { getOrCreateDefaultAccounts } from '@/lib/accountHelper'
 import { syncOrderToLedger } from '@/lib/orderLedger'
 import { recordOrderPayment } from '@/lib/paymentLedger'
 import { generatePosOrderNumber } from '@/lib/pos/orderNumberHelper'
@@ -9,7 +10,10 @@ import { evaluatePriceFloor } from '@/lib/priceGuard/resolvePriceFloor'
 import { NextResponse } from 'next/server'
 import { after } from 'next/server'
 
+export const preferredRegion = 'sin1'
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const LOCAL_FIRST_NUM_RE = /^POS-\d{6}-[A-Z0-9]{2,4}-\d{4,}$/i
 const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.test(v)
 
 // In-memory single-flight lock per client_attempt_id to prevent concurrent race condition
@@ -163,7 +167,7 @@ export async function POST(req: Request) {
         .from('orders')
         .select('id, order_number, payment_status, amount_paid, grand_total, raw_source_data, shift_id')
         .eq('business_id', businessId)
-        .contains('raw_source_data', { client_attempt_id: clientAttemptId })
+        .eq('raw_source_data->>client_attempt_id', clientAttemptId)
         .maybeSingle()
 
       if (existingOrder) {
@@ -275,15 +279,26 @@ export async function POST(req: Request) {
     const needsGuestCustomer =
       !customer_id || !isUuid(customer_id) || customer_id === 'guest' || customer_id === '0'
 
-    // 2 & 3 & 4. Parallel Pre-Checkout Queries (Shift + Products + Variants + PriceGuard + GuestCustomer + Timezone)
-    // Reduces 6 sequential network round-trips down to 1 parallel round-trip (~80-120ms total)
+    const isLocalFirst = Boolean(body?.is_local_first)
+    const candidateClientOrderNum =
+      typeof clientOrderNumber === 'string' &&
+      clientOrderNumber.trim() !== '' &&
+      clientOrderNumber.trim() !== 'Menyinkronkan...'
+        ? clientOrderNumber.trim().toUpperCase()
+        : ''
+    const isValidLocalFirstNumber = isLocalFirst && LOCAL_FIRST_NUM_RE.test(candidateClientOrderNum)
+
+    // 2 & 3 & 4. Parallel Pre-Checkout Queries (Shift + Products + Variants + PriceGuard + GuestCustomer + Timezone + Accounts + Local-First Collision Check)
+    // Reduces sequential network round-trips down to 1 parallel round-trip
     const [
       shiftRes,
       productsRes,
       variantsRes,
       priceGuardSettings,
       guestCustomerId,
-      bizRes
+      bizRes,
+      accountMapRes,
+      existingSameNumberRes
     ] = await Promise.all([
       dbClient
         .from('pos_shifts')
@@ -322,7 +337,16 @@ export async function POST(req: Request) {
         .from('businesses')
         .select('timezone')
         .eq('id', businessId)
-        .maybeSingle()
+        .maybeSingle(),
+      getOrCreateDefaultAccounts(businessId, dbClient).catch(() => null),
+      isValidLocalFirstNumber
+        ? dbClient
+            .from('orders')
+            .select('id')
+            .eq('business_id', businessId)
+            .eq('order_number', candidateClientOrderNum)
+            .maybeSingle()
+        : Promise.resolve({ data: null, error: null })
     ])
 
     const { data: activeShift, error: shiftErr } = shiftRes
@@ -484,33 +508,69 @@ export async function POST(req: Request) {
         ? 'paid' 
         : (totalPaid > 0 ? 'partial' : 'unpaid')
 
-    // 6. Generate Authoritative Atomic Sequential Order Number & Queue Number (Opsi A: Odoo/Square Dual-Identifier Standard)
+    // 6. Resolve Order Number & Queue Number (Local-First Opsi A OR Atomic Server Sequence)
     const businessTimezone = getBusinessTimezone(bizRes?.data?.timezone)
 
     const isOfflineFallback = Boolean(body?.is_offline_fallback)
-    const candidateOfflineNum =
-      typeof clientOrderNumber === 'string' &&
-      clientOrderNumber.trim() !== '' &&
-      clientOrderNumber.trim() !== 'Menyinkronkan...'
-        ? clientOrderNumber.trim().toUpperCase()
-        : ''
+    const candidateOfflineNum = candidateClientOrderNum
+    const hasLocalFirstCollision = Boolean(isValidLocalFirstNumber && existingSameNumberRes?.data?.id)
 
-    const gen = await generatePosOrderNumber(businessId, supabaseAdmin || supabase, {
-      timezone: businessTimezone,
-      prefix: 'POS'
-    })
-    const orderNumber = gen.orderNumber
-    const queueNumber = gen.queueNumber
+    let orderNumber: string
+    let queueNumber: number
+    let isOrderNumberReplaced = false
+    let reconciledFromNumber: string | null = null
+    let replacementReason: string | null = null
 
-    const isOrderNumberReplaced = Boolean(
-      candidateOfflineNum && candidateOfflineNum.toUpperCase() !== orderNumber.toUpperCase()
-    )
-    const reconciledFromNumber = isOrderNumberReplaced ? candidateOfflineNum : null
-    const replacementReason = isOrderNumberReplaced
-      ? (typeof body?.offline_fallback_reason === 'string' && body.offline_fallback_reason.trim()
-          ? body.offline_fallback_reason.trim()
-          : (isOfflineFallback ? 'offline_sync' : 'legacy_reconciled'))
-      : null
+    if (isValidLocalFirstNumber && !hasLocalFirstCollision) {
+      // Opsi A Local-First: Accept permanent sequential per-device number verbatim (0 extra DB round-trip!)
+      orderNumber = candidateClientOrderNum
+      const parsedQueue = Number(body?.queue_number)
+      queueNumber = Number.isFinite(parsedQueue) && parsedQueue > 0
+        ? Math.round(parsedQueue)
+        : (parseInt(candidateClientOrderNum.split('-').pop() || '1', 10) || 1)
+    } else {
+      const gen = await generatePosOrderNumber(businessId, supabaseAdmin || supabase, {
+        timezone: businessTimezone,
+        prefix: 'POS'
+      })
+      orderNumber = gen.orderNumber
+      queueNumber = gen.queueNumber
+
+      isOrderNumberReplaced = Boolean(
+        candidateOfflineNum && candidateOfflineNum.toUpperCase() !== orderNumber.toUpperCase()
+      )
+      reconciledFromNumber = isOrderNumberReplaced ? candidateOfflineNum : null
+      replacementReason = isOrderNumberReplaced
+        ? (hasLocalFirstCollision
+            ? 'collision_resolved'
+            : (typeof body?.offline_fallback_reason === 'string' && body.offline_fallback_reason.trim()
+                ? body.offline_fallback_reason.trim()
+                : (isOfflineFallback ? 'offline_sync' : 'legacy_reconciled')))
+        : null
+    }
+
+    // Preserve real client checkout timestamp when syncing from Local-First Outbox / Offline queue
+    const rawClientCreatedAt =
+      typeof body?.client_created_at === 'string'
+        ? body.client_created_at
+        : (typeof body?.offline_created_at === 'string' ? body.offline_created_at : null)
+    let effectiveOrderDateIso = new Date().toISOString()
+    if (rawClientCreatedAt) {
+      const parsedMs = Date.parse(rawClientCreatedAt)
+      const nowMs = Date.now()
+      if (Number.isFinite(parsedMs) && parsedMs <= nowMs + 10 * 60_000 && parsedMs >= nowMs - 30 * 86_400_000) {
+        effectiveOrderDateIso = new Date(parsedMs).toISOString()
+      }
+    }
+    let effectivePaymentDateStr = effectiveOrderDateIso.split('T')[0]
+    try {
+      effectivePaymentDateStr = new Intl.DateTimeFormat('en-CA', {
+        timeZone: businessTimezone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(new Date(effectiveOrderDateIso))
+    } catch {}
     
     const lineItems = items.map((item: any, idx: number) => {
       const isCustom = String(item.id).startsWith('custom-')
@@ -583,9 +643,13 @@ export async function POST(req: Request) {
       printed_order_number: candidateOfflineNum || undefined,
       reconciled_from_number: reconciledFromNumber || undefined,
       authoritative_order_number: orderNumber,
-      is_offline_fallback: isOfflineFallback || isOrderNumberReplaced || undefined,
+      is_local_first: isLocalFirst || undefined,
+      device_tag: typeof body?.device_tag === 'string' && body.device_tag.trim() ? body.device_tag.trim() : undefined,
+      is_offline_fallback: (!isLocalFirst && isOfflineFallback) || isOrderNumberReplaced || undefined,
       is_order_number_replaced: isOrderNumberReplaced || undefined,
       replacement_reason: replacementReason || undefined,
+      client_created_at:
+        typeof body?.client_created_at === 'string' ? body.client_created_at : undefined,
       offline_created_at:
         typeof body?.offline_created_at === 'string' ? body.offline_created_at : undefined,
       reconciled_at: isOrderNumberReplaced ? new Date().toISOString() : undefined,
@@ -620,8 +684,8 @@ export async function POST(req: Request) {
       customer_id: resolvedCustomerId,
       order_number: orderNumber,
       source_platform: 'POS',
-      order_date: new Date().toISOString(),
-      order_date_utc: new Date().toISOString(),
+      order_date: effectiveOrderDateIso,
+      order_date_utc: effectiveOrderDateIso,
       total_qty: items.reduce((acc: number, item: any) => acc + item.quantity, 0),
       subtotal: subtotal || numGrandTotal + discount_amount,
       shipping_cost: 0,
@@ -645,13 +709,40 @@ export async function POST(req: Request) {
       .single()
 
     if (orderInsertErr) {
+      // Multi-server race condition recovery: if another server (Vercel/Coolify) inserted the exact
+      // same client_attempt_id concurrently, recover the winning row cleanly as idempotent 200 OK.
+      if (orderInsertErr.code === '23505' && clientAttemptId) {
+        const { data: winningOrder } = await dbClient
+          .from('orders')
+          .select('id, order_number, payment_status, amount_paid, grand_total, raw_source_data')
+          .eq('business_id', businessId)
+          .eq('raw_source_data->>client_attempt_id', clientAttemptId)
+          .maybeSingle()
+
+        if (winningOrder) {
+          const winRaw =
+            winningOrder.raw_source_data && typeof winningOrder.raw_source_data === 'object'
+              ? winningOrder.raw_source_data
+              : {}
+          return NextResponse.json({
+            success: true,
+            deduplicated: true,
+            order_id: winningOrder.id,
+            order_number: winningOrder.order_number,
+            reconciled_from_number: winRaw?.reconciled_from_number || null,
+            queue_number: winRaw?.queue_number || 1,
+            payment_status: winningOrder.payment_status,
+            amount_paid: winningOrder.amount_paid,
+            outstanding: Math.max(0, Number(winningOrder.grand_total || 0) - Number(winningOrder.amount_paid || 0))
+          }, { status: 200 })
+        }
+      }
       return NextResponse.json({ error: 'Gagal membuat pesanan: ' + orderInsertErr.message }, { status: 500 })
     }
 
     // 7. Insert Order Payments (Single Source of Truth)
     try {
-      const { getOrCreateDefaultAccounts } = await import('@/lib/accountHelper')
-      const accountMap = await getOrCreateDefaultAccounts(businessId, dbClient)
+      const accountMap = accountMapRes || (await getOrCreateDefaultAccounts(businessId, dbClient))
 
       let shiftCashAccId = accountMap['101000']
       if (assignedRegisterId) {
@@ -675,7 +766,7 @@ export async function POST(req: Request) {
             business_id: businessId,
             order_id: order.id,
             shift_id: activeShift.id,
-            date: new Date().toISOString().split('T')[0],
+            date: effectivePaymentDateStr,
             amount: p.amount,
             payment_method: isCash ? 'cash' : (p.method || 'bank'),
             payment_method_account_id: isUuid(accId) ? accId : null,

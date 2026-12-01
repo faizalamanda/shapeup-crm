@@ -42,6 +42,7 @@ Pada aplikasi kasir POS tablet dan monitor desktop, dua kendala ergonomis utama 
 - **Pemisahan Mutlak Diskon Global:**
   - Baris `🏷️ Diskon Global` murni membaca `globalDiscountAmount > 0` (input dari modal diskon pesanan), bukan total akumulasi item discount. Jika belum ada diskon global, tombol hijau `[+ Diskon Global]` tetap tersedia.
   - Potongan diskon per-item tidak dimunculkan sebagai baris tersendiri di ringkasan footer; cukup ditampilkan pada baris item dengan tanda harga coret (*strikethrough*).
+- **Tampilan `Sub-Total` Keranjang (`netSubtotal`):** Karena diskon per-item sudah langsung diterapkan pada masing-masing baris item (*strikethrough*) dan tidak dimunculkan sebagai baris terpisah di footer, baris `Sub-Total ({totalItemCount} item)` di footer keranjang wajib menampilkan `netSubtotal = Math.max(0, subtotal - itemDiscountTotal)` agar sinkron dengan total harga bersih item di keranjang. Sementara itu, payload checkout `/api/pos/order` dan data struk tetap menggunakan gross `subtotal`, `discount_amount` (`itemDiscountTotal + globalDiscountAmount`), dan `grand_total` untuk menjaga konsistensi buku besar dan struk.
 
 ### 2.4 High-Contrast Cashier Action Psychology (Royal Blue)
 - Mengacu pada standar Moka POS (`#2B6CB0`) dan Square POS, tombol checkout utama menggunakan **Solid Royal Blue**:

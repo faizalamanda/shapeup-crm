@@ -117,6 +117,16 @@ useEffect(() => {
 }, [isOpen])
 ```
 
+### 2.6 Isolasi Metode Pembayaran Pelunasan Piutang (`OrderHistoryModal` → `POSOrderDetailModal` → `CashPaymentModal`)
+- **Gejala & Akar Masalah (Bayar Sisa Tagihan):**
+  1. `OrderHistoryModal.tsx` mengambil kolom `business_id` dari tabel `orders`, namun properti tersebut tidak dikembalikan dalam mapping `serverOrders` sehingga `order.business_id` bernilai `undefined`.
+  2. `POSOrderDetailModal.tsx` meneruskan `businessId={currentOrder.business_id}` (yang `undefined`) ke `<CashPaymentModal />` alih-alih `effectiveBusinessId`, serta mengirim `currentOrder.customer_name` (kosong) dan tidak menyertakan `cartItems`.
+  3. Di `CashPaymentModal.tsx`, `businessId === undefined` menyebabkan efek fetch `/api/settings/pos/tenders` langsung keluar (`if (!businessId) return`) dan query `supabase.from('accounts')` berjalan tanpa filter `.eq('business_id', ...)`. Akibat RLS multi-tenant, seluruh akun `101xxx` dari semua unit bisnis milik pengguna tampil sekaligus, akun non-aktif (`Kas Kecil / Petty Cash`) ikut muncul, dan pencocokan fallback `accountCode` membuat seluruh tombol kas (`101000`) menyala hijau bersamaan.
+- **Standar Proteksi:**
+  - `OrderHistoryModal.tsx` wajib mempertahankan `business_id` pada `serverOrders` maupun item antrean offline.
+  - `POSOrderDetailModal.tsx` wajib meneruskan `effectiveBusinessId`, `customerInfo`, `cartItems`, `timezone`, serta header `'x-business-id'` dan `business_id` ke endpoint mutasi (`/api/pos/order/pay`, `/api/pos/order/payment-void`, `/api/pos/refund`).
+  - `CashPaymentModal.tsx` menerapkan *hard guard* `if (!businessId) return` sebelum query `accounts`, menyertakan `?business_id=...` & header `x-business-id` pada `/api/settings/pos/tenders`, menyaring `t.is_active !== false` pada `tenderOptions`, memperketat pencocokan tombol aktif (`tenderId`/`accountId` lebih dulu; `accountCode` hanya untuk ID `default-*`), dan melakukan resync baris default tunggal bila `!exactMatch` setelah custom tender selesai dimuat.
+
 ---
 
 ## 3. Matriks Integritas Multi-Bisnis POS
@@ -124,6 +134,7 @@ useEffect(() => {
 | Lapisan Sistem | Mekanisme Perlindungan | Latensi / Performa |
 | :--- | :--- | :--- |
 | **Client UI (`POSHub.tsx`)** | Filter eksplisit per `activeBusiness.id`, cache laci kasir terisolasi per ID unit | 0ms Instant Hydration |
+| **Client Payment Modal (`CashPaymentModal` & `POSOrderDetailModal`)** | `effectiveBusinessId` propagation, hard guard query `accounts` per `business_id`, filter `is_active` & L1/L2 tender cache terisolasi | 0ms L1/L2 Tender Hydration |
 | **Network Transport** | Query param `?business_id=...` + Header `x-business-id` | Standar HTTP |
 | **API Context (`apiContext.ts`)** | `userBizAccessCache` (TTL 60s) + `cached.activeBusinessId === reqBizId` | 0ms Fast-Path (RAM) |
 | **Database RLS & Query** | Query bersyarat `.eq('business_id', businessId)` di seluruh aksi shift | Terindeks Primary Key B-Tree |

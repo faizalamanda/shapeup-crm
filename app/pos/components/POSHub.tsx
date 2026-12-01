@@ -15,7 +15,12 @@ import OrderHistoryModal from '../../orders/pos/components/OrderHistoryModal'
 import { ReceiptData } from '@/lib/pos/printerAdapter'
 import { buildReceiptDataFromOrder } from '@/lib/pos/receiptDataBuilder'
 import { prefetchPosCatalog } from '@/lib/posCatalogStore'
-import { flushOfflineOrderQueue } from '@/lib/pos/posCheckoutService'
+import {
+  flushOfflineOrderQueue,
+  startOutboxBackgroundSync,
+  getOutboxCountsSync,
+  subscribeOutboxChanged
+} from '@/lib/pos/posCheckoutService'
 
 type Props = {
   onOpenWorkspace: (sessionData?: {
@@ -117,6 +122,8 @@ export default function POSHub({ onOpenWorkspace, preloadedSession }: Props) {
   const [quickPrintReceipt, setQuickPrintReceipt] = useState<ReceiptData | null>(null)
   const [isReceiptPreviewOpen, setIsReceiptPreviewOpen] = useState(false)
   const [isOrderHistoryOpen, setIsOrderHistoryOpen] = useState(false)
+  const [outboxCounts, setOutboxCounts] = useState<{ pending: number; failed: number }>({ pending: 0, failed: 0 })
+  const [syncingOutbox, setSyncingOutbox] = useState(false)
 
   // Shift History Filters
   const [shiftStatusFilter, setShiftStatusFilter] = useState<'all' | 'closed' | 'open'>('all')
@@ -227,22 +234,48 @@ export default function POSHub({ onOpenWorkspace, preloadedSession }: Props) {
     loadData({ silent: true })
   }, [loadData])
 
-  // Auto-flush any queued offline / slow-network POS orders when entering POS Hub or when network reconnects
+  // Auto-flush Local-First POS outbox when entering POS Hub, reconnecting, or returning to tab
   useEffect(() => {
     const bizId = activeBusiness?.id
-    if (!bizId) return
+    if (!bizId) {
+      setOutboxCounts({ pending: 0, failed: 0 })
+      return
+    }
 
-    const syncPendingOfflineOrders = async () => {
-      const res = await flushOfflineOrderQueue(bizId)
+    let prevPending = getOutboxCountsSync(bizId).pending
+    const syncCounts = () => {
+      const next = getOutboxCountsSync(bizId)
+      setOutboxCounts(next)
+      if (next.pending < prevPending) {
+        void loadData({ silent: true })
+      }
+      prevPending = next.pending
+    }
+
+    syncCounts()
+    const stopSync = startOutboxBackgroundSync(bizId)
+    const unsub = subscribeOutboxChanged(bizId, syncCounts)
+
+    return () => {
+      stopSync()
+      unsub()
+    }
+  }, [activeBusiness?.id, loadData])
+
+  const handleManualSyncOutbox = async () => {
+    const bizId = activeBusiness?.id
+    if (!bizId || syncingOutbox) return
+    setSyncingOutbox(true)
+    try {
+      const res = await flushOfflineOrderQueue(bizId, { includeFailed: true })
+      setOutboxCounts(getOutboxCountsSync(bizId))
       if (res.syncedCount > 0) {
         void loadData({ silent: true })
       }
+    } finally {
+      setSyncingOutbox(false)
     }
-
-    void syncPendingOfflineOrders()
-    window.addEventListener('online', syncPendingOfflineOrders)
-    return () => window.removeEventListener('online', syncPendingOfflineOrders)
-  }, [activeBusiness?.id, loadData])
+  }
 
   // Speculative idle prefetch for POS Catalog & Categories during cashier think-time
   // Scheduled via requestIdleCallback / setTimeout so it NEVER blocks initial Hub rendering
@@ -497,6 +530,53 @@ export default function POSHub({ onOpenWorkspace, preloadedSession }: Props) {
 
       {/* ─── MAIN CONTENT CONTAINER (SINGLE UNIFIED COLUMN) ───────────────────── */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-6">
+        {(outboxCounts.failed > 0 || outboxCounts.pending > 0) && (
+          <div
+            className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-3.5 rounded-2xl border text-xs shadow-xs ${
+              outboxCounts.failed > 0
+                ? 'bg-rose-50 border-rose-300 text-rose-950'
+                : 'bg-amber-50 border-amber-300 text-amber-950'
+            }`}
+          >
+            <div className="flex items-start sm:items-center gap-2.5">
+              <span className="text-base leading-none">{outboxCounts.failed > 0 ? '⚠️' : '⏳'}</span>
+              <div>
+                <p className="font-black">
+                  {outboxCounts.failed > 0
+                    ? `${outboxCounts.failed} nota gagal tersinkron ke server (data tetap aman di perangkat ini).`
+                    : `${outboxCounts.pending} transaksi lokal menunggu sinkronisasi ke server.`}
+                </p>
+                <p className={outboxCounts.failed > 0 ? 'text-[11px] text-rose-800' : 'text-[11px] text-amber-800'}>
+                  {outboxCounts.failed > 0
+                    ? 'Buka Layanan Nota untuk melihat alasan penolakan atau tekan Sinkronkan Sekarang.'
+                    : 'Nomor nota sudah permanen & data tersimpan aman di IndexedDB perangkat ini.'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsOrderHistoryOpen(true)}
+                className="px-3 py-1.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 font-bold text-xs transition"
+              >
+                Lihat Layanan Nota
+              </button>
+              <button
+                type="button"
+                disabled={syncingOutbox}
+                onClick={handleManualSyncOutbox}
+                className={`px-3.5 py-1.5 rounded-xl text-white font-black text-xs transition disabled:opacity-50 ${
+                  outboxCounts.failed > 0
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : 'bg-amber-600 hover:bg-amber-700'
+                }`}
+              >
+                {syncingOutbox ? 'Menyinkronkan...' : '🔄 Sinkronkan Sekarang'}
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* ─── HERO CARD: SHIFT STATUS & PRIMARY ACTIONS ────────────────────── */}
         <div className="bg-white rounded-3xl p-6 sm:p-7 border border-slate-200/90 shadow-sm relative overflow-hidden">
           {/* Subtle background glow */}
