@@ -722,6 +722,10 @@ export default function POSWorkspace({
     return cart.reduce((acc, item) => acc + (item.discount || 0) * item.quantity, 0)
   }, [cart])
 
+  const netSubtotal = useMemo(() => {
+    return Math.max(0, subtotal - itemDiscountTotal)
+  }, [subtotal, itemDiscountTotal])
+
   const globalDiscountAmount = useMemo(() => {
     const globalInputNumber = Number(globalDiscountInput) || 0
     if (globalInputNumber <= 0) return 0
@@ -1399,6 +1403,7 @@ export default function POSWorkspace({
       const authValues = Array.from(authorizations.values())
       const checkoutSubtotal = subtotal
       const checkoutDiscount = discountAmount
+      const checkoutGlobalDiscount = globalDiscountAmount
       const checkoutGrandTotal = grandTotal
       const checkoutShiftId = activeShift?.id || null
       const checkoutRegisterId = activeShift?.register_id || null
@@ -1438,6 +1443,7 @@ export default function POSWorkspace({
           total_customer_remaining_debt: paymentInfo.totalCustomerRemainingDebt,
           subtotal: checkoutSubtotal,
           discount_amount: checkoutDiscount,
+          global_discount_amount: checkoutGlobalDiscount,
           grand_total: checkoutGrandTotal,
           cash_received: paymentInfo.cashReceived,
           change_amount: paymentInfo.changeAmount,
@@ -1819,7 +1825,7 @@ export default function POSWorkspace({
           {/* Subtotal */}
           <div className="flex justify-between items-center text-slate-600 pt-1 border-t border-slate-100">
             <span>Sub-Total ({totalItemCount} item)</span>
-            <span className="font-bold text-slate-800">Rp {subtotal.toLocaleString('id-ID')}</span>
+            <span className="font-bold text-slate-800">Rp {netSubtotal.toLocaleString('id-ID')}</span>
           </div>
         </div>
 

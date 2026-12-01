@@ -245,7 +245,8 @@ export async function POST(req: Request) {
       payment_method, 
       payments, // Optional array for split payments
       amount_paid, // Optional explicit paid amount for partial payments/cicilan
-      discount_amount = 0, 
+      discount_amount = 0,
+      global_discount_amount = undefined,
       grand_total, 
       subtotal, 
       order_number: clientOrderNumber,
@@ -378,10 +379,21 @@ export async function POST(req: Request) {
       }
     })
 
+    const computedItemDiscountTotal = lineItemsForGuard.reduce(
+      (sum, item) => sum + Math.max(0, Number(item.discount || 0)) * Math.max(0, Number(item.quantity || 1)),
+      0
+    )
+    const derivedGlobalDiscount = Math.max(0, Number(discount_amount || 0) - computedItemDiscountTotal)
+    const explicitGlobalDiscount =
+      global_discount_amount !== undefined && global_discount_amount !== null
+        ? Math.max(0, Number(global_discount_amount) || 0)
+        : 0
+    const effectiveGlobalDiscountAmount = Math.max(explicitGlobalDiscount, derivedGlobalDiscount)
+
     const guardResult = evaluatePriceFloor(
       priceGuardSettings,
       lineItemsForGuard,
-      Number(discount_amount || 0)
+      effectiveGlobalDiscountAmount
     )
 
     if (guardResult.isHardBlocked) {
