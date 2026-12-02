@@ -8,6 +8,7 @@ import { useUserContext } from '@/components/UserContext'
 import { sortTransactionsNewestFirst, formatDisplayDate } from '@/lib/timeUtils'
 import * as XLSX from 'xlsx'
 import { downloadWorkbook } from '@/lib/fileExporter'
+import { isCashBankAccount } from '@/lib/coa'
 
 type Account = {
   id: string
@@ -44,6 +45,7 @@ type SearchableAccountSelectProps = {
   onChange: (value: string) => void
   placeholder?: string
   filterTypes?: ('ASSET' | 'LIABILITY' | 'EQUITY' | 'REVENUE' | 'EXPENSE')[]
+  filterFn?: (account: Account) => boolean
   className?: string
   required?: boolean
   disabled?: boolean
@@ -63,19 +65,29 @@ function SearchableAccountSelect({
   onChange,
   placeholder = '-- Pilih Akun --',
   filterTypes,
+  filterFn,
   className = '',
   required = false,
   disabled = false
 }: SearchableAccountSelectProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
+  const [dropdownStyle, setDropdownStyle] = useState<React.CSSProperties>({})
   const containerRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const dropdownRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
 
   const allowedAccounts = useMemo(() => {
-    if (!filterTypes || filterTypes.length === 0) return accounts
-    return accounts.filter(a => filterTypes.includes(a.type))
-  }, [accounts, filterTypes])
+    let list = accounts
+    if (filterTypes && filterTypes.length > 0) {
+      list = list.filter(a => filterTypes.includes(a.type))
+    }
+    if (filterFn) {
+      list = list.filter(filterFn)
+    }
+    return list
+  }, [accounts, filterTypes, filterFn])
 
   const filteredAccounts = useMemo(() => {
     if (!searchTerm.trim()) return allowedAccounts
@@ -91,9 +103,39 @@ function SearchableAccountSelect({
     return accounts.find(a => a.id === value)
   }, [accounts, value])
 
+  const updatePosition = useCallback(() => {
+    if (!triggerRef.current || typeof window === 'undefined') return
+    const rect = triggerRef.current.getBoundingClientRect()
+    const dropdownWidth = Math.max(rect.width, 280)
+    const clampedLeft = Math.max(8, Math.min(rect.left, window.innerWidth - dropdownWidth - 8))
+    const spaceBelow = window.innerHeight - rect.bottom
+    const openUpward = spaceBelow < 280 && rect.top > 280
+
+    if (openUpward) {
+      setDropdownStyle({
+        position: 'fixed',
+        left: clampedLeft,
+        width: dropdownWidth,
+        bottom: window.innerHeight - rect.top + 4,
+        zIndex: 70
+      })
+    } else {
+      setDropdownStyle({
+        position: 'fixed',
+        left: clampedLeft,
+        width: dropdownWidth,
+        top: rect.bottom + 4,
+        zIndex: 70
+      })
+    }
+  }, [])
+
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node
+      const insideContainer = containerRef.current?.contains(target)
+      const insideDropdown = dropdownRef.current?.contains(target)
+      if (!insideContainer && !insideDropdown) {
         setIsOpen(false)
       }
     }
@@ -102,10 +144,19 @@ function SearchableAccountSelect({
   }, [])
 
   useEffect(() => {
-    if (isOpen && searchInputRef.current) {
+    if (!isOpen) return
+    updatePosition()
+    if (searchInputRef.current) {
       searchInputRef.current.focus()
     }
-  }, [isOpen])
+    const handleReposition = () => updatePosition()
+    window.addEventListener('scroll', handleReposition, true)
+    window.addEventListener('resize', handleReposition)
+    return () => {
+      window.removeEventListener('scroll', handleReposition, true)
+      window.removeEventListener('resize', handleReposition)
+    }
+  }, [isOpen, updatePosition])
 
   const handleSelect = (accId: string) => {
     onChange(accId)
@@ -114,6 +165,95 @@ function SearchableAccountSelect({
   }
 
   const totalMatches = filteredAccounts.length
+
+  const dropdownMenu = isOpen && typeof document !== 'undefined' ? createPortal(
+    <div
+      ref={dropdownRef}
+      style={dropdownStyle}
+      className="bg-white border border-gray-200 rounded-xl shadow-2xl overflow-hidden"
+    >
+      <div className="p-2 border-b border-gray-100 bg-gray-50/90">
+        <div className="relative">
+          <input
+            ref={searchInputRef}
+            type="text"
+            value={searchTerm}
+            onChange={e => setSearchTerm(e.target.value)}
+            placeholder="Cari kode atau nama akun..."
+            className="w-full pl-8 pr-7 py-1.5 text-xs border border-gray-300 rounded-md bg-white focus:outline-none focus:border-blue-500"
+          />
+          <svg className="absolute left-2.5 top-2 text-gray-400" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          {searchTerm && (
+            <button
+              type="button"
+              onClick={() => setSearchTerm('')}
+              className="absolute right-2 top-1.5 text-gray-400 hover:text-gray-600 text-xs font-bold"
+            >
+              ✕
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="max-h-60 overflow-y-auto divide-y divide-gray-100 text-xs">
+        {(!required || !value) && (
+          <div
+            onClick={() => handleSelect('')}
+            className={`p-2.5 hover:bg-gray-100 cursor-pointer font-medium text-gray-500 italic ${!value ? 'bg-blue-50/60 font-semibold' : ''}`}
+          >
+            {placeholder}
+          </div>
+        )}
+
+        {totalMatches === 0 ? (
+          <div className="p-4 text-center text-gray-400 font-medium">
+            🔍 Tidak ada akun ditemukan &quot;{searchTerm}&quot;
+          </div>
+        ) : (
+          COA_CATEGORIES_CONFIG.map(cat => {
+            const catAccounts = filteredAccounts.filter(a => a.type === cat.type)
+            if (catAccounts.length === 0) return null
+
+            return (
+              <div key={cat.type} className="py-1">
+                <div className="px-3 py-1 bg-gray-100/90 text-[11px] font-bold text-gray-700 flex items-center justify-between sticky top-0 backdrop-blur-xs">
+                  <span className="flex items-center gap-1.5">
+                    <span>{cat.icon}</span>
+                    <span>{cat.label}</span>
+                  </span>
+                  <span className="text-[10px] px-1.5 py-0.2 rounded-full font-mono bg-gray-200 text-gray-700 font-semibold">
+                    {catAccounts.length}
+                  </span>
+                </div>
+
+                <div className="divide-y divide-gray-50">
+                  {catAccounts.map(acc => {
+                    const isSelected = acc.id === value
+                    return (
+                      <div
+                        key={acc.id}
+                        onClick={() => handleSelect(acc.id)}
+                        className={`px-3 py-2 flex items-center justify-between hover:bg-blue-50 cursor-pointer transition-colors ${isSelected ? 'bg-blue-50 font-bold text-blue-900' : 'text-gray-800'}`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-gray-900 font-bold min-w-[55px]">[{acc.code}]</span>
+                          <span>{acc.name}</span>
+                        </div>
+                        {isSelected && (
+                          <span className="text-blue-600 font-bold">✓</span>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )
+          })
+        )}
+      </div>
+    </div>,
+    document.body
+  ) : null
 
   return (
     <div ref={containerRef} className={`relative ${className}`}>
@@ -129,6 +269,7 @@ function SearchableAccountSelect({
       )}
 
       <button
+        ref={triggerRef}
         type="button"
         disabled={disabled}
         onClick={() => setIsOpen(!isOpen)}
@@ -158,89 +299,7 @@ function SearchableAccountSelect({
         </svg>
       </button>
 
-      {isOpen && (
-        <div className="absolute left-0 right-0 top-full mt-1 z-50 bg-white border border-gray-200 rounded-xl shadow-xl overflow-hidden min-w-[280px]">
-          <div className="p-2 border-b border-gray-100 bg-gray-50/90">
-            <div className="relative">
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={searchTerm}
-                onChange={e => setSearchTerm(e.target.value)}
-                placeholder="Cari kode atau nama akun..."
-                className="w-full pl-8 pr-7 py-1.5 text-xs border border-gray-300 rounded-md bg-white focus:outline-none focus:border-blue-500"
-              />
-              <svg className="absolute left-2.5 top-2 text-gray-400" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-              {searchTerm && (
-                <button
-                  type="button"
-                  onClick={() => setSearchTerm('')}
-                  className="absolute right-2 top-1.5 text-gray-400 hover:text-gray-600 text-xs font-bold"
-                >
-                  ✕
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="max-h-60 overflow-y-auto divide-y divide-gray-100 text-xs">
-            {(!required || !value) && (
-              <div
-                onClick={() => handleSelect('')}
-                className={`p-2.5 hover:bg-gray-100 cursor-pointer font-medium text-gray-500 italic ${!value ? 'bg-blue-50/60 font-semibold' : ''}`}
-              >
-                {placeholder}
-              </div>
-            )}
-
-            {totalMatches === 0 ? (
-              <div className="p-4 text-center text-gray-400 font-medium">
-                🔍 Tidak ada akun ditemukan &quot;{searchTerm}&quot;
-              </div>
-            ) : (
-              COA_CATEGORIES_CONFIG.map(cat => {
-                const catAccounts = filteredAccounts.filter(a => a.type === cat.type)
-                if (catAccounts.length === 0) return null
-
-                return (
-                  <div key={cat.type} className="py-1">
-                    <div className="px-3 py-1 bg-gray-100/90 text-[11px] font-bold text-gray-700 flex items-center justify-between sticky top-0 backdrop-blur-xs">
-                      <span className="flex items-center gap-1.5">
-                        <span>{cat.icon}</span>
-                        <span>{cat.label}</span>
-                      </span>
-                      <span className="text-[10px] px-1.5 py-0.2 rounded-full font-mono bg-gray-200 text-gray-700 font-semibold">
-                        {catAccounts.length}
-                      </span>
-                    </div>
-
-                    <div className="divide-y divide-gray-50">
-                      {catAccounts.map(acc => {
-                        const isSelected = acc.id === value
-                        return (
-                          <div
-                            key={acc.id}
-                            onClick={() => handleSelect(acc.id)}
-                            className={`px-3 py-2 flex items-center justify-between hover:bg-blue-50 cursor-pointer transition-colors ${isSelected ? 'bg-blue-50 font-bold text-blue-900' : 'text-gray-800'}`}
-                          >
-                            <div className="flex items-center gap-2">
-                              <span className="font-mono text-gray-900 font-bold min-w-[55px]">[{acc.code}]</span>
-                              <span>{acc.name}</span>
-                            </div>
-                            {isSelected && (
-                              <span className="text-blue-600 font-bold">✓</span>
-                            )}
-                          </div>
-                        )
-                      })}
-                    </div>
-                  </div>
-                )
-              })
-            )}
-          </div>
-        </div>
-      )}
+      {dropdownMenu}
     </div>
   )
 }
@@ -326,11 +385,15 @@ export default function TransactionsPage() {
   const [successMsg, setSuccessMsg] = useState<string>('')
 
   // Form State: Categorized Entry
-  const [catType, setCatType] = useState<'income' | 'expense' | 'transfer'>('expense')
+  const [catType, setCatType] = useState<'income' | 'expense' | 'transfer' | 'financing'>('expense')
+  const [catFinancingSubType, setCatFinancingSubType] = useState<'capital_in' | 'owner_draw' | 'loan_in' | 'loan_repay'>('capital_in')
   const [catDate, setCatDate] = useState<string>(new Date().toISOString().split('T')[0])
   const [catPayAccount, setCatPayAccount] = useState<string>('')
   const [catCategoryAccount, setCatCategoryAccount] = useState<string>('')
   const [catAmount, setCatAmount] = useState<string>('')
+  const [catInterestAmount, setCatInterestAmount] = useState<string>('')
+  const [catInterestAccount, setCatInterestAccount] = useState<string>('')
+  const [creatingLoanAccount, setCreatingLoanAccount] = useState<boolean>(false)
   const [catTaxType, setCatTaxType] = useState<'none' | 'ppn11' | 'pph23' | 'pph42'>('none')
   const [catTaxMode, setCatTaxMode] = useState<'inclusive' | 'exclusive'>('inclusive')
   const [catContact, setCatContact] = useState<string>('')
@@ -579,27 +642,165 @@ export default function TransactionsPage() {
     return accounts.filter(a => a.type === 'EXPENSE')
   }, [accounts])
 
-  // Automatic Defaults for Categorized Entry
-  useEffect(() => {
-    if (accounts.length > 0) {
-      if (!catPayAccount) {
-        const defaultBank = accounts.find(a => a.code === '101000' || a.sub_type === 'bank_cash' || a.name.toLowerCase().includes('kas') || a.name.toLowerCase().includes('bank'))
-        if (defaultBank) setCatPayAccount(defaultBank.id)
+  const hasCashBankAccounts = useMemo(() => {
+    return accounts.some(a => isCashBankAccount(a))
+  }, [accounts])
+
+  const hasFinancingLoanAccount = useMemo(() => {
+    return accounts.some(a =>
+      a.type === 'LIABILITY' &&
+      (
+        a.code === '210000' ||
+        a.sub_type === 'non_current_liabilities' ||
+        a.code.startsWith('21') ||
+        a.code.startsWith('22') ||
+        a.name.toLowerCase().includes('pinjaman') ||
+        a.name.toLowerCase().includes('hutang bank')
+      )
+    )
+  }, [accounts])
+
+  const getDefaultCategoryAccount = useCallback((
+    type: 'income' | 'expense' | 'transfer' | 'financing',
+    subType: 'capital_in' | 'owner_draw' | 'loan_in' | 'loan_repay',
+    accs: Account[],
+    payAccId: string
+  ): string => {
+    if (type === 'income') {
+      return accs.find(a => a.type === 'REVENUE')?.id || ''
+    }
+    if (type === 'expense') {
+      return accs.find(a => a.type === 'EXPENSE')?.id || ''
+    }
+    if (type === 'transfer') {
+      const cashBanks = accs.filter(a => a.type === 'ASSET' && isCashBankAccount(a))
+      const pool = cashBanks.length > 0 ? cashBanks : accs.filter(a => a.type === 'ASSET')
+      return (pool.find(a => a.id !== payAccId) || pool[0])?.id || ''
+    }
+    if (subType === 'capital_in') {
+      const eq = accs.filter(a => a.type === 'EQUITY')
+      return (
+        eq.find(a => a.code === '301000') ||
+        eq.find(a => a.name.toLowerCase().includes('modal')) ||
+        eq[0]
+      )?.id || ''
+    }
+    if (subType === 'owner_draw') {
+      const eq = accs.filter(a => a.type === 'EQUITY')
+      return (
+        eq.find(a => a.code === '302000') ||
+        eq.find(a => a.name.toLowerCase().includes('prive') || a.name.toLowerCase().includes('tarik')) ||
+        eq[0]
+      )?.id || ''
+    }
+    const liab = accs.filter(a => a.type === 'LIABILITY')
+    return (
+      liab.find(a => a.code === '210000') ||
+      liab.find(a => a.sub_type === 'non_current_liabilities' || a.code.startsWith('21') || a.code.startsWith('22')) ||
+      liab.find(a => a.name.toLowerCase().includes('pinjaman') || a.name.toLowerCase().includes('hutang bank')) ||
+      liab[0]
+    )?.id || ''
+  }, [])
+
+  const isCategoryAccountValidForMode = useCallback((
+    accId: string,
+    type: 'income' | 'expense' | 'transfer' | 'financing',
+    subType: 'capital_in' | 'owner_draw' | 'loan_in' | 'loan_repay',
+    accs: Account[]
+  ): boolean => {
+    if (!accId) return false
+    const acc = accs.find(a => a.id === accId)
+    if (!acc) return false
+    if (type === 'income') return acc.type === 'REVENUE'
+    if (type === 'expense') return acc.type === 'EXPENSE'
+    if (type === 'transfer') {
+      if (acc.type !== 'ASSET') return false
+      return accs.some(a => isCashBankAccount(a)) ? isCashBankAccount(acc) : true
+    }
+    if (subType === 'capital_in' || subType === 'owner_draw') return acc.type === 'EQUITY'
+    return acc.type === 'LIABILITY'
+  }, [])
+
+  const handleQuickCreateLoanAccount = async () => {
+    if (!activeBusiness?.id || creatingLoanAccount) return
+    setCreatingLoanAccount(true)
+    setErrorMsg('')
+    try {
+      const { data: existing } = await supabase
+        .from('accounts')
+        .select('id')
+        .eq('business_id', activeBusiness.id)
+        .eq('code', '210000')
+        .maybeSingle()
+
+      if (existing?.id) {
+        await fetchAccounts(activeBusiness.id)
+        setCatCategoryAccount(existing.id)
+        return
       }
-      if (!catCategoryAccount) {
-        if (catType === 'income') {
-          const defaultRev = accounts.find(a => a.type === 'REVENUE')
-          if (defaultRev) setCatCategoryAccount(defaultRev.id)
-        } else if (catType === 'expense') {
-          const defaultExp = accounts.find(a => a.type === 'EXPENSE')
-          if (defaultExp) setCatCategoryAccount(defaultExp.id)
-        } else if (catType === 'transfer') {
-          const secondBank = accounts.find(a => a.type === 'ASSET' && a.id !== catPayAccount)
-          if (secondBank) setCatCategoryAccount(secondBank.id)
-        }
+
+      const { data: inserted, error } = await supabase
+        .from('accounts')
+        .insert({
+          code: '210000',
+          name: 'Hutang Bank / Pinjaman Usaha',
+          type: 'LIABILITY',
+          sub_type: 'non_current_liabilities',
+          business_id: activeBusiness.id
+        })
+        .select('id')
+        .single()
+
+      if (error) throw error
+      await fetchAccounts(activeBusiness.id)
+      if (inserted?.id) setCatCategoryAccount(inserted.id)
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Gagal membuat akun Hutang Bank / Pinjaman Usaha')
+    } finally {
+      setCreatingLoanAccount(false)
+    }
+  }
+
+  // Automatic Defaults & Stale-Account Reset for Categorized Entry
+  useEffect(() => {
+    if (accounts.length === 0) return
+
+    let resolvedPayId = catPayAccount
+    if (!resolvedPayId || !accounts.some(a => a.id === resolvedPayId)) {
+      const cashBanks = accounts.filter(a => a.type === 'ASSET' && isCashBankAccount(a))
+      const defaultBank =
+        cashBanks.find(a => a.code === '101000') ||
+        cashBanks[0] ||
+        accounts.find(a => a.type === 'ASSET')
+      if (defaultBank) {
+        resolvedPayId = defaultBank.id
+        setCatPayAccount(defaultBank.id)
       }
     }
-  }, [accounts, catType, catPayAccount, catCategoryAccount])
+
+    if (!isCategoryAccountValidForMode(catCategoryAccount, catType, catFinancingSubType, accounts)) {
+      const nextCat = getDefaultCategoryAccount(catType, catFinancingSubType, accounts, resolvedPayId)
+      setCatCategoryAccount(nextCat)
+    }
+
+    if (!catInterestAccount || !accounts.some(a => a.id === catInterestAccount && a.type === 'EXPENSE')) {
+      const exp = accounts.filter(a => a.type === 'EXPENSE')
+      const defaultInterest =
+        exp.find(a => a.code === '504000') ||
+        exp.find(a => a.name.toLowerCase().includes('bunga')) ||
+        exp[0]
+      if (defaultInterest) setCatInterestAccount(defaultInterest.id)
+    }
+  }, [
+    accounts,
+    catType,
+    catFinancingSubType,
+    catPayAccount,
+    catCategoryAccount,
+    catInterestAccount,
+    getDefaultCategoryAccount,
+    isCategoryAccountValidForMode
+  ])
 
   // Categorized Entry Preview Lines & Tax Calculation
   const catPreview = useMemo(() => {
@@ -611,18 +812,20 @@ export default function TransactionsPage() {
     let netVal = rawVal
     let taxVal = 0
 
-    // Indonesian Tax calculations (PSAK)
-    if (catTaxType === 'ppn11') {
-      if (catTaxMode === 'inclusive') {
-        netVal = rawVal / 1.11
-        taxVal = rawVal - netVal
-      } else {
-        taxVal = rawVal * 0.11
+    // Indonesian Tax calculations (PSAK) — only for income & expense
+    if (catType === 'income' || catType === 'expense') {
+      if (catTaxType === 'ppn11') {
+        if (catTaxMode === 'inclusive') {
+          netVal = rawVal / 1.11
+          taxVal = rawVal - netVal
+        } else {
+          taxVal = rawVal * 0.11
+        }
+      } else if (catTaxType === 'pph23') {
+        taxVal = rawVal * 0.02
+      } else if (catTaxType === 'pph42') {
+        taxVal = rawVal * 0.10
       }
-    } else if (catTaxType === 'pph23') {
-      taxVal = rawVal * 0.02
-    } else if (catTaxType === 'pph42') {
-      taxVal = rawVal * 0.10
     }
 
     const ppnMasukanAcc = accounts.find(a => a.name.toLowerCase().includes('ppn masukan') || a.code === '104000') || accounts.find(a => a.type === 'ASSET' && a.name.toLowerCase().includes('pajak'))
@@ -692,13 +895,67 @@ export default function TransactionsPage() {
         credit: Math.round(rawVal),
         line_desc: 'Transfer Keluar Bank Asal'
       })
+    } else if (catType === 'financing') {
+      if (catFinancingSubType === 'capital_in' || catFinancingSubType === 'loan_in') {
+        lines.push({
+          account_id: catPayAccount,
+          debit: Math.round(rawVal),
+          credit: 0,
+          line_desc: catFinancingSubType === 'capital_in' ? 'Setor Modal Masuk Kas/Bank' : 'Penerimaan Pinjaman Masuk Kas/Bank'
+        })
+        lines.push({
+          account_id: catCategoryAccount,
+          debit: 0,
+          credit: Math.round(rawVal),
+          line_desc: catFinancingSubType === 'capital_in' ? 'Penambahan Ekuitas / Modal' : 'Penambahan Hutang Pinjaman'
+        })
+      } else if (catFinancingSubType === 'owner_draw') {
+        lines.push({
+          account_id: catCategoryAccount,
+          debit: Math.round(rawVal),
+          credit: 0,
+          line_desc: 'Penarikan Modal / Prive Pemilik'
+        })
+        lines.push({
+          account_id: catPayAccount,
+          debit: 0,
+          credit: Math.round(rawVal),
+          line_desc: 'Pengeluaran Kas/Bank untuk Prive'
+        })
+      } else if (catFinancingSubType === 'loan_repay') {
+        const interestVal = Math.max(0, parseFloat(catInterestAmount) || 0)
+        const principalRounded = Math.round(rawVal)
+        const interestRounded = Math.round(interestVal)
+        const effectiveInterest = interestRounded > 0 && catInterestAccount ? interestRounded : 0
+
+        lines.push({
+          account_id: catCategoryAccount,
+          debit: principalRounded,
+          credit: 0,
+          line_desc: 'Pelunasan Pokok Pinjaman'
+        })
+        if (effectiveInterest > 0 && catInterestAccount) {
+          lines.push({
+            account_id: catInterestAccount,
+            debit: effectiveInterest,
+            credit: 0,
+            line_desc: 'Beban Bunga Pinjaman'
+          })
+        }
+        lines.push({
+          account_id: catPayAccount,
+          debit: 0,
+          credit: principalRounded + effectiveInterest,
+          line_desc: 'Pembayaran Cicilan dari Kas/Bank'
+        })
+      }
     }
 
     const totalDebit = lines.reduce((sum, l) => sum + l.debit, 0)
     const totalCredit = lines.reduce((sum, l) => sum + l.credit, 0)
 
     return { lines, totalDebit, totalCredit, netVal, taxVal }
-  }, [catAmount, catType, catPayAccount, catCategoryAccount, catTaxType, catTaxMode, catMemo, accounts])
+  }, [catAmount, catType, catFinancingSubType, catInterestAmount, catInterestAccount, catPayAccount, catCategoryAccount, catTaxType, catTaxMode, catMemo, accounts])
 
   // Manual Journal Lines Balance Validation
   const jnlBalance = useMemo(() => {
@@ -769,8 +1026,34 @@ export default function TransactionsPage() {
           setSubmitting(false)
           return
         }
+        if (catType === 'transfer' && catPayAccount === catCategoryAccount) {
+          setErrorMsg('Akun kas asal dan kas tujuan pada Transfer Bank tidak boleh sama')
+          setSubmitting(false)
+          return
+        }
 
-        const typeLabel = catType === 'income' ? 'Pemasukan' : catType === 'expense' ? 'Pengeluaran' : 'Transfer Bank'
+        const interestVal = catType === 'financing' && catFinancingSubType === 'loan_repay'
+          ? (parseFloat(catInterestAmount) || 0)
+          : 0
+        if (interestVal > 0 && !catInterestAccount) {
+          setErrorMsg('Pilih akun beban bunga untuk mencatat bunga pinjaman')
+          setSubmitting(false)
+          return
+        }
+
+        const financingLabels: Record<'capital_in' | 'owner_draw' | 'loan_in' | 'loan_repay', string> = {
+          capital_in: 'Setor Modal',
+          owner_draw: 'Tarik Modal (Prive)',
+          loan_in: 'Terima Pinjaman',
+          loan_repay: 'Bayar Cicilan Hutang'
+        }
+        const typeLabel = catType === 'income'
+          ? 'Pemasukan'
+          : catType === 'expense'
+          ? 'Pengeluaran'
+          : catType === 'transfer'
+          ? 'Transfer Bank'
+          : financingLabels[catFinancingSubType]
         const fullDesc = `[Kategori: ${typeLabel}] ${catMemo || 'Transaksi ' + typeLabel} ${catRef ? '(Ref: ' + catRef + ')' : ''} ${catContact ? '(Kontak: ' + catContact + ')' : ''}`.trim()
 
         payload = {
@@ -818,6 +1101,7 @@ export default function TransactionsPage() {
       setSuccessMsg('Transaksi jurnal berhasil disimpan ke dalam pembukuan!')
       setIsCreateModalOpen(false)
       setCatAmount('')
+      setCatInterestAmount('')
       setCatMemo('')
       setCatRef('')
       setJnlMemo('')
@@ -1406,11 +1690,12 @@ export default function TransactionsPage() {
                   {/* Transaction Type Card Selector */}
                   <div>
                     <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Tipe Transaksi</label>
-                    <div className="grid grid-cols-3 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       {[
                         { id: 'expense', label: '💸 Pengeluaran', desc: 'Beban Operasional / Kas Keluar', color: 'border-red-200 bg-red-50/40 text-red-900 ring-red-500' },
                         { id: 'income', label: '💰 Pemasukan', desc: 'Pendapatan / Kas Masuk', color: 'border-green-200 bg-green-50/40 text-green-900 ring-green-500' },
-                        { id: 'transfer', label: '🔄 Transfer Bank', desc: 'Pindah Kas antar Rekening', color: 'border-blue-200 bg-blue-50/40 text-blue-900 ring-blue-500' }
+                        { id: 'transfer', label: '🔄 Transfer Bank', desc: 'Pindah Kas antar Rekening', color: 'border-blue-200 bg-blue-50/40 text-blue-900 ring-blue-500' },
+                        { id: 'financing', label: '🏦 Modal & Pinjaman', desc: 'Setor/Tarik Modal & Hutang Pendanaan', color: 'border-indigo-200 bg-indigo-50/40 text-indigo-900 ring-indigo-500' }
                       ].map(typeItem => (
                         <div
                           key={typeItem.id}
@@ -1423,6 +1708,31 @@ export default function TransactionsPage() {
                       ))}
                     </div>
                   </div>
+
+                  {/* Financing Sub-Type Selector */}
+                  {catType === 'financing' && (
+                    <div className="p-3.5 bg-indigo-50/50 border border-indigo-200 rounded-xl space-y-2.5">
+                      <label className="block text-xs font-bold text-indigo-900 uppercase tracking-wider">Jenis Aktivitas Modal & Pinjaman</label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {[
+                          { id: 'capital_in', label: '➕ Setor Modal', desc: 'Kas masuk dari pemilik / investor' },
+                          { id: 'owner_draw', label: '➖ Tarik Modal (Prive)', desc: 'Penarikan kas oleh pemilik' },
+                          { id: 'loan_in', label: '📥 Terima Pinjaman', desc: 'Dana masuk dari bank / pinjaman' },
+                          { id: 'loan_repay', label: '📤 Bayar Cicilan Hutang', desc: 'Pembayaran pokok (+ bunga opsional)' }
+                        ].map(sub => (
+                          <button
+                            key={sub.id}
+                            type="button"
+                            onClick={() => setCatFinancingSubType(sub.id as any)}
+                            className={`text-left p-2.5 rounded-lg border transition-all cursor-pointer ${catFinancingSubType === sub.id ? 'bg-white border-indigo-600 text-indigo-900 ring-1 ring-indigo-500 shadow-xs' : 'bg-white/70 border-indigo-100 text-gray-700 hover:bg-white'}`}
+                          >
+                            <div className="text-xs font-bold">{sub.label}</div>
+                            <div className="text-[11px] text-gray-500 mt-0.5">{sub.desc}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
@@ -1437,13 +1747,20 @@ export default function TransactionsPage() {
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-gray-700 mb-1.5">
-                        {catType === 'transfer' ? 'Dari Akun (Kas Asal)' : 'Akun Kas / Bank (Pembayaran)'}
+                        {catType === 'transfer'
+                          ? 'Dari Akun (Kas Asal)'
+                          : catType === 'financing'
+                          ? (catFinancingSubType === 'capital_in' || catFinancingSubType === 'loan_in'
+                              ? 'Masuk ke Akun (Kas / Bank)'
+                              : 'Keluar dari Akun (Kas / Bank)')
+                          : 'Akun Kas / Bank (Pembayaran)'}
                       </label>
                       <SearchableAccountSelect
                         accounts={accounts}
                         value={catPayAccount}
                         onChange={setCatPayAccount}
                         filterTypes={['ASSET']}
+                        filterFn={hasCashBankAccounts ? isCashBankAccount : undefined}
                         placeholder="-- Pilih Akun Kas/Bank --"
                         required
                       />
@@ -1453,19 +1770,57 @@ export default function TransactionsPage() {
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
                       <label className="block text-xs font-bold text-gray-700 mb-1.5">
-                        {catType === 'income' ? 'Kategori Pendapatan (Revenue)' : catType === 'expense' ? 'Kategori Beban (Expense)' : 'Ke Akun (Kas Tujuan)'}
+                        {catType === 'income'
+                          ? 'Kategori Pendapatan (Revenue)'
+                          : catType === 'expense'
+                          ? 'Kategori Beban (Expense)'
+                          : catType === 'transfer'
+                          ? 'Ke Akun (Kas Tujuan)'
+                          : (catFinancingSubType === 'capital_in' || catFinancingSubType === 'owner_draw'
+                              ? 'Akun Ekuitas / Modal (Equity)'
+                              : 'Akun Hutang / Pinjaman (Liability)')}
                       </label>
                       <SearchableAccountSelect
                         accounts={accounts}
                         value={catCategoryAccount}
                         onChange={setCatCategoryAccount}
-                        filterTypes={catType === 'income' ? ['REVENUE'] : catType === 'expense' ? ['EXPENSE'] : ['ASSET']}
-                        placeholder="-- Pilih Kategori Utama --"
+                        filterTypes={
+                          catType === 'income'
+                            ? ['REVENUE']
+                            : catType === 'expense'
+                            ? ['EXPENSE']
+                            : catType === 'transfer'
+                            ? ['ASSET']
+                            : (catFinancingSubType === 'capital_in' || catFinancingSubType === 'owner_draw'
+                                ? ['EQUITY']
+                                : ['LIABILITY'])
+                        }
+                        filterFn={catType === 'transfer' && hasCashBankAccounts ? isCashBankAccount : undefined}
+                        placeholder="-- Pilih Akun Utama --"
                         required
                       />
+                      {catType === 'financing' && (catFinancingSubType === 'loan_in' || catFinancingSubType === 'loan_repay') && !hasFinancingLoanAccount && (
+                        <div className="mt-2 p-2.5 bg-amber-50 border border-amber-200 rounded-lg flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] text-amber-800 font-medium">
+                            Akun khusus pinjaman bank belum ada di bisnis ini.
+                          </span>
+                          <button
+                            type="button"
+                            disabled={creatingLoanAccount}
+                            onClick={handleQuickCreateLoanAccount}
+                            className="px-2.5 py-1 bg-white border border-amber-300 text-amber-900 rounded-md text-[11px] font-bold hover:bg-amber-100 transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            {creatingLoanAccount ? 'Membuat...' : '+ Buat Akun [210000] Hutang Bank'}
+                          </button>
+                        </div>
+                      )}
                     </div>
                     <div>
-                      <label className="block text-xs font-bold text-gray-700 mb-1.5">Nominal (Rp)</label>
+                      <label className="block text-xs font-bold text-gray-700 mb-1.5">
+                        {catType === 'financing' && catFinancingSubType === 'loan_repay'
+                          ? 'Nominal Pokok Pinjaman (Rp)'
+                          : 'Nominal (Rp)'}
+                      </label>
                       <input
                         type="number"
                         min="1"
@@ -1478,8 +1833,38 @@ export default function TransactionsPage() {
                     </div>
                   </div>
 
+                  {/* Optional Loan Interest Row for Loan Repayment */}
+                  {catType === 'financing' && catFinancingSubType === 'loan_repay' && (
+                    <div className="p-3.5 bg-gray-50 rounded-xl border border-gray-200 grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+                      <div>
+                        <label className="block text-xs font-bold text-gray-700 mb-1.5">Bunga Pinjaman (Opsional, Rp)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          placeholder="0 (kosongkan jika tanpa bunga)"
+                          value={catInterestAmount}
+                          onChange={e => setCatInterestAmount(e.target.value)}
+                          className="w-full px-3.5 py-2.5 text-sm font-mono font-bold border border-gray-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                      </div>
+                      {(parseFloat(catInterestAmount) || 0) > 0 && (
+                        <div>
+                          <label className="block text-xs font-bold text-gray-700 mb-1.5">Akun Beban Bunga</label>
+                          <SearchableAccountSelect
+                            accounts={accounts}
+                            value={catInterestAccount}
+                            onChange={setCatInterestAccount}
+                            filterTypes={['EXPENSE']}
+                            placeholder="-- Pilih Akun Beban Bunga --"
+                            required
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {/* Indonesian Tax Setup (PSAK) */}
-                  {catType !== 'transfer' && (
+                  {catType !== 'transfer' && catType !== 'financing' && (
                     <div className="p-4 bg-gray-50 rounded-xl border border-gray-200 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-bold text-gray-800">🇮🇩 Pengaturan Pajak Indonesia (PSAK)</span>
@@ -1653,8 +2038,8 @@ export default function TransactionsPage() {
                   </div>
 
                   {/* Multi-Line Dynamic Journal Table Grid */}
-                  <div className="border border-gray-300 rounded-xl overflow-hidden shadow-xs">
-                    <div className="bg-gray-100 px-4 py-2.5 border-b border-gray-300 grid grid-cols-12 gap-3 text-xs font-bold text-gray-700 uppercase tracking-wider">
+                  <div className="border border-gray-300 rounded-xl shadow-xs">
+                    <div className="bg-gray-100 rounded-t-xl px-4 py-2.5 border-b border-gray-300 grid grid-cols-12 gap-3 text-xs font-bold text-gray-700 uppercase tracking-wider">
                       <div className="col-span-5">Akun (Chart of Accounts)</div>
                       <div className="col-span-3 text-right">Debet (Rp)</div>
                       <div className="col-span-3 text-right">Kredit (Rp)</div>
@@ -1705,7 +2090,7 @@ export default function TransactionsPage() {
                         </div>
                       ))}
                     </div>
-                    <div className="p-3 bg-gray-50 border-t border-gray-300 flex items-center justify-between">
+                    <div className="p-3 bg-gray-50 rounded-b-xl border-t border-gray-300 flex items-center justify-between">
                       <button
                         type="button"
                         onClick={addJournalLine}
@@ -1811,8 +2196,8 @@ export default function TransactionsPage() {
                   <span className="text-xs text-gray-500 font-medium">Setiap perubahan akan mencatat timestamp riwayat edit.</span>
                 </div>
 
-                <div className="border border-gray-300 rounded-xl overflow-hidden shadow-xs">
-                  <div className="bg-gray-100 px-4 py-2.5 border-b border-gray-300 grid grid-cols-12 gap-3 text-xs font-bold text-gray-700 uppercase tracking-wider">
+                <div className="border border-gray-300 rounded-xl shadow-xs">
+                  <div className="bg-gray-100 rounded-t-xl px-4 py-2.5 border-b border-gray-300 grid grid-cols-12 gap-3 text-xs font-bold text-gray-700 uppercase tracking-wider">
                     <div className="col-span-5">Akun (Chart of Accounts)</div>
                     <div className="col-span-3 text-right">Debet (Rp)</div>
                     <div className="col-span-3 text-right">Kredit (Rp)</div>
@@ -1863,7 +2248,7 @@ export default function TransactionsPage() {
                       </div>
                     ))}
                   </div>
-                  <div className="p-3 bg-gray-50 border-t border-gray-300 flex items-center justify-between">
+                  <div className="p-3 bg-gray-50 rounded-b-xl border-t border-gray-300 flex items-center justify-between">
                     <button
                       type="button"
                       onClick={addEditJournalLine}

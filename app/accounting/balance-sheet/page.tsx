@@ -20,6 +20,7 @@ export default function BalanceSheetPage() {
   // Ledger state
   const [accounts, setAccounts] = useState<Account[]>([])
   const [balances, setBalances] = useState<Record<string, { debit: number; credit: number }>>({})
+  const [ytdBalances, setYtdBalances] = useState<Record<string, { debit: number; credit: number }>>({})
 
   // Snapshot date
   const [asOfDate, setAsOfDate] = useState(() => {
@@ -55,13 +56,18 @@ export default function BalanceSheetPage() {
     }
   }, [activeBusiness, bizLoading])
 
-  // Fetch ledger data up to snapshot date
+  // Fetch ledger data up to snapshot date (cumulative + YTD for auto-split earnings)
   const loadData = useCallback(async (businessId: string, date: string, timezone: string) => {
     setLoading(true)
     try {
-      const data = await fetchLedgerBalances(supabase, businessId, date, undefined, timezone)
-      setAccounts(data.accounts)
-      setBalances(data.balances)
+      const yearStartDate = `${date.slice(0, 4)}-01-01`
+      const [allData, ytdData] = await Promise.all([
+        fetchLedgerBalances(supabase, businessId, date, undefined, timezone),
+        fetchLedgerBalances(supabase, businessId, date, yearStartDate, timezone)
+      ])
+      setAccounts(allData.accounts)
+      setBalances(allData.balances)
+      setYtdBalances(ytdData.balances)
       setErrorMsg(null)
     } catch (err: any) {
       console.error('Error loading balance sheet data:', err)
@@ -80,6 +86,8 @@ export default function BalanceSheetPage() {
 
   // Calculate Balance Sheet values
   const sheetData = useMemo(() => {
+    const selectedYear = asOfDate.slice(0, 4)
+
     if (Object.keys(balances).length === 0) {
       return {
         currentAssets: [],
@@ -93,7 +101,11 @@ export default function BalanceSheetPage() {
         totalLongTermLiabilities: 0,
         totalLiabilities: 0,
         equityList: [],
-        retainedEarnings: 0,
+        currentYearEarnings: 0,
+        priorYearEarnings: 0,
+        unmappedPriorYearEarnings: 0,
+        retainedAccountId: null as string | null,
+        selectedYear,
         totalEquity: 0,
         isBalanced: true,
         difference: 0
@@ -103,9 +115,12 @@ export default function BalanceSheetPage() {
     const accountBalances: Record<string, number> = {}
     let historicalRevenue = 0
     let historicalExpense = 0
+    let ytdRevenue = 0
+    let ytdExpense = 0
 
     accounts.forEach(acc => {
       const b = balances[acc.id] || { debit: 0, credit: 0 }
+      const ytd = ytdBalances[acc.id] || { debit: 0, credit: 0 }
       
       if (acc.type === 'ASSET') {
         accountBalances[acc.id] = b.debit - b.credit
@@ -115,8 +130,10 @@ export default function BalanceSheetPage() {
         accountBalances[acc.id] = b.credit - b.debit
       } else if (acc.type === 'REVENUE') {
         historicalRevenue += (b.credit - b.debit)
+        ytdRevenue += (ytd.credit - ytd.debit)
       } else if (acc.type === 'EXPENSE') {
         historicalExpense += (b.debit - b.credit)
+        ytdExpense += (ytd.debit - ytd.credit)
       }
     })
 
@@ -174,10 +191,29 @@ export default function BalanceSheetPage() {
     const totalLongTermLiabilities = longTermLiabilities.reduce((sum, item) => sum + item.balance, 0)
     const totalLiabilities = totalCurrentLiabilities + totalLongTermLiabilities
 
-    // Retained earnings = historical revenue - expense
-    const retainedEarnings = historicalRevenue - historicalExpense
+    // Auto-split cumulative earnings into Prior Years (Laba Ditahan) and Current Year (YTD)
+    const totalHistoricalEarnings = historicalRevenue - historicalExpense
+    const currentYearEarnings = ytdRevenue - ytdExpense
+    const priorYearEarnings = totalHistoricalEarnings - currentYearEarnings
+
+    const retainedAccIndex = equityList.findIndex(
+      item => item.account.code === '303000' || item.account.name.toLowerCase().includes('laba ditahan')
+    )
+    let retainedAccountId: string | null = null
+    let unmappedPriorYearEarnings = 0
+
+    if (retainedAccIndex !== -1) {
+      retainedAccountId = equityList[retainedAccIndex].account.id
+      equityList[retainedAccIndex] = {
+        ...equityList[retainedAccIndex],
+        balance: equityList[retainedAccIndex].balance + priorYearEarnings
+      }
+    } else {
+      unmappedPriorYearEarnings = priorYearEarnings
+    }
+
     const totalCapital = equityList.reduce((sum, item) => sum + item.balance, 0)
-    const totalEquity = totalCapital + retainedEarnings
+    const totalEquity = totalCapital + unmappedPriorYearEarnings + currentYearEarnings
 
     const difference = Math.abs(totalAssets - (totalLiabilities + totalEquity))
     const isBalanced = difference < 0.05 // Float accuracy threshold
@@ -196,12 +232,16 @@ export default function BalanceSheetPage() {
       totalLongTermLiabilities,
       totalLiabilities,
       equityList: equityList.filter(filterFn),
-      retainedEarnings,
+      currentYearEarnings,
+      priorYearEarnings,
+      unmappedPriorYearEarnings,
+      retainedAccountId,
+      selectedYear,
       totalEquity,
       isBalanced,
       difference
     }
-  }, [accounts, balances, showZeroBalances])
+  }, [accounts, balances, ytdBalances, asOfDate, showZeroBalances])
 
   const handlePrint = () => {
     window.print()
@@ -514,11 +554,16 @@ export default function BalanceSheetPage() {
 
                   {showEquityDetail && (
                     <>
-                      {/* Capital accounts */}
+                      {/* Capital & Retained Earnings accounts */}
                       {sheetData.equityList.map(item => (
                         <tr key={item.account.id} className="hover:bg-gray-50/30 transition-colors">
                           <td className="p-3 pl-8 text-gray-600 font-medium">
-                            ({item.account.code}) {item.account.name}
+                            <div>({item.account.code}) {item.account.name}</div>
+                            {item.account.id === sheetData.retainedAccountId && sheetData.priorYearEarnings !== 0 && (
+                              <div className="text-[11px] text-gray-400 font-normal mt-0.5">
+                                Termasuk akumulasi laba tahun sebelumnya: {formatCurrencyIDR(sheetData.priorYearEarnings)}
+                              </div>
+                            )}
                           </td>
                           <td className="p-3 text-right font-semibold text-gray-800">
                             {formatCurrencyIDR(item.balance)}
@@ -526,15 +571,29 @@ export default function BalanceSheetPage() {
                         </tr>
                       ))}
 
-                      {/* Retained Earnings */}
+                      {/* Fallback Prior Year Retained Earnings when COA lacks 303000 */}
+                      {sheetData.unmappedPriorYearEarnings !== 0 && (
+                        <tr className="hover:bg-gray-50/30 transition-colors">
+                          <td className="p-3 pl-8 text-gray-600 font-medium">
+                            Laba Ditahan (Akumulasi Tahun Sebelumnya)
+                          </td>
+                          <td className={`p-3 text-right font-semibold ${
+                            sheetData.unmappedPriorYearEarnings >= 0 ? 'text-gray-800' : 'text-rose-700'
+                          }`}>
+                            {formatCurrencyIDR(sheetData.unmappedPriorYearEarnings)}
+                          </td>
+                        </tr>
+                      )}
+
+                      {/* Current Year Earnings (YTD) */}
                       <tr className="hover:bg-gray-50/30 transition-colors">
                         <td className="p-3 pl-8 text-gray-600 font-bold">
-                          Laba Bersih Tahun Berjalan (Retained Earnings)
+                          Laba Tahun Berjalan ({sheetData.selectedYear})
                         </td>
                         <td className={`p-3 text-right font-black ${
-                          sheetData.retainedEarnings >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                          sheetData.currentYearEarnings >= 0 ? 'text-emerald-700' : 'text-rose-700'
                         }`}>
-                          {formatCurrencyIDR(sheetData.retainedEarnings)}
+                          {formatCurrencyIDR(sheetData.currentYearEarnings)}
                         </td>
                       </tr>
                     </>

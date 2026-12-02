@@ -18,6 +18,7 @@ export const DEFAULT_COA_TEMPLATE = [
   { code: '201100', name: 'Hutang Gaji & Upah', type: 'LIABILITY', sub_type: 'payable' },
   { code: '201200', name: 'Hutang Pajak (PPN/PPh)', type: 'LIABILITY', sub_type: 'current_liabilities' },
   { code: '202000', name: 'Pendapatan Diterima di Muka', type: 'LIABILITY', sub_type: 'current_liabilities' },
+  { code: '210000', name: 'Hutang Bank / Pinjaman Usaha', type: 'LIABILITY', sub_type: 'non_current_liabilities' },
 
   // EQUITY (300000 - 399999)
   { code: '301000', name: 'Modal Pemilik', type: 'EQUITY', sub_type: 'equity' },
