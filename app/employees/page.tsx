@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom'
 import { supabase } from '@/lib/supabase'
 import { useUserContext } from '@/components/UserContext'
 import { formatCurrencyIDR } from '../accounting/utils'
+import { useBodyScrollLock } from '@/hooks/useBodyScrollLock'
 import SalaryFormModal from './components/SalaryFormModal'
 import {
   type Employee,
@@ -243,6 +244,22 @@ export default function EmployeesPage() {
   const paymentAccounts = useMemo(() => {
     return accounts.filter(a => a.type === 'ASSET' && a.code.startsWith('101'))
   }, [accounts])
+
+  // Expense accounts for advanced per-item COA selection
+  const expenseAccounts = useMemo(() => {
+    return accounts.filter(a => a.type === 'EXPENSE')
+  }, [accounts])
+
+  // Lock body scroll when any inline modal on this page is open
+  useBodyScrollLock(
+    isEmployeeModalOpen ||
+      isDeleteModalOpen ||
+      isQuickPayModalOpen ||
+      isVoidPaymentModalOpen ||
+      isCancelSalaryModalOpen ||
+      isDeleteSalaryModalOpen ||
+      isSalaryDetailOpen
+  )
 
   const getAccountName = useCallback(
     (accId: string | null | undefined) => {
@@ -1355,7 +1372,14 @@ export default function EmployeesPage() {
                         onClick={() => handleOpenSalaryDetail(sal)}
                       >
                         <td className="px-6 py-4">
-                          <div className="font-bold text-gray-900">{sal.employees?.name}</div>
+                          <div className="font-bold text-gray-900">
+                            {sal.employees?.name}
+                            {sal.slip_title && (
+                              <span className="ml-1.5 text-[10px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded">
+                                {sal.slip_title}
+                              </span>
+                            )}
+                          </div>
                           <div className="flex items-center gap-1.5 mt-1 flex-wrap">
                             <span
                               className={`inline-block text-[9px] font-black px-2 py-0.5 rounded border uppercase tracking-wider ${typeMeta.badgeClass}`}
@@ -1389,11 +1413,21 @@ export default function EmployeesPage() {
                           <div className="font-bold text-gray-900">
                             {formatCurrencyIDR(sal.amount)}
                           </div>
-                          {hasUnitBreakdown && (
-                            <div className="text-[9px] font-semibold text-slate-500 mt-0.5">
-                              {Number(sal.work_units)} {sal.unit_label || 'unit'} ×{' '}
-                              {formatCurrencyIDR(Number(sal.rate_per_unit))}
+                          {Array.isArray(sal.salary_items) && sal.salary_items.length > 0 ? (
+                            <div
+                              className="text-[9px] font-semibold text-slate-500 mt-0.5 truncate max-w-[220px] font-sans"
+                              title={sal.salary_items.map(it => it.label).join(', ')}
+                            >
+                              {sal.salary_items.length} item:{' '}
+                              {sal.salary_items.map(it => it.label).join(', ')}
                             </div>
+                          ) : (
+                            hasUnitBreakdown && (
+                              <div className="text-[9px] font-semibold text-slate-500 mt-0.5">
+                                {Number(sal.work_units)} {sal.unit_label || 'unit'} ×{' '}
+                                {formatCurrencyIDR(Number(sal.rate_per_unit))}
+                              </div>
+                            )
                           )}
                           {sal.payment_status === 'partial' && (
                             <div className="text-[9px] font-semibold text-indigo-600 mt-0.5">
@@ -1782,6 +1816,7 @@ export default function EmployeesPage() {
         editingSalary={editingSalary}
         employees={employees}
         paymentAccounts={paymentAccounts}
+        expenseAccounts={expenseAccounts}
         getAccountName={getAccountName}
         onOpenVoidPayment={handleOpenVoidPayment}
         onSaved={handleSalarySaved}
@@ -2276,10 +2311,15 @@ export default function EmployeesPage() {
                   </span>
                   <h3 className="font-extrabold text-lg text-gray-900 tracking-tight leading-none uppercase">
                     {selectedSalaryForDetail.employees?.name}
+                    {selectedSalaryForDetail.slip_title && (
+                      <span className="ml-2 text-xs font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded normal-case">
+                        {selectedSalaryForDetail.slip_title}
+                      </span>
+                    )}
                   </h3>
                   <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wider block mt-1">
                     {selectedSalaryForDetail.employees?.position || 'Karyawan'} • Periode{' '}
-                    {selectedSalaryForDetail.period}
+                    {formatPeriodDisplay(selectedSalaryForDetail)}
                   </span>
                 </div>
 
@@ -2381,6 +2421,44 @@ export default function EmployeesPage() {
                       </p>
                     </div>
                   </div>
+
+                  {/* Itemized Salary Breakdown (if salary_items present) */}
+                  {Array.isArray(selectedSalaryForDetail.salary_items) &&
+                    selectedSalaryForDetail.salary_items.length > 0 && (
+                      <div className="bg-white p-4 border border-gray-200 rounded-xl shadow-xs space-y-2.5">
+                        <p className="text-[10px] text-gray-500 font-black uppercase tracking-wider">
+                          Rincian Item Komponen Gaji
+                        </p>
+                        <div className="divide-y divide-gray-100">
+                          {selectedSalaryForDetail.salary_items.map((it, idx) => (
+                            <div
+                              key={it.id || idx}
+                              className="py-2 flex items-start justify-between gap-2 text-[11px]"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-bold text-gray-800">{it.label}</div>
+                                <div className="text-[10px] text-gray-400 font-mono">
+                                  {it.qty} {it.unit} × {formatCurrencyIDR(it.rate)}
+                                </div>
+                                {it.account_id && (
+                                  <div className="text-[9px] font-semibold text-indigo-600 mt-0.5">
+                                    COA: {getAccountName(it.account_id)}
+                                  </div>
+                                )}
+                              </div>
+                              <div
+                                className={`font-mono font-bold shrink-0 ${
+                                  it.kind === 'deduction' ? 'text-rose-600' : 'text-gray-900'
+                                }`}
+                              >
+                                {it.kind === 'deduction' ? '−' : ''}
+                                {formatCurrencyIDR(it.subtotal)}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                   {/* Riwayat Pembayaran with Individual Void Controls */}
                   <div className="bg-white p-4 border border-gray-200 rounded-xl shadow-xs space-y-3">

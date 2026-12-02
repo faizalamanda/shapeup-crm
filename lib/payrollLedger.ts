@@ -8,6 +8,138 @@ export type PayrollType = 'regular' | 'meal_transport' | 'piece_rate' | 'bonus'
 export type PayFrequency = 'monthly' | 'weekly' | 'biweekly' | 'daily' | 'adhoc'
 export type EmployeePayFrequency = 'monthly' | 'weekly' | 'biweekly' | 'daily' | 'piece_rate'
 
+export interface SalaryLineItem {
+  id: string
+  label: string
+  kind: 'earning' | 'deduction'
+  qty: number
+  unit: string
+  rate: number
+  subtotal: number
+  account_id?: string | null
+}
+
+export interface AccrualJournalLineInput {
+  account_id: string
+  debit: number
+  credit: number
+}
+
+export function normalizeSalaryItems(rawItems: unknown): SalaryLineItem[] {
+  if (!Array.isArray(rawItems)) return []
+
+  const normalized: SalaryLineItem[] = []
+  for (let i = 0; i < rawItems.length; i++) {
+    const raw = rawItems[i]
+    if (!raw || typeof raw !== 'object') continue
+
+    const label = typeof raw.label === 'string' ? raw.label.trim().slice(0, 120) : ''
+    if (!label) continue
+
+    const kind: 'earning' | 'deduction' = raw.kind === 'deduction' ? 'deduction' : 'earning'
+    const qty = Number(raw.qty)
+    const rate = Number(raw.rate)
+    if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(rate) || rate < 0) continue
+
+    const unit =
+      typeof raw.unit === 'string' && raw.unit.trim() ? raw.unit.trim().slice(0, 30) : 'unit'
+    const subtotal = Math.round(qty * rate)
+    if (subtotal <= 0) continue
+
+    const account_id = isUuid(raw.account_id) ? raw.account_id : null
+    const id =
+      typeof raw.id === 'string' && raw.id.trim()
+        ? raw.id.trim().slice(0, 64)
+        : `item-${i + 1}`
+
+    normalized.push({
+      id,
+      label,
+      kind,
+      qty,
+      unit,
+      rate: Math.round(rate),
+      subtotal,
+      account_id
+    })
+  }
+
+  return normalized
+}
+
+export function buildSalaryAccrualJournalLines(params: {
+  items: SalaryLineItem[]
+  totalAmount: number
+  defaultExpenseAccountId: string
+  salaryLiabilityAccountId: string
+  validExpenseAccountIds?: Set<string>
+}): AccrualJournalLineInput[] {
+  const {
+    items,
+    totalAmount,
+    defaultExpenseAccountId,
+    salaryLiabilityAccountId,
+    validExpenseAccountIds
+  } = params
+
+  const roundedTotal = Math.round(totalAmount)
+  if (!Number.isFinite(roundedTotal) || roundedTotal <= 0) {
+    throw new Error('Total nominal gaji untuk jurnal akrual harus lebih dari Rp 0.')
+  }
+
+  if (!items || items.length === 0) {
+    return [
+      { account_id: defaultExpenseAccountId, debit: roundedTotal, credit: 0 },
+      { account_id: salaryLiabilityAccountId, debit: 0, credit: roundedTotal }
+    ]
+  }
+
+  const byAccount = new Map<string, number>()
+  let itemsNetSum = 0
+
+  for (const item of items) {
+    const candidateAcc =
+      item.account_id && (!validExpenseAccountIds || validExpenseAccountIds.has(item.account_id))
+        ? item.account_id
+        : defaultExpenseAccountId
+    const delta = item.kind === 'deduction' ? -item.subtotal : item.subtotal
+    itemsNetSum += delta
+    byAccount.set(candidateAcc, (byAccount.get(candidateAcc) || 0) + delta)
+  }
+
+  if (Math.abs(itemsNetSum - roundedTotal) > 1) {
+    throw new Error(
+      `Total rincian item (Rp ${itemsNetSum.toLocaleString('id-ID')}) tidak sesuai dengan total slip (Rp ${roundedTotal.toLocaleString('id-ID')}).`
+    )
+  }
+
+  const lines: AccrualJournalLineInput[] = []
+  for (const [accountId, net] of byAccount.entries()) {
+    const roundedNet = Math.round(net)
+    if (roundedNet > 0) {
+      lines.push({ account_id: accountId, debit: roundedNet, credit: 0 })
+    } else if (roundedNet < 0) {
+      lines.push({ account_id: accountId, debit: 0, credit: Math.abs(roundedNet) })
+    }
+  }
+
+  lines.push({
+    account_id: salaryLiabilityAccountId,
+    debit: 0,
+    credit: roundedTotal
+  })
+
+  const totalDebit = lines.reduce((sum, l) => sum + l.debit, 0)
+  const totalCredit = lines.reduce((sum, l) => sum + l.credit, 0)
+  if (Math.abs(totalDebit - totalCredit) > 1) {
+    throw new Error(
+      `Jurnal akrual gaji tidak seimbang (Debit ${totalDebit} vs Kredit ${totalCredit}).`
+    )
+  }
+
+  return lines
+}
+
 export const VALID_PAYROLL_TYPES: readonly PayrollType[] = [
   'regular',
   'meal_transport',
@@ -290,21 +422,23 @@ export async function ensureDecoupledSalaryLedger(params: {
 
   // 1. Rebuild salary.transaction_id as a pure Accrual Transaction (Dr. Beban Gaji / Cr. Hutang Gaji)
   const totalAmount = Number(salary.amount) || 0
+  const parsedItems = normalizeSalaryItems(salary.salary_items)
+  const accrualLines = buildSalaryAccrualJournalLines({
+    items: parsedItems,
+    totalAmount,
+    defaultExpenseAccountId: salaryExpenseAccountId,
+    salaryLiabilityAccountId
+  })
+
   await db.from('journal_lines').delete().eq('transaction_id', salary.transaction_id)
-  await db.from('journal_lines').insert([
-    {
+  await db.from('journal_lines').insert(
+    accrualLines.map(line => ({
       transaction_id: salary.transaction_id,
-      account_id: salaryExpenseAccountId,
-      debit: totalAmount,
-      credit: 0
-    },
-    {
-      transaction_id: salary.transaction_id,
-      account_id: salaryLiabilityAccountId,
-      debit: 0,
-      credit: totalAmount
-    }
-  ])
+      account_id: line.account_id,
+      debit: line.debit,
+      credit: line.credit
+    }))
+  )
 
   // 2. Give each shared payment its own dedicated Settlement Transaction (Dr. Hutang Gaji / Cr. Kas-Bank)
   for (const sp of sharedPayments) {

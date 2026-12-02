@@ -38,6 +38,35 @@ export type SalaryPayment = {
   accounts: Account | null
 }
 
+export type SalaryLineItem = {
+  id: string
+  label: string
+  kind: 'earning' | 'deduction'
+  qty: number
+  unit: string
+  rate: number
+  subtotal: number
+  account_id?: string | null
+}
+
+export type SalaryItemPreset = {
+  key: string
+  label: string
+  kind: 'earning' | 'deduction'
+  defaultUnit: string
+  icon: string
+}
+
+export const SALARY_ITEM_PRESETS: SalaryItemPreset[] = [
+  { key: 'gaji_pokok', label: 'Gaji Pokok', kind: 'earning', defaultUnit: 'bulan', icon: '💼' },
+  { key: 'uang_makan', label: 'Uang Makan', kind: 'earning', defaultUnit: 'hari', icon: '🍱' },
+  { key: 'uang_transport', label: 'Uang Transport', kind: 'earning', defaultUnit: 'hari', icon: '🛵' },
+  { key: 'borongan', label: 'Upah Borongan', kind: 'earning', defaultUnit: 'pcs', icon: '📦' },
+  { key: 'lembur', label: 'Lembur', kind: 'earning', defaultUnit: 'jam', icon: '⏱️' },
+  { key: 'bonus', label: 'Bonus / Komisi', kind: 'earning', defaultUnit: 'paket', icon: '🎁' },
+  { key: 'potongan', label: 'Potongan', kind: 'deduction', defaultUnit: 'kali', icon: '➖' }
+]
+
 export type SalaryRecord = {
   id: string
   employee_id: string
@@ -53,6 +82,8 @@ export type SalaryRecord = {
   allowances?: number
   deductions?: number
   notes?: string | null
+  slip_title?: string | null
+  salary_items?: SalaryLineItem[]
   payment_status: 'paid' | 'pending' | 'partial' | 'cancelled'
   payment_account_id: string | null
   paid_at: string | null
