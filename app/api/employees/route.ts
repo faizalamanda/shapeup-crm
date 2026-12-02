@@ -1,9 +1,20 @@
 import { NextResponse } from 'next/server'
-import { verifyPayrollAccess } from '@/lib/payrollLedger'
+import {
+  verifyPayrollAccess,
+  VALID_EMPLOYEE_PAY_FREQUENCIES,
+  type EmployeePayFrequency
+} from '@/lib/payrollLedger'
 import { isUuid } from '@/lib/utils'
 
-export async function GET() {
-  const access = await verifyPayrollAccess()
+function parseNonNegativeRate(val: unknown, fallback = 0): number | null {
+  if (val === undefined || val === null || val === '') return fallback
+  const num = Number(val)
+  if (!Number.isFinite(num) || num < 0) return null
+  return Math.round(num)
+}
+
+export async function GET(req: Request) {
+  const access = await verifyPayrollAccess(req)
   if (access.error) return access.error
 
   const { businessId, supabaseAdmin } = access
@@ -24,7 +35,7 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  const access = await verifyPayrollAccess()
+  const access = await verifyPayrollAccess(req)
   if (access.error) return access.error
 
   const { businessId, supabaseAdmin } = access
@@ -36,11 +47,50 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Payload JSON tidak valid atau kosong.' }, { status: 400 })
   }
 
-  const { name, position, email, phone, status } = body
+  const {
+    name,
+    position,
+    email,
+    phone,
+    status,
+    pay_frequency,
+    base_rate,
+    default_unit_label,
+    daily_allowance_rate,
+    piece_rate_default
+  } = body
 
   if (!name || !String(name).trim()) {
     return NextResponse.json({ error: 'Nama karyawan wajib diisi.' }, { status: 400 })
   }
+
+  const cleanPayFreq: EmployeePayFrequency = VALID_EMPLOYEE_PAY_FREQUENCIES.includes(
+    pay_frequency as EmployeePayFrequency
+  )
+    ? (pay_frequency as EmployeePayFrequency)
+    : 'monthly'
+
+  const cleanBaseRate = parseNonNegativeRate(base_rate, 0)
+  const cleanDailyAllowance = parseNonNegativeRate(daily_allowance_rate, 0)
+  const cleanPieceRate = parseNonNegativeRate(piece_rate_default, 0)
+
+  if (cleanBaseRate === null || cleanDailyAllowance === null || cleanPieceRate === null) {
+    return NextResponse.json(
+      { error: 'Tarif gaji, uang makan, atau borongan harus berupa angka >= 0.' },
+      { status: 400 }
+    )
+  }
+
+  const cleanUnitLabel =
+    typeof default_unit_label === 'string' && default_unit_label.trim()
+      ? default_unit_label.trim().slice(0, 30)
+      : cleanPayFreq === 'daily'
+      ? 'hari'
+      : cleanPayFreq === 'weekly' || cleanPayFreq === 'biweekly'
+      ? 'minggu'
+      : cleanPayFreq === 'piece_rate'
+      ? 'pcs'
+      : 'bulan'
 
   try {
     const { data: employee, error: insertErr } = await supabaseAdmin
@@ -51,7 +101,12 @@ export async function POST(req: Request) {
         position: position ? String(position).trim() : null,
         email: email ? String(email).trim() : null,
         phone: phone ? String(phone).trim() : null,
-        status: status || 'active'
+        status: status || 'active',
+        pay_frequency: cleanPayFreq,
+        base_rate: cleanBaseRate,
+        default_unit_label: cleanUnitLabel,
+        daily_allowance_rate: cleanDailyAllowance,
+        piece_rate_default: cleanPieceRate
       })
       .select('*')
       .single()
@@ -65,7 +120,7 @@ export async function POST(req: Request) {
 }
 
 export async function PUT(req: Request) {
-  const access = await verifyPayrollAccess()
+  const access = await verifyPayrollAccess(req)
   if (access.error) return access.error
 
   const { businessId, supabaseAdmin } = access
@@ -83,11 +138,50 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: 'Payload JSON tidak valid atau kosong.' }, { status: 400 })
   }
 
-  const { name, position, email, phone, status } = body
+  const {
+    name,
+    position,
+    email,
+    phone,
+    status,
+    pay_frequency,
+    base_rate,
+    default_unit_label,
+    daily_allowance_rate,
+    piece_rate_default
+  } = body
 
   if (!name || !String(name).trim()) {
     return NextResponse.json({ error: 'Nama karyawan wajib diisi.' }, { status: 400 })
   }
+
+  const cleanPayFreq: EmployeePayFrequency = VALID_EMPLOYEE_PAY_FREQUENCIES.includes(
+    pay_frequency as EmployeePayFrequency
+  )
+    ? (pay_frequency as EmployeePayFrequency)
+    : 'monthly'
+
+  const cleanBaseRate = parseNonNegativeRate(base_rate, 0)
+  const cleanDailyAllowance = parseNonNegativeRate(daily_allowance_rate, 0)
+  const cleanPieceRate = parseNonNegativeRate(piece_rate_default, 0)
+
+  if (cleanBaseRate === null || cleanDailyAllowance === null || cleanPieceRate === null) {
+    return NextResponse.json(
+      { error: 'Tarif gaji, uang makan, atau borongan harus berupa angka >= 0.' },
+      { status: 400 }
+    )
+  }
+
+  const cleanUnitLabel =
+    typeof default_unit_label === 'string' && default_unit_label.trim()
+      ? default_unit_label.trim().slice(0, 30)
+      : cleanPayFreq === 'daily'
+      ? 'hari'
+      : cleanPayFreq === 'weekly' || cleanPayFreq === 'biweekly'
+      ? 'minggu'
+      : cleanPayFreq === 'piece_rate'
+      ? 'pcs'
+      : 'bulan'
 
   try {
     const { data: employee, error: updateErr } = await supabaseAdmin
@@ -97,7 +191,12 @@ export async function PUT(req: Request) {
         position: position ? String(position).trim() : null,
         email: email ? String(email).trim() : null,
         phone: phone ? String(phone).trim() : null,
-        status: status || 'active'
+        status: status || 'active',
+        pay_frequency: cleanPayFreq,
+        base_rate: cleanBaseRate,
+        default_unit_label: cleanUnitLabel,
+        daily_allowance_rate: cleanDailyAllowance,
+        piece_rate_default: cleanPieceRate
       })
       .eq('id', id)
       .eq('business_id', businessId)
@@ -113,7 +212,7 @@ export async function PUT(req: Request) {
 }
 
 export async function DELETE(req: Request) {
-  const access = await verifyPayrollAccess()
+  const access = await verifyPayrollAccess(req)
   if (access.error) return access.error
 
   const { businessId, supabaseAdmin } = access

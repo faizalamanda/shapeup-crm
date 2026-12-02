@@ -5,52 +5,21 @@ import { createPortal } from 'react-dom'
 import { supabase } from '@/lib/supabase'
 import { useUserContext } from '@/components/UserContext'
 import { formatCurrencyIDR } from '../accounting/utils'
-
-type Employee = {
-  id: string
-  name: string
-  position: string | null
-  email: string | null
-  phone: string | null
-  status: 'active' | 'inactive'
-}
-
-type Account = {
-  id: string
-  code: string
-  name: string
-  type: string
-}
-
-type SalaryPayment = {
-  id: string
-  salary_id: string
-  transaction_id: string
-  reversal_transaction_id?: string | null
-  date: string
-  amount: number
-  payment_method_account_id: string
-  notes: string | null
-  status?: 'active' | 'voided'
-  voided_at?: string | null
-  void_reason?: string | null
-  accounts: Account | null
-}
-
-type SalaryRecord = {
-  id: string
-  employee_id: string
-  amount: number
-  period: string
-  payment_status: 'paid' | 'pending' | 'partial' | 'cancelled'
-  payment_account_id: string | null
-  paid_at: string | null
-  transaction_id: string | null
-  amount_paid: number
-  outstanding_amount: number
-  employees: Employee
-  salary_payments?: SalaryPayment[]
-}
+import SalaryFormModal from './components/SalaryFormModal'
+import {
+  type Employee,
+  type Account,
+  type SalaryPayment,
+  type SalaryRecord,
+  type PayrollType,
+  type PayFrequency,
+  type EmployeePayFrequency,
+  PAYROLL_TYPE_META,
+  getPayrollTypeMeta,
+  getPayFrequencyLabel,
+  formatPeriodDisplay,
+  doesSalaryMatchMonth
+} from './components/payrollTypes'
 
 type AppNotification = {
   id: string
@@ -117,27 +86,21 @@ export default function EmployeesPage() {
   const [empEmail, setEmpEmail] = useState('')
   const [empPhone, setEmpPhone] = useState('')
   const [empStatus, setEmpStatus] = useState<'active' | 'inactive'>('active')
+  const [empPayFreq, setEmpPayFreq] = useState<EmployeePayFrequency>('monthly')
+  const [empBaseRate, setEmpBaseRate] = useState('')
+  const [empUnitLabel, setEmpUnitLabel] = useState('bulan')
+  const [empDailyAllowance, setEmpDailyAllowance] = useState('')
+  const [empPieceRate, setEmpPieceRate] = useState('')
   const [empSubmitting, setEmpSubmitting] = useState(false)
   const [empModalError, setEmpModalError] = useState<string | null>(null)
+
+  // Payroll Filters
+  const [filterPayrollType, setFilterPayrollType] = useState<'all' | PayrollType>('all')
+  const [filterPayFrequency, setFilterPayFrequency] = useState<'all' | PayFrequency>('all')
 
   // Salary Modal States
   const [isSalaryModalOpen, setIsSalaryModalOpen] = useState(false)
   const [editingSalary, setEditingSalary] = useState<SalaryRecord | null>(null)
-  const [salEmployeeId, setSalEmployeeId] = useState('')
-  const [salAmount, setSalAmount] = useState('')
-  const [salPeriod, setSalPeriod] = useState(() => {
-    const today = new Date()
-    const month = String(today.getMonth() + 1).padStart(2, '0')
-    return `${today.getFullYear()}-${month}`
-  })
-  const [salStatus, setSalStatus] = useState<'paid' | 'pending' | 'partial' | 'cancelled'>('paid')
-  const [salAmountPaid, setSalAmountPaid] = useState('')
-  const [salAccountId, setSalAccountId] = useState('')
-  const [salPaymentDate, setSalPaymentDate] = useState(() => new Date().toISOString().split('T')[0])
-  const [salEditReason, setSalEditReason] = useState('')
-  const [salForceResetPayments, setSalForceResetPayments] = useState(false)
-  const [salSubmitting, setSalSubmitting] = useState(false)
-  const [salModalError, setSalModalError] = useState<string | null>(null)
 
   // Quick Pay States
   const [isQuickPayModalOpen, setIsQuickPayModalOpen] = useState(false)
@@ -301,7 +264,7 @@ export default function EmployeesPage() {
   const kpiData = useMemo(() => {
     const activeEmpCount = employees.filter(e => e.status === 'active').length
     const currentSalaries = salaries.filter(
-      s => s.period === currentPeriod && s.payment_status !== 'cancelled'
+      s => s.payment_status !== 'cancelled' && doesSalaryMatchMonth(s, currentPeriod)
     )
     const activeSalaries = salaries.filter(s => s.payment_status !== 'cancelled')
 
@@ -320,6 +283,16 @@ export default function EmployeesPage() {
       unpaidPayroll
     }
   }, [employees, salaries, currentPeriod])
+
+  const filteredSalaries = useMemo(() => {
+    return salaries.filter(sal => {
+      const pType = sal.payroll_type || 'regular'
+      const pFreq = sal.pay_frequency || 'monthly'
+      if (filterPayrollType !== 'all' && pType !== filterPayrollType) return false
+      if (filterPayFrequency !== 'all' && pFreq !== filterPayFrequency) return false
+      return true
+    })
+  }, [salaries, filterPayrollType, filterPayFrequency])
 
   // Helper to get active payments of a salary record
   const getActivePayments = useCallback((sal: SalaryRecord | null): SalaryPayment[] => {
@@ -435,6 +408,11 @@ export default function EmployeesPage() {
     setEmpEmail('')
     setEmpPhone('')
     setEmpStatus('active')
+    setEmpPayFreq('monthly')
+    setEmpBaseRate('')
+    setEmpUnitLabel('bulan')
+    setEmpDailyAllowance('')
+    setEmpPieceRate('')
     setEmpModalError(null)
     setIsEmployeeModalOpen(true)
   }
@@ -446,6 +424,11 @@ export default function EmployeesPage() {
     setEmpEmail(emp.email || '')
     setEmpPhone(emp.phone || '')
     setEmpStatus(emp.status)
+    setEmpPayFreq(emp.pay_frequency || 'monthly')
+    setEmpBaseRate(emp.base_rate ? String(emp.base_rate) : '')
+    setEmpUnitLabel(emp.default_unit_label || 'bulan')
+    setEmpDailyAllowance(emp.daily_allowance_rate ? String(emp.daily_allowance_rate) : '')
+    setEmpPieceRate(emp.piece_rate_default ? String(emp.piece_rate_default) : '')
     setEmpModalError(null)
     setIsEmployeeModalOpen(true)
   }
@@ -472,7 +455,12 @@ export default function EmployeesPage() {
           position: empPosition.trim() || null,
           email: empEmail.trim() || null,
           phone: empPhone.trim() || null,
-          status: empStatus
+          status: empStatus,
+          pay_frequency: empPayFreq,
+          base_rate: empBaseRate ? Number(empBaseRate) : 0,
+          default_unit_label: empUnitLabel.trim() || 'bulan',
+          daily_allowance_rate: empDailyAllowance ? Number(empDailyAllowance) : 0,
+          piece_rate_default: empPieceRate ? Number(empPieceRate) : 0
         })
       })
 
@@ -550,223 +538,61 @@ export default function EmployeesPage() {
   // ── SALARY CRUD & ACCOUNTING HANDLERS ──
   const handleOpenAddSalary = () => {
     setEditingSalary(null)
-    setSalEmployeeId(employees.find(e => e.status === 'active')?.id || '')
-    setSalAmount('')
-    setSalAmountPaid('')
-    setSalStatus('paid')
-    setSalAccountId(paymentAccounts[0]?.id || '')
-    setSalPaymentDate(new Date().toISOString().split('T')[0])
-    setSalEditReason('')
-    setSalForceResetPayments(false)
-    setSalModalError(null)
     setIsSalaryModalOpen(true)
   }
 
   const handleOpenEditSalary = (sal: SalaryRecord) => {
-    const activePays = getActivePayments(sal)
-    const lastActivePay = activePays.length > 0 ? activePays[activePays.length - 1] : null
-
     setEditingSalary(sal)
-    setSalEmployeeId(sal.employee_id)
-    setSalAmount(String(sal.amount))
-    setSalPeriod(sal.period)
-    setSalStatus(sal.payment_status)
-    setSalAmountPaid(String(sal.amount_paid || ''))
-    setSalAccountId(
-      lastActivePay?.payment_method_account_id ||
-        sal.payment_account_id ||
-        paymentAccounts[0]?.id ||
-        ''
-    )
-    setSalPaymentDate(
-      lastActivePay?.date ||
-        (sal.paid_at ? sal.paid_at.split('T')[0] : new Date().toISOString().split('T')[0])
-    )
-    setSalEditReason('Koreksi data gaji / pembayaran')
-    setSalForceResetPayments(false)
-    setSalModalError(null)
     setIsSalaryModalOpen(true)
   }
 
-  // Live analysis of what happens when editing an existing salary
-  const editImpactAnalysis = useMemo(() => {
-    if (!editingSalary) return null
-    const activePays = getActivePayments(editingSalary)
-    const currentPaid = activePays.reduce((s, p) => s + Number(p.amount || 0), 0)
-    if (currentPaid <= 0) {
-      return {
-        hasActivePayments: false,
-        requiresPaymentReset: false,
-        currentPaid: 0,
-        newAmount: parseFloat(salAmount) || 0,
-        newRequestedPaid: 0,
-        newOutstanding: parseFloat(salAmount) || 0
-      }
+  const handleSalarySaved = async (result: {
+    data: any
+    isEdit: boolean
+    employeeName: string
+    periodLabel: string
+    numAmount: number
+    numAmountPaid: number
+  }) => {
+    const { data, isEdit, employeeName, periodLabel, numAmount, numAmountPaid } = result
+
+    const badges: string[] = [
+      `Beban Gaji: ${formatCurrencyIDR(numAmount)}`,
+      data?.payment_status === 'paid'
+        ? `Lunas (${formatCurrencyIDR(data.amount_paid || numAmountPaid)})`
+        : data?.payment_status === 'partial'
+        ? `Terbayar: ${formatCurrencyIDR(data.amount_paid)} • Sisa: ${formatCurrencyIDR(data.outstanding_amount)}`
+        : `Hutang Gaji: ${formatCurrencyIDR(numAmount)}`
+    ]
+
+    if (data?.auditSummary?.voidedOldPaymentsCount > 0) {
+      badges.unshift(
+        `Jurnal Pembalik Kas Lama: ${formatCurrencyIDR(data.auditSummary.voidedOldCashTotal)}`
+      )
     }
 
-    const parsedNewAmount = parseFloat(salAmount) || 0
-    const parsedRequestedPaid =
-      salStatus === 'paid'
-        ? parsedNewAmount
-        : salStatus === 'pending'
-        ? 0
-        : parseFloat(salAmountPaid) || 0
+    pushNotification({
+      type: 'success',
+      title: isEdit
+        ? 'Catatan Gaji & Jurnal Berhasil Diperbarui'
+        : 'Penggajian Baru Berhasil Dibukukan',
+      message: isEdit
+        ? `Perubahan gaji ${employeeName} (${periodLabel}) telah disinkronkan ke Buku Besar Akuntansi.`
+        : `Slip ${employeeName} (${periodLabel}) telah dicatat dengan pemisahan jurnal Akrual & Kas.`,
+      auditBadges: badges
+    })
 
-    const singlePay = activePays.length === 1 ? activePays[0] : null
-    const accountChanged =
-      singlePay && salAccountId && singlePay.payment_method_account_id !== salAccountId
-    const dateChanged = singlePay && salPaymentDate && singlePay.date !== salPaymentDate
-
-    const requiresPaymentReset =
-      salForceResetPayments ||
-      salStatus === 'pending' ||
-      parsedNewAmount < currentPaid - 0.01 ||
-      salEmployeeId !== editingSalary.employee_id ||
-      Math.abs(parsedRequestedPaid - currentPaid) > 0.01 ||
-      Boolean(accountChanged) ||
-      Boolean(dateChanged)
-
-    return {
-      hasActivePayments: true,
-      activePaymentsCount: activePays.length,
-      currentPaid,
-      requiresPaymentReset,
-      newAmount: parsedNewAmount,
-      newRequestedPaid: parsedRequestedPaid,
-      newOutstanding: Math.max(0, parsedNewAmount - (requiresPaymentReset ? parsedRequestedPaid : currentPaid))
-    }
-  }, [
-    editingSalary,
-    getActivePayments,
-    salAmount,
-    salStatus,
-    salAmountPaid,
-    salAccountId,
-    salPaymentDate,
-    salEmployeeId,
-    salForceResetPayments
-  ])
-
-  const handleSaveSalary = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setSalModalError(null)
-
-    if (!salEmployeeId) {
-      setSalModalError('Silakan pilih karyawan penerima terlebih dahulu.')
-      return
-    }
-
-    const numAmount = parseFloat(salAmount)
-    if (!Number.isFinite(numAmount) || numAmount <= 0) {
-      setSalModalError('Nominal gaji harus valid dan lebih dari Rp 0.')
-      return
-    }
-
-    const numAmountPaid =
-      salStatus === 'paid'
-        ? numAmount
-        : salStatus === 'pending'
-        ? 0
-        : parseFloat(salAmountPaid)
-
-    if (salStatus === 'partial') {
-      if (!Number.isFinite(numAmountPaid) || numAmountPaid <= 0 || numAmountPaid >= numAmount) {
-        setSalModalError(
-          'Untuk status Dibayar Sebagian, nominal terbayar harus lebih dari Rp 0 dan kurang dari total gaji.'
+    if (activeBizId) {
+      const refreshed = await loadAllData(activeBizId)
+      if (isSalaryDetailOpen && selectedSalaryForDetail && refreshed?.freshSalaries) {
+        const updatedDetail = refreshed.freshSalaries.find(
+          s => s.id === selectedSalaryForDetail.id
         )
-        return
-      }
-    }
-
-    if ((salStatus === 'paid' || salStatus === 'partial') && !salAccountId) {
-      setSalModalError('Silakan pilih akun Sumber Dana (Kas/Bank) untuk pembayaran.')
-      return
-    }
-
-    setSalSubmitting(true)
-    try {
-      const url = editingSalary
-        ? `/api/employees/salary?id=${editingSalary.id}`
-        : '/api/employees/salary'
-      const method = editingSalary ? 'PUT' : 'POST'
-
-      const res = await fetch(url, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          employee_id: salEmployeeId,
-          amount: numAmount,
-          period: salPeriod,
-          payment_status: salStatus,
-          payment_account_id:
-            salStatus === 'paid' || salStatus === 'partial' ? salAccountId : null,
-          amount_paid: numAmountPaid,
-          payment_date:
-            salStatus === 'paid' || salStatus === 'partial' ? salPaymentDate : null,
-          edit_reason: salEditReason || 'Koreksi Data Gaji',
-          reset_payments: editImpactAnalysis?.requiresPaymentReset || false
-        })
-      })
-
-      const data = await res.json().catch(() => null)
-      if (!res.ok) {
-        throw new Error(data?.error || 'Gagal menyimpan catatan penggajian.')
-      }
-
-      const empName =
-        employees.find(emp => emp.id === salEmployeeId)?.name ||
-        editingSalary?.employees?.name ||
-        'Karyawan'
-
-      setIsSalaryModalOpen(false)
-
-      const badges: string[] = [
-        `Beban Gaji: ${formatCurrencyIDR(numAmount)}`,
-        data?.payment_status === 'paid'
-          ? `Lunas (${formatCurrencyIDR(data.amount_paid || numAmountPaid)})`
-          : data?.payment_status === 'partial'
-          ? `Terbayar: ${formatCurrencyIDR(data.amount_paid)} • Sisa: ${formatCurrencyIDR(data.outstanding_amount)}`
-          : `Hutang Gaji: ${formatCurrencyIDR(numAmount)}`
-      ]
-
-      if (data?.auditSummary?.voidedOldPaymentsCount > 0) {
-        badges.unshift(
-          `Jurnal Pembalik Kas Lama: ${formatCurrencyIDR(data.auditSummary.voidedOldCashTotal)}`
-        )
-      }
-
-      pushNotification({
-        type: 'success',
-        title: editingSalary
-          ? 'Catatan Gaji & Jurnal Berhasil Diperbarui'
-          : 'Penggajian Baru Berhasil Dibukukan',
-        message: editingSalary
-          ? `Perubahan gaji ${empName} (${salPeriod}) telah disinkronkan ke Buku Besar Akuntansi.`
-          : `Slip gaji ${empName} (${salPeriod}) telah dicatat dengan pemisahan jurnal Akrual & Kas.`,
-        auditBadges: badges
-      })
-
-      if (activeBizId) {
-        const refreshed = await loadAllData(activeBizId)
-        if (isSalaryDetailOpen && selectedSalaryForDetail && refreshed?.freshSalaries) {
-          const updatedDetail = refreshed.freshSalaries.find(
-            s => s.id === selectedSalaryForDetail.id
-          )
-          if (updatedDetail) {
-            setSelectedSalaryForDetail(updatedDetail)
-            fetchSalaryJournalEntries(updatedDetail)
-          }
+        if (updatedDetail) {
+          setSelectedSalaryForDetail(updatedDetail)
+          fetchSalaryJournalEntries(updatedDetail)
         }
       }
-    } catch (err: any) {
-      setSalModalError(err.message)
-      pushNotification({
-        type: 'error',
-        title: 'Gagal Menyimpan Penggajian',
-        message: err.message
-      })
-    } finally {
-      setSalSubmitting(false)
     }
   }
 
@@ -897,9 +723,6 @@ export default function EmployeesPage() {
       // If the user triggered this from inside the Edit Salary modal, update the Edit modal state immediately!
       if (isSalaryModalOpen && editingSalary && editingSalary.id === voidingPaymentSalary.id && data?.salary) {
         setEditingSalary(data.salary)
-        setSalStatus(data.salary.payment_status)
-        setSalAmountPaid(String(data.salary.amount_paid || 0))
-        setSalForceResetPayments(false)
       }
 
       pushNotification({
@@ -1353,23 +1176,48 @@ export default function EmployeesPage() {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-gray-50 border-b border-gray-200 uppercase text-[10px] text-gray-400 font-bold tracking-widest">
-                  <th className="px-6 py-4 w-1/4">Nama</th>
-                  <th className="px-6 py-4 w-1/5">Jabatan / Posisi</th>
-                  <th className="px-6 py-4 w-1/5">Email</th>
-                  <th className="px-6 py-4 w-1/6">Telepon</th>
-                  <th className="px-6 py-4 w-1/12">Status</th>
+                  <th className="px-6 py-4">Nama & Jabatan</th>
+                  <th className="px-6 py-4">Kontak</th>
+                  <th className="px-6 py-4">Skema & Tarif Default</th>
+                  <th className="px-6 py-4">Status</th>
                   <th className="px-6 py-4 text-center">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 text-xs font-medium text-gray-700">
                 {employees.map(emp => (
                   <tr key={emp.id} className="hover:bg-gray-55/20 transition-colors">
-                    <td className="px-6 py-4 font-bold text-gray-900">{emp.name}</td>
-                    <td className="px-6 py-4 text-gray-500">{emp.position || '-'}</td>
-                    <td className="px-6 py-4 font-mono text-gray-500 break-all">
-                      {emp.email || '-'}
+                    <td className="px-6 py-4">
+                      <div className="font-bold text-gray-900">{emp.name}</div>
+                      <div className="text-[10px] text-gray-400 font-normal">
+                        {emp.position || 'Staf'}
+                      </div>
                     </td>
-                    <td className="px-6 py-4 font-mono text-gray-500">{emp.phone || '-'}</td>
+                    <td className="px-6 py-4 font-mono text-[11px] text-gray-500">
+                      <div>{emp.phone || '-'}</div>
+                      {emp.email && (
+                        <div className="text-[10px] text-gray-400 break-all">{emp.email}</div>
+                      )}
+                    </td>
+                    <td className="px-6 py-4">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="inline-block text-[9px] font-black px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 uppercase">
+                          {getPayFrequencyLabel(emp.pay_frequency)}
+                        </span>
+                        {Number(emp.base_rate || 0) > 0 && (
+                          <span className="font-mono font-bold text-gray-800 text-[11px]">
+                            {formatCurrencyIDR(Number(emp.base_rate))}/{emp.default_unit_label || 'bulan'}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-2 mt-1 text-[10px] text-gray-500 font-mono">
+                        {Number(emp.daily_allowance_rate || 0) > 0 && (
+                          <span>🍱 Makan: {formatCurrencyIDR(Number(emp.daily_allowance_rate))}/hr</span>
+                        )}
+                        {Number(emp.piece_rate_default || 0) > 0 && (
+                          <span>📦 Borongan: {formatCurrencyIDR(Number(emp.piece_rate_default))}/unit</span>
+                        )}
+                      </div>
+                    </td>
                     <td className="px-6 py-4">
                       <span
                         className={`inline-block text-[9px] font-black px-2.5 py-0.5 rounded-full border uppercase tracking-wider ${
@@ -1401,7 +1249,7 @@ export default function EmployeesPage() {
                 ))}
                 {employees.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="px-6 py-12 text-center text-gray-400 italic">
+                    <td colSpan={5} className="px-6 py-12 text-center text-gray-400 italic">
                       Belum ada data karyawan terdaftar. Klik "+ Tambah Karyawan" untuk memulai.
                     </td>
                   </tr>
@@ -1414,151 +1262,250 @@ export default function EmployeesPage() {
 
       {/* Payroll Tab View */}
       {activeTab === 'payroll' && (
-        <div className="bg-white border border-gray-200 rounded-xl shadow-xs overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-gray-50 border-b border-gray-200 uppercase text-[10px] text-gray-400 font-bold tracking-widest">
-                  <th className="px-6 py-4 w-1/5">Karyawan</th>
-                  <th className="px-6 py-4 w-1/8">Periode</th>
-                  <th className="px-6 py-4 w-1/5">Nominal & Saldo</th>
-                  <th className="px-6 py-4 w-1/7">Status Pembayaran</th>
-                  <th className="px-6 py-4 w-1/7">Tanggal Bayar</th>
-                  <th className="px-6 py-4 text-center">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100 text-xs font-medium text-gray-700">
-                {salaries.map(sal => {
-                  const activePays = getActivePayments(sal)
-                  const hasActivePayment = activePays.length > 0 && sal.payment_status !== 'cancelled'
+        <div className="space-y-3">
+          {/* Filter Bar */}
+          <div className="bg-white border border-gray-200 rounded-xl p-3.5 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] font-extrabold uppercase tracking-wider text-gray-400 mr-1">
+                Jenis:
+              </span>
+              {(
+                [
+                  { key: 'all', label: 'Semua' },
+                  { key: 'regular', label: '💼 Gaji Pokok' },
+                  { key: 'meal_transport', label: '🍱 Uang Makan' },
+                  { key: 'piece_rate', label: '📦 Borongan' },
+                  { key: 'bonus', label: '🎁 Bonus' }
+                ] as const
+              ).map(opt => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setFilterPayrollType(opt.key)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                    filterPayrollType === opt.key
+                      ? 'bg-slate-900 border-slate-900 text-white'
+                      : 'bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
 
-                  return (
-                    <tr
-                      key={sal.id}
-                      className="hover:bg-slate-50/80 transition-colors cursor-pointer"
-                      onClick={() => handleOpenSalaryDetail(sal)}
-                    >
-                      <td className="px-6 py-4 font-bold text-gray-900">
-                        <div>{sal.employees?.name}</div>
-                        <div className="text-[10px] text-gray-400 font-normal">
-                          {sal.employees?.position || 'Staf'}
-                        </div>
-                      </td>
-                      <td className="px-6 py-4 font-semibold text-gray-600 font-mono">
-                        {sal.period}
-                      </td>
-                      <td className="px-6 py-4 font-mono">
-                        <div className="font-bold text-gray-900">
-                          {formatCurrencyIDR(sal.amount)}
-                        </div>
-                        {sal.payment_status === 'partial' && (
-                          <div className="text-[9px] font-semibold text-indigo-600 mt-0.5">
-                            Terbayar: {formatCurrencyIDR(sal.amount_paid)} • Sisa:{' '}
-                            {formatCurrencyIDR(sal.outstanding_amount)}
-                          </div>
-                        )}
-                        {sal.payment_status === 'pending' && (
-                          <div className="text-[9px] font-semibold text-amber-600 mt-0.5">
-                            Hutang Gaji: {formatCurrencyIDR(sal.outstanding_amount ?? sal.amount)}
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-6 py-4">
-                        <span
-                          className={`inline-block text-[9px] font-black px-2.5 py-0.5 rounded-full border uppercase tracking-wider ${
-                            sal.payment_status === 'paid'
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-100'
-                              : sal.payment_status === 'partial'
-                              ? 'bg-indigo-50 text-indigo-700 border-indigo-100'
-                              : sal.payment_status === 'cancelled'
-                              ? 'bg-rose-50 text-rose-700 border-rose-100'
-                              : 'bg-amber-50 text-amber-700 border-amber-100'
-                          }`}
-                        >
-                          {sal.payment_status === 'paid'
-                            ? 'Lunas'
-                            : sal.payment_status === 'partial'
-                            ? 'Sebagian'
-                            : sal.payment_status === 'cancelled'
-                            ? 'Dibatalkan'
-                            : 'Belum Dibayar'}
-                        </span>
-                      </td>
-                      <td className="px-6 py-4 font-mono text-gray-500">
-                        {sal.paid_at
-                          ? new Date(sal.paid_at).toLocaleDateString('id-ID', {
-                              day: 'numeric',
-                              month: 'short',
-                              year: 'numeric'
-                            })
-                          : '-'}
-                      </td>
-                      <td
-                        className="px-6 py-4 text-center"
-                        onClick={e => e.stopPropagation()}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] font-extrabold uppercase tracking-wider text-gray-400 mr-1">
+                Siklus:
+              </span>
+              {(
+                [
+                  { key: 'all', label: 'Semua' },
+                  { key: 'monthly', label: 'Bulanan' },
+                  { key: 'weekly', label: 'Mingguan' },
+                  { key: 'biweekly', label: '2 Mingguan' },
+                  { key: 'daily', label: 'Harian' },
+                  { key: 'adhoc', label: 'Insidental' }
+                ] as const
+              ).map(opt => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setFilterPayFrequency(opt.key)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                    filterPayFrequency === opt.key
+                      ? 'bg-blue-600 border-blue-600 text-white'
+                      : 'bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="bg-white border border-gray-200 rounded-xl shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-gray-50 border-b border-gray-200 uppercase text-[10px] text-gray-400 font-bold tracking-widest">
+                    <th className="px-6 py-4">Karyawan & Jenis</th>
+                    <th className="px-6 py-4">Periode & Siklus</th>
+                    <th className="px-6 py-4">Nominal & Rincian</th>
+                    <th className="px-6 py-4">Status Pembayaran</th>
+                    <th className="px-6 py-4">Tanggal Bayar</th>
+                    <th className="px-6 py-4 text-center">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100 text-xs font-medium text-gray-700">
+                  {filteredSalaries.map(sal => {
+                    const activePays = getActivePayments(sal)
+                    const hasActivePayment = activePays.length > 0 && sal.payment_status !== 'cancelled'
+                    const typeMeta = getPayrollTypeMeta(sal.payroll_type)
+                    const hasUnitBreakdown =
+                      Number(sal.rate_per_unit || 0) > 0 &&
+                      (Number(sal.work_units || 1) !== 1 ||
+                        sal.payroll_type === 'piece_rate' ||
+                        sal.payroll_type === 'meal_transport' ||
+                        sal.pay_frequency === 'daily')
+
+                    return (
+                      <tr
+                        key={sal.id}
+                        className="hover:bg-slate-50/80 transition-colors cursor-pointer"
+                        onClick={() => handleOpenSalaryDetail(sal)}
                       >
-                        <div className="flex flex-row items-center justify-center gap-1.5 whitespace-nowrap">
-                          {(sal.payment_status === 'pending' ||
-                            sal.payment_status === 'partial') && (
-                            <button
-                              onClick={() => handleOpenQuickPay(sal)}
-                              className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-[10px] uppercase transition-all shadow-xs cursor-pointer active:scale-97"
-                              title="Bayar / Lunasi Hutang Gaji"
+                        <td className="px-6 py-4">
+                          <div className="font-bold text-gray-900">{sal.employees?.name}</div>
+                          <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                            <span
+                              className={`inline-block text-[9px] font-black px-2 py-0.5 rounded border uppercase tracking-wider ${typeMeta.badgeClass}`}
                             >
-                              💸 Bayar
-                            </button>
+                              {typeMeta.icon} {typeMeta.shortLabel}
+                            </span>
+                            <span className="text-[10px] text-gray-400 font-normal">
+                              {sal.employees?.position || 'Staf'}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-6 py-4">
+                          <div className="font-semibold text-gray-700 font-mono text-[11px]">
+                            {formatPeriodDisplay(sal)}
+                          </div>
+                          <div className="mt-1 flex items-center gap-1.5">
+                            <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                              {getPayFrequencyLabel(sal.pay_frequency)}
+                            </span>
+                            {sal.notes && (
+                              <span
+                                className="text-[10px] text-gray-400 truncate max-w-[160px]"
+                                title={sal.notes}
+                              >
+                                • {sal.notes}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-6 py-4 font-mono">
+                          <div className="font-bold text-gray-900">
+                            {formatCurrencyIDR(sal.amount)}
+                          </div>
+                          {hasUnitBreakdown && (
+                            <div className="text-[9px] font-semibold text-slate-500 mt-0.5">
+                              {Number(sal.work_units)} {sal.unit_label || 'unit'} ×{' '}
+                              {formatCurrencyIDR(Number(sal.rate_per_unit))}
+                            </div>
                           )}
-                          {hasActivePayment && (
-                            <button
-                              onClick={() => handleOpenVoidPayment(sal, null)}
-                              className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg text-indigo-700 font-bold text-[10px] uppercase transition-all cursor-pointer"
-                              title="Batalkan pembayaran kas/bank untuk membuka kunci edit atau mengganti rekening"
-                            >
-                              ↩️ Batal Bayar
-                            </button>
+                          {sal.payment_status === 'partial' && (
+                            <div className="text-[9px] font-semibold text-indigo-600 mt-0.5">
+                              Terbayar: {formatCurrencyIDR(sal.amount_paid)} • Sisa:{' '}
+                              {formatCurrencyIDR(sal.outstanding_amount)}
+                            </div>
                           )}
-                          {sal.payment_status !== 'cancelled' && (
-                            <button
-                              onClick={() => handleOpenEditSalary(sal)}
-                              className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 border border-blue-100 rounded-lg text-blue-600 font-bold text-[10px] uppercase transition-all cursor-pointer"
-                              title="Ubah nominal gaji, periode, atau koreksi pembayaran"
-                            >
-                              Edit
-                            </button>
+                          {sal.payment_status === 'pending' && (
+                            <div className="text-[9px] font-semibold text-amber-600 mt-0.5">
+                              Hutang Gaji: {formatCurrencyIDR(sal.outstanding_amount ?? sal.amount)}
+                            </div>
                           )}
-                          {sal.payment_status !== 'cancelled' && (
-                            <button
-                              onClick={() => handleOpenCancelSalary(sal)}
-                              className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg text-amber-700 font-bold text-[10px] uppercase transition-all cursor-pointer"
-                              title="Batalkan seluruh slip gaji beserta jurnal pembalik otomatis"
-                            >
-                              Batal Slip
-                            </button>
-                          )}
-                          {(sal.payment_status === 'pending' ||
-                            sal.payment_status === 'cancelled') && (
-                            <button
-                              onClick={() => handleOpenDeleteSalary(sal)}
-                              className="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 border border-rose-100 rounded-lg text-rose-600 font-bold text-[10px] uppercase transition-all cursor-pointer"
-                              title="Hapus permanen catatan gaji"
-                            >
-                              Hapus
-                            </button>
-                          )}
-                        </div>
+                        </td>
+                        <td className="px-6 py-4">
+                          <span
+                            className={`inline-block text-[9px] font-black px-2.5 py-0.5 rounded-full border uppercase tracking-wider ${
+                              sal.payment_status === 'paid'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-100'
+                                : sal.payment_status === 'partial'
+                                ? 'bg-indigo-50 text-indigo-700 border-indigo-100'
+                                : sal.payment_status === 'cancelled'
+                                ? 'bg-rose-50 text-rose-700 border-rose-100'
+                                : 'bg-amber-50 text-amber-700 border-amber-100'
+                            }`}
+                          >
+                            {sal.payment_status === 'paid'
+                              ? 'Lunas'
+                              : sal.payment_status === 'partial'
+                              ? 'Sebagian'
+                              : sal.payment_status === 'cancelled'
+                              ? 'Dibatalkan'
+                              : 'Belum Dibayar'}
+                          </span>
+                        </td>
+                        <td className="px-6 py-4 font-mono text-gray-500">
+                          {sal.paid_at
+                            ? new Date(sal.paid_at).toLocaleDateString('id-ID', {
+                                day: 'numeric',
+                                month: 'short',
+                                year: 'numeric'
+                              })
+                            : '-'}
+                        </td>
+                        <td
+                          className="px-6 py-4 text-center"
+                          onClick={e => e.stopPropagation()}
+                        >
+                          <div className="flex flex-row items-center justify-center gap-1.5 whitespace-nowrap">
+                            {(sal.payment_status === 'pending' ||
+                              sal.payment_status === 'partial') && (
+                              <button
+                                onClick={() => handleOpenQuickPay(sal)}
+                                className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-[10px] uppercase transition-all shadow-xs cursor-pointer active:scale-97"
+                                title="Bayar / Lunasi Hutang Gaji"
+                              >
+                                💸 Bayar
+                              </button>
+                            )}
+                            {hasActivePayment && (
+                              <button
+                                onClick={() => handleOpenVoidPayment(sal, null)}
+                                className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg text-indigo-700 font-bold text-[10px] uppercase transition-all cursor-pointer"
+                                title="Batalkan pembayaran kas/bank untuk membuka kunci edit atau mengganti rekening"
+                              >
+                                ↩️ Batal Bayar
+                              </button>
+                            )}
+                            {sal.payment_status !== 'cancelled' && (
+                              <button
+                                onClick={() => handleOpenEditSalary(sal)}
+                                className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 border border-blue-100 rounded-lg text-blue-600 font-bold text-[10px] uppercase transition-all cursor-pointer"
+                                title="Ubah nominal gaji, periode, atau koreksi pembayaran"
+                              >
+                                Edit
+                              </button>
+                            )}
+                            {sal.payment_status !== 'cancelled' && (
+                              <button
+                                onClick={() => handleOpenCancelSalary(sal)}
+                                className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg text-amber-700 font-bold text-[10px] uppercase transition-all cursor-pointer"
+                                title="Batalkan seluruh slip gaji beserta jurnal pembalik otomatis"
+                              >
+                                Batal Slip
+                              </button>
+                            )}
+                            {(sal.payment_status === 'pending' ||
+                              sal.payment_status === 'cancelled') && (
+                              <button
+                                onClick={() => handleOpenDeleteSalary(sal)}
+                                className="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 border border-rose-100 rounded-lg text-rose-600 font-bold text-[10px] uppercase transition-all cursor-pointer"
+                                title="Hapus permanen catatan gaji"
+                              >
+                                Hapus
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                  {filteredSalaries.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="px-6 py-12 text-center text-gray-400 italic">
+                        {salaries.length === 0
+                          ? 'Belum ada catatan payroll gaji. Klik "Catat Penggajian" untuk merekam gaji.'
+                          : 'Tidak ada catatan payroll yang cocok dengan filter jenis/siklus yang dipilih.'}
                       </td>
                     </tr>
-                  )
-                })}
-                {salaries.length === 0 && (
-                  <tr>
-                    <td colSpan={6} className="px-6 py-12 text-center text-gray-400 italic">
-                      Belum ada catatan payroll gaji. Klik "Catat Penggajian" untuk merekam gaji.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -1572,8 +1519,8 @@ export default function EmployeesPage() {
         mounted &&
         createPortal(
           <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
-            <div className="w-full max-w-md bg-white border border-gray-200 rounded-2xl shadow-xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-              <div className="bg-gray-50 border-b border-gray-150 px-6 py-4 flex justify-between items-center">
+            <div className="w-full max-w-lg bg-white border border-gray-200 rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[92vh] animate-in fade-in zoom-in-95 duration-150">
+              <div className="bg-gray-50 border-b border-gray-150 px-6 py-4 flex justify-between items-center shrink-0">
                 <h3 className="font-extrabold text-sm uppercase text-gray-900 tracking-tight">
                   {editingEmployee ? 'Edit Data Karyawan' : 'Tambah Karyawan Baru'}
                 </h3>
@@ -1584,7 +1531,7 @@ export default function EmployeesPage() {
                   ✕
                 </button>
               </div>
-              <form onSubmit={handleSaveEmployee} className="p-6 space-y-4">
+              <form onSubmit={handleSaveEmployee} className="p-6 space-y-4 overflow-y-auto">
                 {empModalError && (
                   <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-start gap-2">
                     <span className="font-black">⚠️</span>
@@ -1592,71 +1539,172 @@ export default function EmployeesPage() {
                   </div>
                 )}
 
-                <div className="space-y-1.5">
-                  <label className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-400">
-                    Nama Lengkap *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Contoh: Budi Santoso"
-                    className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white outline-none"
-                    value={empName}
-                    onChange={e => setEmpName(e.target.value)}
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div className="space-y-1.5">
+                    <label className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-400">
+                      Nama Lengkap *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Contoh: Budi Santoso"
+                      className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white outline-none"
+                      value={empName}
+                      onChange={e => setEmpName(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-400">
+                      Jabatan / Posisi
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Contoh: Staf Kasir / Penjahit"
+                      className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white outline-none"
+                      value={empPosition}
+                      onChange={e => setEmpPosition(e.target.value)}
+                    />
+                  </div>
                 </div>
 
-                <div className="space-y-1.5">
-                  <label className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-400">
-                    Jabatan / Posisi
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="Contoh: Staf Kasir"
-                    className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white outline-none"
-                    value={empPosition}
-                    onChange={e => setEmpPosition(e.target.value)}
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <div className="space-y-1.5">
+                    <label className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-400">
+                      Nomor Telepon
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="08123456789"
+                      className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white outline-none"
+                      value={empPhone}
+                      onChange={e => setEmpPhone(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-400">
+                      Alamat Email
+                    </label>
+                    <input
+                      type="email"
+                      placeholder="budi@mail.com"
+                      className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white outline-none"
+                      value={empEmail}
+                      onChange={e => setEmpEmail(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-400">
+                      Status
+                    </label>
+                    <select
+                      className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white outline-none"
+                      value={empStatus}
+                      onChange={e => setEmpStatus(e.target.value as 'active' | 'inactive')}
+                    >
+                      <option value="active">Aktif</option>
+                      <option value="inactive">Nonaktif</option>
+                    </select>
+                  </div>
                 </div>
 
-                <div className="space-y-1.5">
-                  <label className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-400">
-                    Alamat Email
-                  </label>
-                  <input
-                    type="email"
-                    placeholder="Contoh: budi@mail.com"
-                    className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white outline-none"
-                    value={empEmail}
-                    onChange={e => setEmpEmail(e.target.value)}
-                  />
-                </div>
+                {/* Profil Kompensasi Default (Opsional) */}
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+                  <div>
+                    <div className="text-[10px] font-black uppercase tracking-wider text-slate-600">
+                      Profil Kompensasi Default (Opsional)
+                    </div>
+                    <p className="text-[10px] text-slate-400 font-medium mt-0.5">
+                      Otomatis mengisi tarif saat mencatat gaji harian, mingguan, uang makan, atau borongan.
+                    </p>
+                  </div>
 
-                <div className="space-y-1.5">
-                  <label className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-400">
-                    Nomor Telepon
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="Contoh: 08123456789"
-                    className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white outline-none"
-                    value={empPhone}
-                    onChange={e => setEmpPhone(e.target.value)}
-                  />
-                </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="block text-[9px] font-bold uppercase text-gray-500 mb-1">
+                        Siklus Gaji Utama
+                      </label>
+                      <select
+                        className="w-full p-2 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 bg-white outline-none"
+                        value={empPayFreq}
+                        onChange={e => {
+                          const nextFreq = e.target.value as EmployeePayFrequency
+                          setEmpPayFreq(nextFreq)
+                          setEmpUnitLabel(
+                            nextFreq === 'daily'
+                              ? 'hari'
+                              : nextFreq === 'weekly' || nextFreq === 'biweekly'
+                              ? 'minggu'
+                              : nextFreq === 'piece_rate'
+                              ? 'pcs'
+                              : 'bulan'
+                          )
+                        }}
+                      >
+                        <option value="monthly">Bulanan</option>
+                        <option value="weekly">Mingguan</option>
+                        <option value="biweekly">2 Mingguan</option>
+                        <option value="daily">Harian</option>
+                        <option value="piece_rate">Borongan</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[9px] font-bold uppercase text-gray-500 mb-1">
+                        Tarif Pokok (Rp)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder="0"
+                        className="w-full p-2 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 bg-white outline-none font-mono"
+                        value={empBaseRate}
+                        onChange={e => setEmpBaseRate(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[9px] font-bold uppercase text-gray-500 mb-1">
+                        Satuan Default
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="bulan / hari / pcs"
+                        className="w-full p-2 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 bg-white outline-none"
+                        value={empUnitLabel}
+                        onChange={e => setEmpUnitLabel(e.target.value)}
+                      />
+                    </div>
+                  </div>
 
-                <div className="space-y-1.5">
-                  <label className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-400">
-                    Status Keaktifan
-                  </label>
-                  <select
-                    className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white outline-none"
-                    value={empStatus}
-                    onChange={e => setEmpStatus(e.target.value as 'active' | 'inactive')}
-                  >
-                    <option value="active">Aktif</option>
-                    <option value="inactive">Nonaktif</option>
-                  </select>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[9px] font-bold uppercase text-gray-500 mb-1">
+                        🍱 Tarif Uang Makan / Hari (Rp)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder="Contoh: 25000"
+                        className="w-full p-2 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 bg-white outline-none font-mono"
+                        value={empDailyAllowance}
+                        onChange={e => setEmpDailyAllowance(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[9px] font-bold uppercase text-gray-500 mb-1">
+                        📦 Tarif Borongan / Unit (Rp)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder="Contoh: 5000"
+                        className="w-full p-2 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 bg-white outline-none font-mono"
+                        value={empPieceRate}
+                        onChange={e => setEmpPieceRate(e.target.value)}
+                      />
+                    </div>
+                  </div>
                 </div>
 
                 <div className="flex gap-2 pt-4 border-t border-gray-150 mt-6 justify-end">
@@ -1728,372 +1776,16 @@ export default function EmployeesPage() {
         )}
 
       {/* 3. Record / Smart Edit Salary Modal */}
-      {isSalaryModalOpen &&
-        mounted &&
-        createPortal(
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
-            <div className="w-full max-w-lg bg-white border border-gray-200 rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[92vh] animate-in fade-in zoom-in-95 duration-150">
-              <div className="bg-gray-50 border-b border-gray-150 px-6 py-4 flex justify-between items-center shrink-0">
-                <div>
-                  <h3 className="font-extrabold text-sm uppercase text-gray-900 tracking-tight">
-                    {editingSalary ? 'Edit & Koreksi Catatan Payroll' : 'Catat Payroll Gaji'}
-                  </h3>
-                  <p className="text-[10px] font-semibold text-slate-400 mt-0.5">
-                    {editingSalary
-                      ? 'Sistem otomatis menyinkronkan Jurnal Akrual & Jurnal Pembalik Kas'
-                      : 'Otomatis membukukan Jurnal Beban Gaji (503300) & Hutang/Kas'}
-                  </p>
-                </div>
-                <button
-                  onClick={() => setIsSalaryModalOpen(false)}
-                  className="text-gray-400 hover:text-gray-600 font-bold text-xs cursor-pointer"
-                >
-                  ✕
-                </button>
-              </div>
-
-              <form onSubmit={handleSaveSalary} className="p-6 space-y-4 overflow-y-auto">
-                {salModalError && (
-                  <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-start gap-2.5">
-                    <span className="text-base leading-none">⚠️</span>
-                    <div className="space-y-1">
-                      <div className="font-extrabold uppercase text-[10px] tracking-wider text-rose-800">
-                        Validasi Gagal
-                      </div>
-                      <div>{salModalError}</div>
-                    </div>
-                  </div>
-                )}
-
-                {/* SMART ACCOUNTING STATUS BANNER WHEN EDITING PAID/PARTIAL SALARY */}
-                {editingSalary && editImpactAnalysis?.hasActivePayments && (
-                  <div
-                    className={`p-4 rounded-xl border space-y-2.5 transition-all ${
-                      editImpactAnalysis.requiresPaymentReset
-                        ? 'bg-amber-50/90 border-amber-200 text-amber-900'
-                        : 'bg-indigo-50/70 border-indigo-200 text-indigo-900'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm">
-                          {editImpactAnalysis.requiresPaymentReset ? '🔄' : '🛡️'}
-                        </span>
-                        <span className="text-[10px] font-black uppercase tracking-wider">
-                          {editImpactAnalysis.requiresPaymentReset
-                            ? 'Mode Koreksi Pembayaran Otomatis (Reversal & Re-entry)'
-                            : `Memiliki Pembayaran Aktif: ${formatCurrencyIDR(editImpactAnalysis.currentPaid)}`}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleOpenVoidPayment(editingSalary, null)}
-                        className="px-2.5 py-1 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg text-[10px] font-extrabold text-slate-700 uppercase shadow-2xs shrink-0 cursor-pointer"
-                      >
-                        ↩️ Batal Bayar Saja
-                      </button>
-                    </div>
-
-                    {editImpactAnalysis.requiresPaymentReset ? (
-                      <div className="text-[11px] font-medium leading-relaxed space-y-1.5">
-                        <p>
-                          Perubahan yang Anda pilih akan <strong>membatalkan otomatis</strong>{' '}
-                          pembayaran lama sebesar{' '}
-                          <span className="font-mono font-bold underline">
-                            {formatCurrencyIDR(editImpactAnalysis.currentPaid)}
-                          </span>{' '}
-                          dengan menerbitkan <strong>Jurnal Pembalik Kas/Bank</strong>, lalu
-                          menerapkan konfigurasi gaji & pembayaran yang baru.
-                        </p>
-                        <div className="pt-1">
-                          <label className="block text-[9px] font-extrabold uppercase tracking-wider text-amber-800 mb-1">
-                            Catatan Audit Koreksi
-                          </label>
-                          <input
-                            type="text"
-                            placeholder="Contoh: Koreksi rekening bank & nominal gaji"
-                            className="w-full p-2 border border-amber-300 rounded-lg text-xs font-semibold text-slate-800 bg-white outline-none"
-                            value={salEditReason}
-                            onChange={e => setSalEditReason(e.target.value)}
-                          />
-                        </div>
-                      </div>
-                    ) : (
-                      <p className="text-[11px] font-medium leading-relaxed">
-                        Pembayaran yang sudah masuk sebesar{' '}
-                        <span className="font-mono font-bold">
-                          {formatCurrencyIDR(editImpactAnalysis.currentPaid)}
-                        </span>{' '}
-                        tetap dipertahankan. Jurnal Beban Gaji akan diperbarui menjadi{' '}
-                        <span className="font-mono font-bold">
-                          {formatCurrencyIDR(editImpactAnalysis.newAmount)}
-                        </span>{' '}
-                        (Sisa Hutang Gaji:{' '}
-                        <span className="font-mono font-bold">
-                          {formatCurrencyIDR(editImpactAnalysis.newOutstanding)}
-                        </span>
-                        ).
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                <div className="space-y-1.5">
-                  <label className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-400">
-                    Karyawan Penerima *
-                  </label>
-                  <select
-                    required
-                    className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white outline-none"
-                    value={salEmployeeId}
-                    onChange={e => setSalEmployeeId(e.target.value)}
-                  >
-                    <option value="">-- Pilih Karyawan --</option>
-                    {employees
-                      .filter(e => e.status === 'active' || e.id === salEmployeeId)
-                      .map(e => (
-                        <option key={e.id} value={e.id}>
-                          {e.name} ({e.position || 'Staf'})
-                        </option>
-                      ))}
-                  </select>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  <div className="space-y-1.5">
-                    <label className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-400">
-                      Periode Gaji (Bulan/Tahun) *
-                    </label>
-                    <input
-                      type="month"
-                      required
-                      className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white outline-none"
-                      value={salPeriod.split(' (Batal')[0]}
-                      onChange={e => setSalPeriod(e.target.value)}
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-400">
-                      Total Nominal Gaji *
-                    </label>
-                    <input
-                      type="number"
-                      required
-                      min="1"
-                      placeholder="Contoh: 3500000"
-                      className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white outline-none font-mono"
-                      value={salAmount}
-                      onChange={e => {
-                        const nextVal = e.target.value
-                        setSalAmount(nextVal)
-                        if (
-                          editingSalary &&
-                          editImpactAnalysis?.hasActivePayments &&
-                          !salForceResetPayments
-                        ) {
-                          const parsed = parseFloat(nextVal) || 0
-                          if (parsed > editImpactAnalysis.currentPaid) {
-                            setSalStatus('partial')
-                            setSalAmountPaid(String(editImpactAnalysis.currentPaid))
-                          } else if (Math.abs(parsed - editImpactAnalysis.currentPaid) <= 0.01) {
-                            setSalStatus('paid')
-                            setSalAmountPaid(String(parsed))
-                          }
-                        }
-                      }}
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-400">
-                    Status Pembayaran
-                  </label>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSalStatus('paid')
-                        if (salAmount) setSalAmountPaid(salAmount)
-                      }}
-                      className={`flex-1 py-2 text-xs font-bold rounded-lg border transition-all cursor-pointer ${
-                        salStatus === 'paid'
-                          ? 'bg-emerald-600 border-emerald-600 text-white shadow-xs'
-                          : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'
-                      }`}
-                    >
-                      🟢 Lunas
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSalStatus('partial')}
-                      className={`flex-1 py-2 text-xs font-bold rounded-lg border transition-all cursor-pointer ${
-                        salStatus === 'partial'
-                          ? 'bg-indigo-600 border-indigo-600 text-white shadow-xs'
-                          : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'
-                      }`}
-                    >
-                      🔵 Sebagian
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSalStatus('pending')
-                        setSalAmountPaid('0')
-                      }}
-                      className={`flex-1 py-2 text-xs font-bold rounded-lg border transition-all cursor-pointer ${
-                        salStatus === 'pending'
-                          ? 'bg-amber-600 border-amber-600 text-white shadow-xs'
-                          : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'
-                      }`}
-                    >
-                      🟡 Belum Dibayar
-                    </button>
-                  </div>
-                </div>
-
-                {salStatus === 'partial' && (
-                  <div className="space-y-1.5 animate-in slide-in-from-top-2 duration-150">
-                    <label className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-400">
-                      Nominal yang Sudah Dibayar *
-                    </label>
-                    <input
-                      type="number"
-                      required
-                      min="1"
-                      placeholder="Contoh: 1500000"
-                      className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white outline-none font-mono"
-                      value={salAmountPaid}
-                      onChange={e => setSalAmountPaid(e.target.value)}
-                    />
-                    {salAmount && salAmountPaid && (
-                      <div className="text-[10px] text-indigo-600 font-bold">
-                        Sisa Hutang Gaji (201100):{' '}
-                        {formatCurrencyIDR(
-                          Math.max(0, parseFloat(salAmount) - parseFloat(salAmountPaid))
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {(salStatus === 'paid' || salStatus === 'partial') && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 animate-in slide-in-from-top-2 duration-150">
-                    <div className="space-y-1.5">
-                      <label className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-400">
-                        Tanggal Pembayaran Kas *
-                      </label>
-                      <input
-                        type="date"
-                        required
-                        className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white outline-none"
-                        value={salPaymentDate}
-                        onChange={e => setSalPaymentDate(e.target.value)}
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-400">
-                        Sumber Dana (Kas/Bank) *
-                      </label>
-                      <select
-                        required
-                        className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white outline-none"
-                        value={salAccountId}
-                        onChange={e => setSalAccountId(e.target.value)}
-                      >
-                        <option value="">-- Pilih Rekening --</option>
-                        {paymentAccounts.map(acc => (
-                          <option key={acc.id} value={acc.id}>
-                            🏦 {acc.name} ({acc.code})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                )}
-
-                {/* LIVE DOUBLE-ENTRY JOURNAL PREVIEW */}
-                {parseFloat(salAmount) > 0 && (
-                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2">
-                    <div className="text-[9px] font-black uppercase tracking-wider text-slate-400 flex items-center justify-between">
-                      <span>Pratinjau Dampak Buku Besar (Double-Entry)</span>
-                      <span className="text-emerald-600 font-mono">Balanced ✓</span>
-                    </div>
-                    <div className="text-[11px] font-mono space-y-1 text-slate-700">
-                      <div className="flex justify-between">
-                        <span>Dr. (503300) Beban Gaji & Upah</span>
-                        <span className="font-bold text-slate-900">
-                          {formatCurrencyIDR(parseFloat(salAmount) || 0)}
-                        </span>
-                      </div>
-                      {salStatus === 'paid' && (
-                        <div className="flex justify-between pl-4 text-slate-500">
-                          <span>Cr. {getAccountName(salAccountId)}</span>
-                          <span className="font-bold text-emerald-700">
-                            {formatCurrencyIDR(parseFloat(salAmount) || 0)}
-                          </span>
-                        </div>
-                      )}
-                      {salStatus === 'partial' && (
-                        <>
-                          <div className="flex justify-between pl-4 text-slate-500">
-                            <span>Cr. {getAccountName(salAccountId)}</span>
-                            <span className="font-bold text-emerald-700">
-                              {formatCurrencyIDR(parseFloat(salAmountPaid) || 0)}
-                            </span>
-                          </div>
-                          <div className="flex justify-between pl-4 text-slate-500">
-                            <span>Cr. (201100) Hutang Gaji & Upah</span>
-                            <span className="font-bold text-amber-700">
-                              {formatCurrencyIDR(
-                                Math.max(
-                                  0,
-                                  (parseFloat(salAmount) || 0) - (parseFloat(salAmountPaid) || 0)
-                                )
-                              )}
-                            </span>
-                          </div>
-                        </>
-                      )}
-                      {salStatus === 'pending' && (
-                        <div className="flex justify-between pl-4 text-slate-500">
-                          <span>Cr. (201100) Hutang Gaji & Upah</span>
-                          <span className="font-bold text-amber-700">
-                            {formatCurrencyIDR(parseFloat(salAmount) || 0)}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex gap-2 pt-4 border-t border-gray-150 mt-4 justify-end">
-                  <button
-                    type="button"
-                    onClick={() => setIsSalaryModalOpen(false)}
-                    className="px-4 py-2 bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 font-bold text-xs uppercase tracking-wider rounded-lg transition-all cursor-pointer"
-                  >
-                    Batal
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={salSubmitting}
-                    className="px-5 py-2 bg-blue-600 hover:bg-blue-750 text-white font-bold text-xs uppercase tracking-wider rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
-                  >
-                    {salSubmitting
-                      ? 'Memproses Jurnal...'
-                      : editImpactAnalysis?.requiresPaymentReset
-                      ? 'Simpan & Koreksi Jurnal'
-                      : 'Simpan'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>,
-          document.body
-        )}
+      <SalaryFormModal
+        isOpen={isSalaryModalOpen}
+        onClose={() => setIsSalaryModalOpen(false)}
+        editingSalary={editingSalary}
+        employees={employees}
+        paymentAccounts={paymentAccounts}
+        getAccountName={getAccountName}
+        onOpenVoidPayment={handleOpenVoidPayment}
+        onSaved={handleSalarySaved}
+      />
 
       {/* 4. Quick Pay / Pay Pending Salary Modal */}
       {isQuickPayModalOpen &&

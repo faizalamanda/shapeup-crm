@@ -4,8 +4,199 @@ import { getApiContext } from '@/lib/apiContext'
 import { ensureExpenseAccounts } from '@/lib/expenseLedger'
 import { isUuid } from '@/lib/utils'
 
-export async function verifyPayrollAccess() {
-  const ctx = await getApiContext()
+export type PayrollType = 'regular' | 'meal_transport' | 'piece_rate' | 'bonus'
+export type PayFrequency = 'monthly' | 'weekly' | 'biweekly' | 'daily' | 'adhoc'
+export type EmployeePayFrequency = 'monthly' | 'weekly' | 'biweekly' | 'daily' | 'piece_rate'
+
+export const VALID_PAYROLL_TYPES: readonly PayrollType[] = [
+  'regular',
+  'meal_transport',
+  'piece_rate',
+  'bonus'
+]
+
+export const VALID_PAY_FREQUENCIES: readonly PayFrequency[] = [
+  'monthly',
+  'weekly',
+  'biweekly',
+  'daily',
+  'adhoc'
+]
+
+export const VALID_EMPLOYEE_PAY_FREQUENCIES: readonly EmployeePayFrequency[] = [
+  'monthly',
+  'weekly',
+  'biweekly',
+  'daily',
+  'piece_rate'
+]
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+const ISO_MONTH_RE = /^\d{4}-\d{2}$/
+
+export function isValidIsoDate(val: unknown): val is string {
+  if (typeof val !== 'string') return false
+  const clean = val.trim()
+  if (!ISO_DATE_RE.test(clean)) return false
+  const [y, m, d] = clean.split('-').map(Number)
+  const dt = new Date(Date.UTC(y, m - 1, d))
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  )
+}
+
+export function resolvePeriodBounds(params: {
+  payFrequency?: string | null
+  period?: string | null
+  periodStart?: string | null
+  periodEnd?: string | null
+}):
+  | { error: string }
+  | {
+      payFrequency: PayFrequency
+      periodStart: string
+      periodEnd: string
+      periodLabel: string
+    } {
+  const freq: PayFrequency = VALID_PAY_FREQUENCIES.includes(params.payFrequency as PayFrequency)
+    ? (params.payFrequency as PayFrequency)
+    : 'monthly'
+
+  const rawPeriod = typeof params.period === 'string' ? params.period.split(' (Batal')[0].trim() : ''
+  const rawStart = typeof params.periodStart === 'string' ? params.periodStart.trim() : ''
+  const rawEnd = typeof params.periodEnd === 'string' ? params.periodEnd.trim() : ''
+
+  if (freq === 'monthly') {
+    let monthKey = ''
+    if (ISO_MONTH_RE.test(rawPeriod)) {
+      monthKey = rawPeriod
+    } else if (isValidIsoDate(rawStart)) {
+      monthKey = rawStart.slice(0, 7)
+    } else if (isValidIsoDate(rawPeriod)) {
+      monthKey = rawPeriod.slice(0, 7)
+    }
+
+    if (!ISO_MONTH_RE.test(monthKey)) {
+      return { error: 'Periode bulanan harus berformat YYYY-MM yang valid.' }
+    }
+
+    const [yearStr, monthStr] = monthKey.split('-')
+    const year = parseInt(yearStr, 10)
+    const month = parseInt(monthStr, 10)
+    if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+      return { error: 'Bulan pada periode bulanan tidak valid.' }
+    }
+    const lastDay = new Date(year, month, 0).getDate()
+    const periodStart = `${yearStr}-${monthStr}-01`
+    const periodEnd = `${yearStr}-${monthStr}-${String(lastDay).padStart(2, '0')}`
+    return {
+      payFrequency: 'monthly',
+      periodStart,
+      periodEnd,
+      periodLabel: monthKey
+    }
+  }
+
+  if (freq === 'daily') {
+    const targetDate = isValidIsoDate(rawStart)
+      ? rawStart
+      : isValidIsoDate(rawEnd)
+      ? rawEnd
+      : isValidIsoDate(rawPeriod)
+      ? rawPeriod
+      : ''
+
+    if (!targetDate) {
+      return { error: 'Tanggal kerja harian wajib diisi dengan format YYYY-MM-DD.' }
+    }
+
+    return {
+      payFrequency: 'daily',
+      periodStart: targetDate,
+      periodEnd: targetDate,
+      periodLabel: targetDate
+    }
+  }
+
+  // weekly, biweekly, or adhoc
+  let start = isValidIsoDate(rawStart) ? rawStart : ''
+  let end = isValidIsoDate(rawEnd) ? rawEnd : ''
+
+  // Resilient fallback if caller only passed period string like "2026-12-01 s/d 2026-12-07" or "2026-12-02"
+  if ((!start || !end) && rawPeriod.includes(' s/d ')) {
+    const [pStart, pEnd] = rawPeriod.split(' s/d ').map(s => s.trim())
+    if (!start && isValidIsoDate(pStart)) start = pStart
+    if (!end && isValidIsoDate(pEnd)) end = pEnd
+  } else if (!start && !end && isValidIsoDate(rawPeriod)) {
+    start = rawPeriod
+    end = rawPeriod
+  }
+
+  if (!start || !end) {
+    return { error: 'Tanggal mulai dan tanggal selesai periode wajib diisi dengan format YYYY-MM-DD.' }
+  }
+
+  if (end < start) {
+    return { error: 'Tanggal selesai periode tidak boleh lebih awal dari tanggal mulai.' }
+  }
+
+  return {
+    payFrequency: freq,
+    periodStart: start,
+    periodEnd: end,
+    periodLabel: start === end ? start : `${start} s/d ${end}`
+  }
+}
+
+export function resolveAccrualDate(params: {
+  periodEnd?: string | null
+  period?: string | null
+}): string {
+  if (isValidIsoDate(params.periodEnd)) {
+    return params.periodEnd
+  }
+  const rawPeriod = typeof params.period === 'string' ? params.period.split(' (Batal')[0].trim() : ''
+  if (rawPeriod.includes(' s/d ')) {
+    const pEnd = rawPeriod.split(' s/d ')[1]?.trim()
+    if (isValidIsoDate(pEnd)) return pEnd
+  }
+  return getPeriodLastDay(rawPeriod)
+}
+
+export function getPayrollAccrualDescription(
+  payrollType: PayrollType | string | null | undefined,
+  employeeName: string,
+  periodLabel: string
+): string {
+  switch (payrollType) {
+    case 'meal_transport':
+      return `Pencatatan Uang Makan/Transport: ${employeeName} (${periodLabel})`
+    case 'piece_rate':
+      return `Pencatatan Upah Borongan: ${employeeName} (${periodLabel})`
+    case 'bonus':
+      return `Pencatatan Bonus/Komisi: ${employeeName} (${periodLabel})`
+    default:
+      return `Pencatatan Gaji Karyawan: ${employeeName} (${periodLabel})`
+  }
+}
+
+export function calculateSalaryTotal(params: {
+  workUnits: number
+  ratePerUnit: number
+  allowances?: number
+  deductions?: number
+}): number {
+  const units = Number.isFinite(params.workUnits) ? params.workUnits : 0
+  const rate = Number.isFinite(params.ratePerUnit) ? params.ratePerUnit : 0
+  const allow = Number.isFinite(params.allowances ?? 0) ? (params.allowances ?? 0) : 0
+  const deduct = Number.isFinite(params.deductions ?? 0) ? (params.deductions ?? 0) : 0
+  return Math.round(units * rate + allow - deduct)
+}
+
+export async function verifyPayrollAccess(req?: Request) {
+  const ctx = await getApiContext(req ? { req } : undefined)
   if (ctx.error) return { error: ctx.error }
 
   const { user, businessId, supabase, supabaseAdmin } = ctx

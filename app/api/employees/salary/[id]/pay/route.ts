@@ -13,7 +13,7 @@ export async function POST(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const access = await verifyPayrollAccess()
+  const access = await verifyPayrollAccess(req)
   if (access.error) return access.error
 
   const { businessId, supabaseAdmin } = access
@@ -151,7 +151,7 @@ export async function DELETE(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const access = await verifyPayrollAccess()
+  const access = await verifyPayrollAccess(req)
   if (access.error) return access.error
 
   const { businessId, supabaseAdmin } = access

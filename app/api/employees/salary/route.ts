@@ -3,15 +3,39 @@ import { ensureExpenseAccounts } from '@/lib/expenseLedger'
 import { isUuid } from '@/lib/utils'
 import {
   verifyPayrollAccess,
-  getPeriodLastDay,
   ensureDecoupledSalaryLedger,
   voidSingleSalaryPayment,
   recalculateSalaryStatus,
-  createSalarySettlementPayment
+  createSalarySettlementPayment,
+  resolvePeriodBounds,
+  resolveAccrualDate,
+  getPayrollAccrualDescription,
+  calculateSalaryTotal,
+  VALID_PAYROLL_TYPES,
+  VALID_PAY_FREQUENCIES,
+  type PayrollType,
+  type PayFrequency
 } from '@/lib/payrollLedger'
 
-export async function GET() {
-  const access = await verifyPayrollAccess()
+function getDefaultUnitLabel(payrollType: PayrollType, payFrequency: PayFrequency): string {
+  if (payrollType === 'piece_rate') return 'pcs'
+  if (payrollType === 'meal_transport') return 'hari'
+  if (payrollType === 'bonus') return 'paket'
+  switch (payFrequency) {
+    case 'daily':
+      return 'hari'
+    case 'weekly':
+    case 'biweekly':
+      return 'minggu'
+    case 'adhoc':
+      return 'kali'
+    default:
+      return 'bulan'
+  }
+}
+
+export async function GET(req: Request) {
+  const access = await verifyPayrollAccess(req)
   if (access.error) return access.error
 
   const { businessId, supabaseAdmin } = access
@@ -21,6 +45,7 @@ export async function GET() {
       .from('employee_salaries')
       .select('*, employees!inner(*), salary_payments(*, accounts:payment_method_account_id(id, name, code))')
       .eq('employees.business_id', businessId)
+      .order('period_end', { ascending: false, nullsFirst: false })
       .order('period', { ascending: false })
       .order('created_at', { ascending: false })
 
@@ -33,7 +58,7 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  const access = await verifyPayrollAccess()
+  const access = await verifyPayrollAccess(req)
   if (access.error) return access.error
 
   const { businessId, supabaseAdmin } = access
@@ -49,6 +74,16 @@ export async function POST(req: Request) {
     employee_id,
     amount,
     period,
+    payroll_type,
+    pay_frequency,
+    period_start,
+    period_end,
+    work_units,
+    unit_label,
+    rate_per_unit,
+    allowances,
+    deductions,
+    notes,
     payment_status,
     payment_account_id,
     amount_paid,
@@ -58,20 +93,80 @@ export async function POST(req: Request) {
   const cleanEmployeeId = isUuid(employee_id) ? employee_id : null
   const cleanPaymentAccountId = isUuid(payment_account_id) ? payment_account_id : null
 
-  if (!cleanEmployeeId || amount === undefined || !period) {
+  const cleanPayrollType: PayrollType = VALID_PAYROLL_TYPES.includes(payroll_type as PayrollType)
+    ? (payroll_type as PayrollType)
+    : 'regular'
+
+  const cleanPayFrequency: PayFrequency = VALID_PAY_FREQUENCIES.includes(pay_frequency as PayFrequency)
+    ? (pay_frequency as PayFrequency)
+    : cleanPayrollType === 'piece_rate' || cleanPayrollType === 'bonus'
+    ? 'adhoc'
+    : 'monthly'
+
+  if (!cleanEmployeeId) {
     return NextResponse.json(
-      { error: 'Data karyawan, nominal gaji, dan periode wajib diisi.' },
+      { error: 'Karyawan penerima wajib dipilih.' },
       { status: 400 }
     )
   }
 
-  const numAmount = parseFloat(amount)
-  if (!Number.isFinite(numAmount) || numAmount <= 0) {
+  const bounds = resolvePeriodBounds({
+    payFrequency: cleanPayFrequency,
+    period,
+    periodStart: period_start,
+    periodEnd: period_end
+  })
+
+  if ('error' in bounds) {
+    return NextResponse.json({ error: bounds.error }, { status: 400 })
+  }
+
+  const numWorkUnits = work_units !== undefined && work_units !== null && work_units !== '' ? Number(work_units) : 1
+  const numAllowances = allowances !== undefined && allowances !== null && allowances !== '' ? Number(allowances) : 0
+  const numDeductions = deductions !== undefined && deductions !== null && deductions !== '' ? Number(deductions) : 0
+  const rawRate = rate_per_unit !== undefined && rate_per_unit !== null && rate_per_unit !== '' ? Number(rate_per_unit) : 0
+
+  if (
+    !Number.isFinite(numWorkUnits) ||
+    numWorkUnits <= 0 ||
+    !Number.isFinite(numAllowances) ||
+    numAllowances < 0 ||
+    !Number.isFinite(numDeductions) ||
+    numDeductions < 0 ||
+    !Number.isFinite(rawRate) ||
+    rawRate < 0
+  ) {
     return NextResponse.json(
-      { error: 'Nominal gaji harus valid dan lebih dari Rp 0.' },
+      { error: 'Unit kerja (> 0), tarif, tambahan, dan potongan harus bernilai angka yang valid.' },
       { status: 400 }
     )
   }
+
+  const explicitAmount = amount !== undefined && amount !== null && amount !== '' ? Number(amount) : NaN
+  const computedAmount = calculateSalaryTotal({
+    workUnits: numWorkUnits,
+    ratePerUnit: rawRate,
+    allowances: numAllowances,
+    deductions: numDeductions
+  })
+
+  const numAmount = Number.isFinite(explicitAmount) && explicitAmount > 0 ? Math.round(explicitAmount) : computedAmount
+  const effectiveRatePerUnit =
+    rawRate > 0 ? Math.round(rawRate) : Math.max(0, Math.round((numAmount - numAllowances + numDeductions) / numWorkUnits))
+
+  if (!Number.isFinite(numAmount) || numAmount <= 0) {
+    return NextResponse.json(
+      { error: 'Nominal gaji bersih harus valid dan lebih dari Rp 0.' },
+      { status: 400 }
+    )
+  }
+
+  const cleanUnitLabel =
+    typeof unit_label === 'string' && unit_label.trim()
+      ? unit_label.trim().slice(0, 30)
+      : getDefaultUnitLabel(cleanPayrollType, bounds.payFrequency)
+
+  const cleanNotes = typeof notes === 'string' && notes.trim() ? notes.trim().slice(0, 500) : null
 
   try {
     // 1. Verify employee belongs to this business
@@ -89,35 +184,48 @@ export async function POST(req: Request) {
       )
     }
 
-    // 2. Check existing salary for the same employee and period
-    const { data: existingInPeriod } = await supabaseAdmin
-      .from('employee_salaries')
-      .select('id, payment_status, period')
-      .eq('business_id', businessId)
-      .eq('employee_id', cleanEmployeeId)
-      .eq('period', period)
+    // 2. Smart Duplicate Check:
+    //    Only block duplicate active slips for routine types ('regular' | 'meal_transport') on the exact same period bounds.
+    //    Multiple 'piece_rate' or 'bonus' slips are intentionally allowed within the same period.
+    if (cleanPayrollType === 'regular' || cleanPayrollType === 'meal_transport') {
+      const { data: existingInPeriod } = await supabaseAdmin
+        .from('employee_salaries')
+        .select('id, payment_status, period')
+        .eq('business_id', businessId)
+        .eq('employee_id', cleanEmployeeId)
+        .eq('payroll_type', cleanPayrollType)
+        .eq('pay_frequency', bounds.payFrequency)
+        .eq('period_start', bounds.periodStart)
+        .eq('period_end', bounds.periodEnd)
 
-    const activeExisting = (existingInPeriod || []).find(
-      (r: any) => r.payment_status !== 'cancelled'
-    )
-    if (activeExisting) {
-      return NextResponse.json(
-        {
-          error: `Slip gaji untuk ${employee.name} pada periode ${period} sudah terdaftar. Silakan gunakan tombol Edit atau Bayar pada daftar gaji.`
-        },
-        { status: 400 }
+      const activeExisting = (existingInPeriod || []).find(
+        (r: any) => r.payment_status !== 'cancelled'
       )
+      if (activeExisting) {
+        const typeDesc = cleanPayrollType === 'meal_transport' ? 'uang makan/transport' : 'gaji'
+        return NextResponse.json(
+          {
+            error: `Slip ${typeDesc} untuk ${employee.name} pada periode ${bounds.periodLabel} sudah terdaftar. Silakan gunakan tombol Edit atau Bayar pada daftar gaji.`
+          },
+          { status: 400 }
+        )
+      }
     }
 
     // Resilient fallback if database still has legacy unconditional UNIQUE(employee_id, period)
-    const cancelledExisting = (existingInPeriod || []).filter(
-      (r: any) => r.payment_status === 'cancelled'
-    )
-    for (const canc of cancelledExisting) {
+    const { data: legacyCancelled } = await supabaseAdmin
+      .from('employee_salaries')
+      .select('id, payment_status')
+      .eq('business_id', businessId)
+      .eq('employee_id', cleanEmployeeId)
+      .eq('period', bounds.periodLabel)
+      .eq('payment_status', 'cancelled')
+
+    for (const canc of legacyCancelled || []) {
       const shortCode = String(canc.id).slice(0, 4).toUpperCase()
       await supabaseAdmin
         .from('employee_salaries')
-        .update({ period: `${period} (Batal #${shortCode})` })
+        .update({ period: `${bounds.periodLabel} (Batal #${shortCode})` })
         .eq('id', canc.id)
     }
 
@@ -157,11 +265,18 @@ export async function POST(req: Request) {
       )
     }
 
-    // 4. PHASE 1 (ACCRUAL): Create pure Accrual Journal Transaction on period end date
+    // 4. PHASE 1 (ACCRUAL): Create pure Accrual Journal Transaction on period_end date
     //    Dr. Beban Gaji & Upah (503300) = numAmount
     //    Cr. Hutang Gaji & Upah (201100) = numAmount
-    const accrualDate = getPeriodLastDay(period)
-    const accrualDescription = `Pencatatan Gaji Karyawan: ${employee.name} (${period})`
+    const accrualDate = resolveAccrualDate({
+      periodEnd: bounds.periodEnd,
+      period: bounds.periodLabel
+    })
+    const accrualDescription = getPayrollAccrualDescription(
+      cleanPayrollType,
+      employee.name,
+      bounds.periodLabel
+    )
 
     const { data: accrualTx, error: txErr } = await supabaseAdmin
       .from('transactions')
@@ -215,7 +330,17 @@ export async function POST(req: Request) {
         business_id: businessId,
         employee_id: cleanEmployeeId,
         amount: numAmount,
-        period,
+        period: bounds.periodLabel,
+        payroll_type: cleanPayrollType,
+        pay_frequency: bounds.payFrequency,
+        period_start: bounds.periodStart,
+        period_end: bounds.periodEnd,
+        work_units: numWorkUnits,
+        unit_label: cleanUnitLabel,
+        rate_per_unit: effectiveRatePerUnit,
+        allowances: Math.round(numAllowances),
+        deductions: Math.round(numDeductions),
+        notes: cleanNotes,
         payment_status: status,
         payment_account_id: numAmountPaid > 0 ? cleanPaymentAccountId : null,
         paid_at: actualPaidDate,
@@ -239,7 +364,7 @@ export async function POST(req: Request) {
         businessId,
         salaryId: salaryRecord.id,
         employeeName: employee.name,
-        period,
+        period: bounds.periodLabel,
         amount: numAmountPaid,
         paymentAccountId: cleanPaymentAccountId,
         paymentDate: actualPaidDate,
@@ -262,6 +387,7 @@ export async function POST(req: Request) {
       ...(hydratedRecord || salaryRecord),
       auditSummary: {
         action: 'created',
+        accrualDate,
         accrualAmount: numAmount,
         paidAmount: numAmountPaid,
         outstandingAmount: numOutstanding
@@ -273,7 +399,7 @@ export async function POST(req: Request) {
 }
 
 export async function PUT(req: Request) {
-  const access = await verifyPayrollAccess()
+  const access = await verifyPayrollAccess(req)
   if (access.error) return access.error
 
   const { businessId, supabaseAdmin } = access
@@ -295,6 +421,16 @@ export async function PUT(req: Request) {
     employee_id,
     amount,
     period,
+    payroll_type,
+    pay_frequency,
+    period_start,
+    period_end,
+    work_units,
+    unit_label,
+    rate_per_unit,
+    allowances,
+    deductions,
+    notes,
     payment_status,
     payment_account_id,
     amount_paid,
@@ -385,7 +521,10 @@ export async function PUT(req: Request) {
       }
 
       // Step 1B: Post Accrual Reversal Transaction (Dr. Hutang Gaji, Cr. Beban Gaji)
-      const reversalDate = getPeriodLastDay(existing.period)
+      const reversalDate = resolveAccrualDate({
+        periodEnd: existing.period_end,
+        period: existing.period
+      })
       const reversalDesc = `Pembatalan Gaji Karyawan: ${existing.employees.name} (${existing.period})`
 
       const { data: revTx, error: revTxErr } = await supabaseAdmin
@@ -463,8 +602,92 @@ export async function PUT(req: Request) {
     // CASE 2: SMART EDIT & REVISION (Ubah Gaji / Koreksi Pembayaran)
     // ═══════════════════════════════════════════════════════════════════════════
     const newEmployeeId = isUuid(employee_id) ? employee_id : existing.employee_id
-    const newAmount = amount !== undefined ? parseFloat(amount) : Number(existing.amount)
-    const newPeriod = period ? String(period).trim() : existing.period
+    const newPayrollType: PayrollType = VALID_PAYROLL_TYPES.includes(payroll_type as PayrollType)
+      ? (payroll_type as PayrollType)
+      : VALID_PAYROLL_TYPES.includes(existing.payroll_type as PayrollType)
+      ? (existing.payroll_type as PayrollType)
+      : 'regular'
+    const newPayFreqInput: PayFrequency = VALID_PAY_FREQUENCIES.includes(pay_frequency as PayFrequency)
+      ? (pay_frequency as PayFrequency)
+      : VALID_PAY_FREQUENCIES.includes(existing.pay_frequency as PayFrequency)
+      ? (existing.pay_frequency as PayFrequency)
+      : 'monthly'
+
+    const bounds = resolvePeriodBounds({
+      payFrequency: newPayFreqInput,
+      period: period ?? existing.period,
+      periodStart: period_start ?? existing.period_start,
+      periodEnd: period_end ?? existing.period_end
+    })
+
+    if ('error' in bounds) {
+      return NextResponse.json({ error: bounds.error }, { status: 400 })
+    }
+
+    const newPeriod = bounds.periodLabel
+    const numWorkUnits =
+      work_units !== undefined && work_units !== null && work_units !== ''
+        ? Number(work_units)
+        : Number(existing.work_units) || 1
+    const numAllowances =
+      allowances !== undefined && allowances !== null && allowances !== ''
+        ? Number(allowances)
+        : Number(existing.allowances) || 0
+    const numDeductions =
+      deductions !== undefined && deductions !== null && deductions !== ''
+        ? Number(deductions)
+        : Number(existing.deductions) || 0
+    const rawRate =
+      rate_per_unit !== undefined && rate_per_unit !== null && rate_per_unit !== ''
+        ? Number(rate_per_unit)
+        : Number(existing.rate_per_unit) || 0
+
+    if (
+      !Number.isFinite(numWorkUnits) ||
+      numWorkUnits <= 0 ||
+      !Number.isFinite(numAllowances) ||
+      numAllowances < 0 ||
+      !Number.isFinite(numDeductions) ||
+      numDeductions < 0 ||
+      !Number.isFinite(rawRate) ||
+      rawRate < 0
+    ) {
+      return NextResponse.json(
+        { error: 'Unit kerja (> 0), tarif, tambahan, dan potongan harus bernilai angka yang valid.' },
+        { status: 400 }
+      )
+    }
+
+    const explicitNewAmount =
+      amount !== undefined && amount !== null && amount !== '' ? Number(amount) : NaN
+    const computedNewAmount = calculateSalaryTotal({
+      workUnits: numWorkUnits,
+      ratePerUnit: rawRate,
+      allowances: numAllowances,
+      deductions: numDeductions
+    })
+    const newAmount =
+      Number.isFinite(explicitNewAmount) && explicitNewAmount > 0
+        ? Math.round(explicitNewAmount)
+        : computedNewAmount > 0
+        ? computedNewAmount
+        : Number(existing.amount)
+    const effectiveRatePerUnit =
+      rawRate > 0
+        ? Math.round(rawRate)
+        : Math.max(0, Math.round((newAmount - numAllowances + numDeductions) / numWorkUnits))
+
+    const newUnitLabel =
+      typeof unit_label === 'string' && unit_label.trim()
+        ? unit_label.trim().slice(0, 30)
+        : existing.unit_label || getDefaultUnitLabel(newPayrollType, bounds.payFrequency)
+    const newNotes =
+      notes !== undefined
+        ? typeof notes === 'string' && notes.trim()
+          ? notes.trim().slice(0, 500)
+          : null
+        : existing.notes ?? null
+
     const requestedStatus: 'paid' | 'partial' | 'pending' = payment_status || existing.payment_status
     const cleanPaymentAccountId = isUuid(payment_account_id)
       ? payment_account_id
@@ -479,14 +702,17 @@ export async function PUT(req: Request) {
       )
     }
 
-    // Verify if changing period/employee conflicts with another active salary
-    if (newEmployeeId !== existing.employee_id || newPeriod !== existing.period) {
+    // Smart duplicate guard for routine types ('regular' | 'meal_transport')
+    if (newPayrollType === 'regular' || newPayrollType === 'meal_transport') {
       const { data: conflictRows } = await supabaseAdmin
         .from('employee_salaries')
         .select('id, payment_status')
         .eq('business_id', businessId)
         .eq('employee_id', newEmployeeId)
-        .eq('period', newPeriod)
+        .eq('payroll_type', newPayrollType)
+        .eq('pay_frequency', bounds.payFrequency)
+        .eq('period_start', bounds.periodStart)
+        .eq('period_end', bounds.periodEnd)
         .neq('id', id)
 
       const activeConflict = (conflictRows || []).find(
@@ -494,7 +720,7 @@ export async function PUT(req: Request) {
       )
       if (activeConflict) {
         return NextResponse.json(
-          { error: `Karyawan tersebut sudah memiliki catatan gaji aktif pada periode ${newPeriod}.` },
+          { error: `Karyawan tersebut sudah memiliki catatan aktif untuk jenis dan periode ${newPeriod}.` },
           { status: 400 }
         )
       }
@@ -591,8 +817,11 @@ export async function PUT(req: Request) {
 
     // Update or create Accrual Transaction (Dr. Beban Gaji = newAmount, Cr. Hutang Gaji = newAmount)
     let accrualTxId = existing.transaction_id
-    const accrualDate = getPeriodLastDay(newPeriod)
-    const accrualDesc = `Pencatatan Gaji Karyawan: ${employeeName} (${newPeriod})`
+    const accrualDate = resolveAccrualDate({
+      periodEnd: bounds.periodEnd,
+      period: newPeriod
+    })
+    const accrualDesc = getPayrollAccrualDescription(newPayrollType, employeeName, newPeriod)
 
     if (!accrualTxId) {
       const { data: newTx, error: txErr } = await supabaseAdmin
@@ -653,6 +882,16 @@ export async function PUT(req: Request) {
         employee_id: newEmployeeId,
         amount: newAmount,
         period: newPeriod,
+        payroll_type: newPayrollType,
+        pay_frequency: bounds.payFrequency,
+        period_start: bounds.periodStart,
+        period_end: bounds.periodEnd,
+        work_units: numWorkUnits,
+        unit_label: newUnitLabel,
+        rate_per_unit: effectiveRatePerUnit,
+        allowances: Math.round(numAllowances),
+        deductions: Math.round(numDeductions),
+        notes: newNotes,
         transaction_id: accrualTxId
       })
       .eq('id', id)
@@ -712,7 +951,7 @@ export async function PUT(req: Request) {
 }
 
 export async function DELETE(req: Request) {
-  const access = await verifyPayrollAccess()
+  const access = await verifyPayrollAccess(req)
   if (access.error) return access.error
 
   const { businessId, supabaseAdmin } = access
