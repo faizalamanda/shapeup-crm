@@ -665,6 +665,11 @@ export default function EmployeesPage() {
       setIsQuickPayModalOpen(false)
       const isNowPaid = data?.auditSummary?.paymentStatus === 'paid'
 
+      // If triggered from inside Edit Salary modal, refresh editingSalary immediately
+      if (isSalaryModalOpen && editingSalary && editingSalary.id === quickPayRecord.id && data?.salary) {
+        setEditingSalary(data.salary)
+      }
+
       pushNotification({
         type: 'success',
         title: isNowPaid ? 'Gaji Karyawan Lunas!' : 'Pembayaran Cicilan Gaji Tercatat',
@@ -1819,6 +1824,7 @@ export default function EmployeesPage() {
         expenseAccounts={expenseAccounts}
         getAccountName={getAccountName}
         onOpenVoidPayment={handleOpenVoidPayment}
+        onOpenQuickPay={handleOpenQuickPay}
         onSaved={handleSalarySaved}
       />
 

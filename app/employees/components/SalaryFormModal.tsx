@@ -15,7 +15,8 @@ import {
   PAY_FREQUENCY_LABELS,
   getCurrentMonthStr,
   getTodayStr,
-  getWeekBounds
+  getWeekBounds,
+  formatShortDateID
 } from './payrollTypes'
 
 interface SalaryFormModalProps {
@@ -27,6 +28,7 @@ interface SalaryFormModalProps {
   expenseAccounts: Account[]
   getAccountName: (accId: string | null | undefined) => string
   onOpenVoidPayment: (sal: SalaryRecord, target: SalaryPayment | null) => void
+  onOpenQuickPay?: (sal: SalaryRecord) => void
   onSaved: (result: {
     data: any
     isEdit: boolean
@@ -49,13 +51,26 @@ type DraftItem = {
   account_id: string
 }
 
-function makeDraftId(): string {
-  return `it-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+type DraftPayment = {
+  id: string
+  amount: string
+  account_id: string
+  date: string
+  notes: string
+}
+
+function makeDraftId(prefix = 'it'): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
 }
 
 function getActivePaymentsList(sal: SalaryRecord | null): SalaryPayment[] {
   if (!sal?.salary_payments) return []
   return sal.salary_payments.filter(p => (p.status || 'active') === 'active')
+}
+
+function getVoidedPaymentsList(sal: SalaryRecord | null): SalaryPayment[] {
+  if (!sal?.salary_payments) return []
+  return sal.salary_payments.filter(p => p.status === 'voided')
 }
 
 function buildInitialDraftItemsFromSalary(sal: SalaryRecord): DraftItem[] {
@@ -71,7 +86,6 @@ function buildInitialDraftItemsFromSalary(sal: SalaryRecord): DraftItem[] {
     }))
   }
 
-  // Synthesize from legacy scalar fields
   const units = Number(sal.work_units) > 0 ? Number(sal.work_units) : 1
   const allow = Number(sal.allowances) || 0
   const deduct = Number(sal.deductions) || 0
@@ -137,6 +151,7 @@ export default function SalaryFormModal({
   expenseAccounts,
   getAccountName,
   onOpenVoidPayment,
+  onOpenQuickPay,
   onSaved
 }: SalaryFormModalProps) {
   const prevIsOpenRef = useRef(false)
@@ -155,18 +170,9 @@ export default function SalaryFormModal({
   const [items, setItems] = useState<DraftItem[]>([])
   const [showAdvancedCoa, setShowAdvancedCoa] = useState(false)
 
-  // Tab 3: Pembayaran (1 Tahap atau 2 Tahap)
-  const [payMode, setPayMode] = useState<'paid' | 'two_stage' | 'pending'>('paid')
-  const [stage1Amount, setStage1Amount] = useState('')
-  const [stage1AccountId, setStage1AccountId] = useState('')
-  const [stage1Date, setStage1Date] = useState(getTodayStr)
-  const [enableStage2, setEnableStage2] = useState(false)
-  const [stage2Amount, setStage2Amount] = useState('')
-  const [stage2AccountId, setStage2AccountId] = useState('')
-  const [stage2Date, setStage2Date] = useState(getTodayStr)
+  // Tab 3: Dynamic Payments (when creating or when editing a pending slip with 0 active payments)
+  const [draftPayments, setDraftPayments] = useState<DraftPayment[]>([])
 
-  const [salEditReason, setSalEditReason] = useState('')
-  const [salForceResetPayments, setSalForceResetPayments] = useState(false)
   const [salSubmitting, setSalSubmitting] = useState(false)
   const [salModalError, setSalModalError] = useState<string | null>(null)
 
@@ -181,6 +187,20 @@ export default function SalaryFormModal({
   const selectedEmployee = useMemo(
     () => employees.find(e => e.id === salEmployeeId),
     [employees, salEmployeeId]
+  )
+
+  const activeExistingPayments = useMemo(
+    () => getActivePaymentsList(editingSalary),
+    [editingSalary]
+  )
+  const voidedExistingPayments = useMemo(
+    () => getVoidedPaymentsList(editingSalary),
+    [editingSalary]
+  )
+  const hasImmutableActivePayments = Boolean(editingSalary && activeExistingPayments.length > 0)
+  const existingActivePaidTotal = useMemo(
+    () => activeExistingPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0),
+    [activeExistingPayments]
   )
 
   // Item totals
@@ -218,7 +238,6 @@ export default function SalaryFormModal({
     }
   }, [items])
 
-  // Infer payroll_type smoothly from slip items so existing filters & reports keep working
   const inferredPayrollType: PayrollType = useMemo(() => {
     if (editingSalary?.payroll_type && items.length === 0) {
       return editingSalary.payroll_type
@@ -241,10 +260,8 @@ export default function SalaryFormModal({
 
     setActiveTab('karyawan')
     setSalModalError(null)
-    setSalForceResetPayments(false)
 
     if (editingSalary) {
-      const activePays = getActivePaymentsList(editingSalary)
       const pFreq: PayFrequency = editingSalary.pay_frequency || 'monthly'
 
       setSalEmployeeId(editingSalary.employee_id)
@@ -268,51 +285,8 @@ export default function SalaryFormModal({
       const initItems = buildInitialDraftItemsFromSalary(editingSalary)
       setItems(initItems)
       setShowAdvancedCoa(initItems.some(it => Boolean(it.account_id)))
-
-      const defaultAccId = paymentAccounts[0]?.id || ''
-      if (editingSalary.payment_status === 'pending' || activePays.length === 0) {
-        setPayMode('pending')
-        setStage1Amount('')
-        setStage1AccountId(defaultAccId)
-        setStage1Date(getTodayStr())
-        setEnableStage2(false)
-        setStage2Amount('')
-        setStage2AccountId(defaultAccId)
-        setStage2Date(getTodayStr())
-      } else if (activePays.length >= 2) {
-        setPayMode('two_stage')
-        setStage1Amount(String(activePays[0].amount))
-        setStage1AccountId(activePays[0].payment_method_account_id || defaultAccId)
-        setStage1Date(activePays[0].date || getTodayStr())
-        setEnableStage2(true)
-        const remainingStagesTotal = activePays.slice(1).reduce((s, p) => s + Number(p.amount || 0), 0)
-        const lastPay = activePays[activePays.length - 1]
-        setStage2Amount(String(remainingStagesTotal))
-        setStage2AccountId(lastPay.payment_method_account_id || defaultAccId)
-        setStage2Date(lastPay.date || getTodayStr())
-      } else if (editingSalary.payment_status === 'partial') {
-        setPayMode('two_stage')
-        setStage1Amount(String(activePays[0].amount))
-        setStage1AccountId(activePays[0].payment_method_account_id || defaultAccId)
-        setStage1Date(activePays[0].date || getTodayStr())
-        setEnableStage2(false)
-        setStage2Amount('')
-        setStage2AccountId(defaultAccId)
-        setStage2Date(getTodayStr())
-      } else {
-        setPayMode('paid')
-        setStage1Amount(String(activePays[0].amount))
-        setStage1AccountId(activePays[0].payment_method_account_id || defaultAccId)
-        setStage1Date(activePays[0].date || getTodayStr())
-        setEnableStage2(false)
-        setStage2Amount('')
-        setStage2AccountId(defaultAccId)
-        setStage2Date(getTodayStr())
-      }
-
-      setSalEditReason('Koreksi data gaji / pembayaran')
+      setDraftPayments([])
     } else {
-      // New form defaults clean & empty per settings-modal-layout rule #5
       setSalEmployeeId('')
       setSalSlipTitle('')
       setSalPayFrequency('monthly')
@@ -323,168 +297,46 @@ export default function SalaryFormModal({
       setSalNotes('')
       setItems([])
       setShowAdvancedCoa(false)
-
-      const defaultAccId = paymentAccounts[0]?.id || ''
-      setPayMode('paid')
-      setStage1Amount('')
-      setStage1AccountId(defaultAccId)
-      setStage1Date(getTodayStr())
-      setEnableStage2(false)
-      setStage2Amount('')
-      setStage2AccountId(defaultAccId)
-      setStage2Date(getTodayStr())
-      setSalEditReason('')
+      setDraftPayments([])
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, editingSalary])
 
-  // Async metadata fill without wiping user-entered values
+  // Async metadata fill on draftPayments if accounts loaded after opening
   useEffect(() => {
-    if (!isOpen || paymentAccounts.length === 0) return
-    if (!stage1AccountId) setStage1AccountId(paymentAccounts[0].id)
-    if (!stage2AccountId) setStage2AccountId(paymentAccounts[0].id)
-  }, [isOpen, paymentAccounts, stage1AccountId, stage2AccountId])
-
-  // Sync payment state if payments are voided while modal stays open
-  const prevVoidSigRef = useRef<string>('')
-  useEffect(() => {
-    if (!isOpen || !editingSalary) {
-      prevVoidSigRef.current = ''
-      return
-    }
-    const sig = `${editingSalary.id}:${editingSalary.payment_status}:${editingSalary.amount_paid}`
-    if (prevVoidSigRef.current && prevVoidSigRef.current !== sig) {
-      const activePays = getActivePaymentsList(editingSalary)
-      if (activePays.length === 0) {
-        setPayMode('pending')
-        setStage1Amount('')
-        setEnableStage2(false)
-        setStage2Amount('')
-      } else {
-        setPayMode(editingSalary.payment_status === 'paid' && activePays.length === 1 ? 'paid' : 'two_stage')
-        setStage1Amount(String(activePays[0].amount))
-      }
-      setSalForceResetPayments(false)
-    }
-    prevVoidSigRef.current = sig
-  }, [isOpen, editingSalary])
-
-  // Compute planned payment stages & total paid
-  const plannedPayments = useMemo(() => {
-    if (payMode === 'pending' || netTotal <= 0) return []
-    if (payMode === 'paid') {
-      return [
-        {
-          amount: netTotal,
-          payment_method_account_id: stage1AccountId,
-          date: stage1Date,
-          notes: 'Pelunasan Gaji Saat Pencatatan'
-        }
-      ]
-    }
-    const list: Array<{
-      amount: number
-      payment_method_account_id: string
-      date: string
-      notes: string
-    }> = []
-    const amt1 = Math.round(parseFloat(stage1Amount) || 0)
-    if (amt1 > 0) {
-      list.push({
-        amount: amt1,
-        payment_method_account_id: stage1AccountId,
-        date: stage1Date,
-        notes: 'Pembayaran Tahap 1'
-      })
-    }
-    if (enableStage2) {
-      const amt2 = Math.round(parseFloat(stage2Amount) || 0)
-      if (amt2 > 0) {
-        list.push({
-          amount: amt2,
-          payment_method_account_id: stage2AccountId,
-          date: stage2Date,
-          notes: 'Pembayaran Tahap 2 (Pelunasan)'
-        })
-      }
-    }
-    return list
-  }, [
-    payMode,
-    netTotal,
-    stage1Amount,
-    stage1AccountId,
-    stage1Date,
-    enableStage2,
-    stage2Amount,
-    stage2AccountId,
-    stage2Date
-  ])
-
-  const plannedTotalPaid = useMemo(
-    () => plannedPayments.reduce((s, p) => s + p.amount, 0),
-    [plannedPayments]
-  )
-  const plannedOutstanding = Math.max(0, netTotal - plannedTotalPaid)
-
-  // Live edit impact analysis
-  const editImpactAnalysis = useMemo(() => {
-    if (!editingSalary) return null
-    const activePays = getActivePaymentsList(editingSalary)
-    const currentPaid = activePays.reduce((s, p) => s + Number(p.amount || 0), 0)
-    if (currentPaid <= 0) {
-      return {
-        hasActivePayments: false,
-        requiresPaymentReset: false,
-        currentPaid: 0,
-        newAmount: netTotal,
-        newRequestedPaid: plannedTotalPaid,
-        newOutstanding: plannedOutstanding
-      }
-    }
-
-    let paymentsDiffer = plannedPayments.length !== activePays.length
-    if (!paymentsDiffer) {
-      for (let i = 0; i < plannedPayments.length; i++) {
-        const a = plannedPayments[i]
-        const b = activePays[i]
-        if (
-          Math.abs(a.amount - (Number(b.amount) || 0)) > 0.01 ||
-          a.payment_method_account_id !== b.payment_method_account_id ||
-          a.date !== b.date
-        ) {
-          paymentsDiffer = true
-          break
-        }
-      }
-    }
-
-    const requiresPaymentReset =
-      salForceResetPayments ||
-      salEmployeeId !== editingSalary.employee_id ||
-      paymentsDiffer
-
-    return {
-      hasActivePayments: true,
-      activePaymentsCount: activePays.length,
-      currentPaid,
-      requiresPaymentReset,
-      newAmount: netTotal,
-      newRequestedPaid: plannedTotalPaid,
-      newOutstanding: Math.max(
-        0,
-        netTotal - (requiresPaymentReset ? plannedTotalPaid : currentPaid)
+    if (!isOpen || paymentAccounts.length === 0 || draftPayments.length === 0) return
+    const needsDefaultAcc = draftPayments.some(p => !p.account_id)
+    if (needsDefaultAcc) {
+      setDraftPayments(prev =>
+        prev.map(p => (p.account_id ? p : { ...p, account_id: paymentAccounts[0].id }))
       )
     }
-  }, [
-    editingSalary,
-    netTotal,
-    plannedPayments,
-    plannedTotalPaid,
-    plannedOutstanding,
-    salForceResetPayments,
-    salEmployeeId
-  ])
+  }, [isOpen, paymentAccounts, draftPayments])
+
+  // Planned upfront payments (only when slip has NO immutable active payments yet)
+  const validDraftPayments = useMemo(() => {
+    if (hasImmutableActivePayments) return []
+    return draftPayments
+      .map((p, idx) => ({
+        amount: Math.round(parseFloat(p.amount) || 0),
+        payment_method_account_id: p.account_id,
+        date: p.date,
+        notes:
+          p.notes.trim() ||
+          (draftPayments.length > 1
+            ? `Pembayaran Tahap ${idx + 1}`
+            : 'Pelunasan Gaji Saat Pencatatan')
+      }))
+      .filter(p => p.amount > 0)
+  }, [hasImmutableActivePayments, draftPayments])
+
+  const effectiveTotalPaid = hasImmutableActivePayments
+    ? existingActivePaidTotal
+    : validDraftPayments.reduce((s, p) => s + p.amount, 0)
+
+  const effectiveOutstanding = Math.max(0, netTotal - effectiveTotalPaid)
+  const isTotalBelowPaid =
+    hasImmutableActivePayments && netTotal < existingActivePaidTotal - 0.01
 
   // Accrual journal preview grouped by Expense Account COA
   const journalPreviewAccrual = useMemo(() => {
@@ -505,7 +357,6 @@ export default function SalaryFormModal({
     return Array.from(map.values()).filter(v => v.net !== 0)
   }, [normalizedItems, expenseAccounts, defaultSalaryExpenseAcc])
 
-  // Explicit helper button: Apply employee's compensation profile to form
   const handleApplyEmployeeProfile = () => {
     if (!selectedEmployee) return
     const empFreq = selectedEmployee.pay_frequency || 'monthly'
@@ -626,6 +477,42 @@ export default function SalaryFormModal({
     setItems(prev => prev.filter(it => it.id !== id))
   }
 
+  // Dynamic draft payment handlers (unlimited payment rows)
+  const handlePayFullOnce = () => {
+    setDraftPayments([
+      {
+        id: makeDraftId('pay'),
+        amount: netTotal > 0 ? String(netTotal) : '',
+        account_id: paymentAccounts[0]?.id || '',
+        date: getTodayStr(),
+        notes: 'Pelunasan Gaji'
+      }
+    ])
+  }
+
+  const handleAddDraftPayment = () => {
+    const currentSum = draftPayments.reduce((s, p) => s + (Math.round(parseFloat(p.amount) || 0)), 0)
+    const remaining = Math.max(0, netTotal - currentSum)
+    setDraftPayments(prev => [
+      ...prev,
+      {
+        id: makeDraftId('pay'),
+        amount: remaining > 0 ? String(remaining) : '',
+        account_id: paymentAccounts[0]?.id || '',
+        date: getTodayStr(),
+        notes: prev.length === 0 ? 'Pembayaran Tahap 1' : `Pembayaran Tahap ${prev.length + 1}`
+      }
+    ])
+  }
+
+  const handleUpdateDraftPayment = (id: string, patch: Partial<DraftPayment>) => {
+    setDraftPayments(prev => prev.map(p => (p.id === id ? { ...p, ...patch } : p)))
+  }
+
+  const handleRemoveDraftPayment = (id: string) => {
+    setDraftPayments(prev => prev.filter(p => p.id !== id))
+  }
+
   const handleFrequencyChange = (nextFreq: PayFrequency) => {
     setSalPayFrequency(nextFreq)
     if (nextFreq === 'daily') {
@@ -655,6 +542,14 @@ export default function SalaryFormModal({
       return
     }
 
+    if (hasImmutableActivePayments && editingSalary && salEmployeeId !== editingSalary.employee_id) {
+      setActiveTab('karyawan')
+      setSalModalError(
+        'Karyawan penerima tidak dapat diubah karena slip ini memiliki pembayaran aktif. Void pembayaran terlebih dahulu.'
+      )
+      return
+    }
+
     if (salPayFrequency === 'monthly' && !salMonthPeriod) {
       setActiveTab('karyawan')
       setSalModalError('Periode bulan/tahun wajib diisi.')
@@ -680,30 +575,44 @@ export default function SalaryFormModal({
       return
     }
 
-    if (payMode !== 'pending') {
-      if (plannedPayments.length === 0) {
-        setActiveTab('pembayaran')
-        setSalModalError('Nominal pembayaran Tahap 1 harus lebih dari Rp 0.')
-        return
+    if (isTotalBelowPaid) {
+      setActiveTab('rincian')
+      setSalModalError(
+        `Total slip (${formatCurrencyIDR(netTotal)}) tidak boleh lebih kecil dari pembayaran aktif (${formatCurrencyIDR(existingActivePaidTotal)}). Silakan Void pembayaran terkait di tab Pembayaran terlebih dahulu.`
+      )
+      return
+    }
+
+    if (!hasImmutableActivePayments) {
+      const rawDraftSum = draftPayments.reduce(
+        (s, p) => s + (Math.round(parseFloat(p.amount) || 0)),
+        0
+      )
+      for (let i = 0; i < draftPayments.length; i++) {
+        const dp = draftPayments[i]
+        const amt = Math.round(parseFloat(dp.amount) || 0)
+        if (amt <= 0) {
+          setActiveTab('pembayaran')
+          setSalModalError(`Nominal pembayaran #${i + 1} harus lebih dari Rp 0 (atau hapus baris tersebut).`)
+          return
+        }
+        if (!dp.account_id) {
+          setActiveTab('pembayaran')
+          setSalModalError(`Rekening Kas/Bank pada pembayaran #${i + 1} wajib dipilih.`)
+          return
+        }
+        if (!dp.date) {
+          setActiveTab('pembayaran')
+          setSalModalError(`Tanggal bayar pada pembayaran #${i + 1} wajib diisi.`)
+          return
+        }
       }
-      if (plannedTotalPaid > netTotal) {
+      if (rawDraftSum > netTotal) {
         setActiveTab('pembayaran')
         setSalModalError(
-          `Total pembayaran (${formatCurrencyIDR(plannedTotalPaid)}) melebihi total slip (${formatCurrencyIDR(netTotal)}).`
+          `Total pembayaran (${formatCurrencyIDR(rawDraftSum)}) melebihi total slip (${formatCurrencyIDR(netTotal)}).`
         )
         return
-      }
-      for (let i = 0; i < plannedPayments.length; i++) {
-        if (!plannedPayments[i].payment_method_account_id) {
-          setActiveTab('pembayaran')
-          setSalModalError(`Rekening Kas/Bank pada pembayaran Tahap ${i + 1} wajib dipilih.`)
-          return
-        }
-        if (!plannedPayments[i].date) {
-          setActiveTab('pembayaran')
-          setSalModalError(`Tanggal bayar pada pembayaran Tahap ${i + 1} wajib diisi.`)
-          return
-        }
       }
     }
 
@@ -714,9 +623,6 @@ export default function SalaryFormModal({
         ? salPeriodStart
         : `${salPeriodStart} s/d ${salPeriodEnd}`
 
-    const derivedPayStatus: 'paid' | 'partial' | 'pending' =
-      plannedTotalPaid <= 0 ? 'pending' : plannedOutstanding <= 0 ? 'paid' : 'partial'
-
     setSalSubmitting(true)
     try {
       const url = editingSalary
@@ -724,38 +630,41 @@ export default function SalaryFormModal({
         : '/api/employees/salary'
       const method = editingSalary ? 'PUT' : 'POST'
 
+      const payload: Record<string, any> = {
+        employee_id: salEmployeeId,
+        slip_title: salSlipTitle.trim() || null,
+        payroll_type: inferredPayrollType,
+        pay_frequency: salPayFrequency,
+        period: periodLabel,
+        period_start: salPayFrequency === 'monthly' ? null : salPeriodStart,
+        period_end:
+          salPayFrequency === 'monthly'
+            ? null
+            : salPayFrequency === 'daily'
+            ? salPeriodStart
+            : salPeriodEnd,
+        salary_items: normalizedItems.map(it => ({
+          ...it,
+          account_id: it.account_id || null
+        })),
+        notes: salNotes.trim() || null,
+        amount: netTotal
+      }
+
+      // Only send upfront payments when creating a new slip or editing a slip with 0 active payments
+      if (!hasImmutableActivePayments) {
+        payload.payments = validDraftPayments.map(p => ({
+          amount: p.amount,
+          payment_method_account_id: p.payment_method_account_id || null,
+          date: p.date,
+          notes: p.notes
+        }))
+      }
+
       const res = await fetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          employee_id: salEmployeeId,
-          slip_title: salSlipTitle.trim() || null,
-          payroll_type: inferredPayrollType,
-          pay_frequency: salPayFrequency,
-          period: periodLabel,
-          period_start: salPayFrequency === 'monthly' ? null : salPeriodStart,
-          period_end:
-            salPayFrequency === 'monthly'
-              ? null
-              : salPayFrequency === 'daily'
-              ? salPeriodStart
-              : salPeriodEnd,
-          salary_items: normalizedItems.map(it => ({
-            ...it,
-            account_id: it.account_id || null
-          })),
-          notes: salNotes.trim() || null,
-          amount: netTotal,
-          payment_status: derivedPayStatus,
-          payments: plannedPayments.map(p => ({
-            amount: p.amount,
-            payment_method_account_id: p.payment_method_account_id || null,
-            date: p.date,
-            notes: p.notes
-          })),
-          edit_reason: salEditReason || 'Koreksi Data Gaji',
-          reset_payments: editImpactAnalysis?.requiresPaymentReset || false
-        })
+        body: JSON.stringify(payload)
       })
 
       const data = await res.json().catch(() => null)
@@ -775,7 +684,7 @@ export default function SalaryFormModal({
         employeeName: empName,
         periodLabel: data?.period || periodLabel,
         numAmount: netTotal,
-        numAmountPaid: plannedTotalPaid
+        numAmountPaid: effectiveTotalPaid
       })
     } catch (err: any) {
       setSalModalError(err.message)
@@ -787,7 +696,13 @@ export default function SalaryFormModal({
   const tabs: SettingsModalTab[] = [
     { id: 'karyawan', label: 'Karyawan & Periode', icon: '👤' },
     { id: 'rincian', label: `Rincian Item (${items.length})`, icon: '📋' },
-    { id: 'pembayaran', label: 'Pembayaran', icon: '💳' },
+    {
+      id: 'pembayaran',
+      label: hasImmutableActivePayments
+        ? `Pembayaran (${activeExistingPayments.length})`
+        : `Pembayaran (${draftPayments.length})`,
+      icon: '💳'
+    },
     { id: 'jurnal', label: 'Jurnal', icon: '📒' }
   ]
 
@@ -802,11 +717,11 @@ export default function SalaryFormModal({
     <SettingsModal
       open={isOpen}
       onClose={onClose}
-      title={editingSalary ? 'Edit & Koreksi Slip Payroll' : 'Catat Payroll / Upah Karyawan'}
+      title={editingSalary ? 'Edit Slip Payroll' : 'Catat Payroll / Upah Karyawan'}
       subtitle={
         editingSalary
-          ? 'Perubahan rincian item & pembayaran tersinkron otomatis ke Buku Besar'
-          : 'Susun item gaji custom (preset/manual), akun beban COA opsional, dan pembayaran hingga 2 tahap'
+          ? 'Edit rincian slip gaji & pantau pembayaran append-only di Buku Besar'
+          : 'Susun item gaji custom (preset/manual), akun beban COA opsional, dan pembayaran fleksibel'
       }
       tabs={tabs}
       activeTab={activeTab}
@@ -824,10 +739,10 @@ export default function SalaryFormModal({
                 {formatCurrencyIDR(netTotal)}
               </span>
             </div>
-            {payMode !== 'pending' && netTotal > 0 && (
+            {netTotal > 0 && (
               <span className="text-[11px] font-semibold text-slate-600 bg-white border border-gray-200 px-2.5 py-0.5 rounded-full font-mono">
-                Bayar: {formatCurrencyIDR(plannedTotalPaid)} • Sisa:{' '}
-                {formatCurrencyIDR(plannedOutstanding)}
+                Terbayar: {formatCurrencyIDR(effectiveTotalPaid)} • Sisa:{' '}
+                {formatCurrencyIDR(effectiveOutstanding)}
               </span>
             )}
           </div>
@@ -845,11 +760,7 @@ export default function SalaryFormModal({
               disabled={salSubmitting}
               className="px-5 py-2 bg-blue-600 hover:bg-blue-750 text-white font-bold text-xs uppercase tracking-wider rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
             >
-              {salSubmitting
-                ? 'Memproses Jurnal...'
-                : editImpactAnalysis?.requiresPaymentReset
-                ? 'Simpan & Koreksi Jurnal'
-                : 'Simpan Slip'}
+              {salSubmitting ? 'Memproses Jurnal...' : 'Simpan Slip'}
             </button>
           </div>
         </div>
@@ -868,54 +779,6 @@ export default function SalaryFormModal({
           </div>
         )}
 
-        {/* SMART ACCOUNTING BANNER WHEN EDITING PAID/PARTIAL SALARY */}
-        {editingSalary && editImpactAnalysis?.hasActivePayments && (
-          <div
-            className={`p-3.5 rounded-xl border space-y-2 transition-all ${
-              editImpactAnalysis.requiresPaymentReset
-                ? 'bg-amber-50/90 border-amber-200 text-amber-900'
-                : 'bg-indigo-50/70 border-indigo-200 text-indigo-900'
-            }`}
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="text-sm">
-                  {editImpactAnalysis.requiresPaymentReset ? '🔄' : '🛡️'}
-                </span>
-                <span className="text-[10px] font-black uppercase tracking-wider">
-                  {editImpactAnalysis.requiresPaymentReset
-                    ? 'Mode Koreksi Pembayaran Otomatis (Reversal & Re-entry)'
-                    : `Pembayaran Aktif Terjaga: ${formatCurrencyIDR(editImpactAnalysis.currentPaid)}`}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => onOpenVoidPayment(editingSalary, null)}
-                className="px-2.5 py-1 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg text-[10px] font-extrabold text-slate-700 uppercase shrink-0 cursor-pointer"
-              >
-                ↩️ Batal Bayar Saja
-              </button>
-            </div>
-
-            {editImpactAnalysis.requiresPaymentReset && (
-              <div className="text-[11px] font-medium space-y-1.5">
-                <p>
-                  Pembayaran lama ({formatCurrencyIDR(editImpactAnalysis.currentPaid)}) akan
-                  dibalik otomatis dengan Jurnal Pembalik Kas/Bank, lalu diganti sesuai
-                  pengaturan di tab Pembayaran.
-                </p>
-                <input
-                  type="text"
-                  placeholder="Alasan audit koreksi..."
-                  className="w-full p-2 border border-amber-300 rounded-lg text-xs font-semibold text-slate-800 bg-white outline-none"
-                  value={salEditReason}
-                  onChange={e => setSalEditReason(e.target.value)}
-                />
-              </div>
-            )}
-          </div>
-        )}
-
         {/* ═══ TAB 1: KARYAWAN & PERIODE ═══ */}
         {activeTab === 'karyawan' && (
           <div className="space-y-4">
@@ -925,7 +788,7 @@ export default function SalaryFormModal({
                   <label className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-500">
                     Karyawan Penerima *
                   </label>
-                  {selectedEmployee && (
+                  {selectedEmployee && !hasImmutableActivePayments && (
                     <button
                       type="button"
                       onClick={handleApplyEmployeeProfile}
@@ -936,7 +799,8 @@ export default function SalaryFormModal({
                   )}
                 </div>
                 <select
-                  className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white outline-none"
+                  disabled={hasImmutableActivePayments}
+                  className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white outline-none disabled:bg-gray-100 disabled:text-gray-500"
                   value={salEmployeeId}
                   onChange={e => setSalEmployeeId(e.target.value)}
                 >
@@ -950,6 +814,11 @@ export default function SalaryFormModal({
                       </option>
                     ))}
                 </select>
+                {hasImmutableActivePayments && (
+                  <p className="text-[10px] text-amber-700 font-medium">
+                    Karyawan terkunci karena slip sudah memiliki pembayaran aktif.
+                  </p>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -1163,6 +1032,14 @@ export default function SalaryFormModal({
               </button>
             </div>
 
+            {isTotalBelowPaid && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                ⚠️ Total slip ({formatCurrencyIDR(netTotal)}) tidak boleh kurang dari pembayaran
+                aktif ({formatCurrencyIDR(existingActivePaidTotal)}). Void pembayaran terlebih dahulu
+                di tab <strong>Pembayaran</strong> jika ingin mengurangi nominal.
+              </div>
+            )}
+
             {/* Vertical Itemized List */}
             {items.length === 0 ? (
               <div className="border-2 border-dashed border-gray-200 rounded-xl p-8 text-center space-y-2">
@@ -1193,7 +1070,6 @@ export default function SalaryFormModal({
                       }`}
                     >
                       <div className="grid grid-cols-12 gap-2 items-end">
-                        {/* Jenis +/- */}
                         <div className="col-span-3 sm:col-span-2">
                           <label className="block text-[9px] font-bold uppercase text-gray-400 mb-1">
                             #{idx + 1} Tipe
@@ -1215,7 +1091,6 @@ export default function SalaryFormModal({
                           </button>
                         </div>
 
-                        {/* Nama Item */}
                         <div className="col-span-9 sm:col-span-4">
                           <label className="block text-[9px] font-bold uppercase text-gray-400 mb-1">
                             Nama Item *
@@ -1229,7 +1104,6 @@ export default function SalaryFormModal({
                           />
                         </div>
 
-                        {/* Qty */}
                         <div className="col-span-3 sm:col-span-1">
                           <label className="block text-[9px] font-bold uppercase text-gray-400 mb-1">
                             Qty
@@ -1245,7 +1119,6 @@ export default function SalaryFormModal({
                           />
                         </div>
 
-                        {/* Satuan */}
                         <div className="col-span-4 sm:col-span-1">
                           <label className="block text-[9px] font-bold uppercase text-gray-400 mb-1">
                             Satuan
@@ -1259,7 +1132,6 @@ export default function SalaryFormModal({
                           />
                         </div>
 
-                        {/* Tarif */}
                         <div className="col-span-5 sm:col-span-2">
                           <label className="block text-[9px] font-bold uppercase text-gray-400 mb-1">
                             Tarif (Rp)
@@ -1274,7 +1146,6 @@ export default function SalaryFormModal({
                           />
                         </div>
 
-                        {/* Subtotal + Delete */}
                         <div className="col-span-12 sm:col-span-2 flex items-center justify-between sm:justify-end gap-2 pt-1 sm:pt-0">
                           <div className="text-right">
                             <div className="text-[9px] font-bold uppercase text-gray-400 sm:hidden">
@@ -1300,7 +1171,6 @@ export default function SalaryFormModal({
                         </div>
                       </div>
 
-                      {/* Advanced Per-Item Expense Account Selector */}
                       {showCoaRow && (
                         <div className="mt-2.5 pt-2.5 border-t border-dashed border-gray-200 flex flex-col sm:flex-row sm:items-center gap-2">
                           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 shrink-0">
@@ -1333,7 +1203,6 @@ export default function SalaryFormModal({
               </div>
             )}
 
-            {/* Summary Strip */}
             <div className="bg-slate-900 text-white rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap gap-5 text-xs">
                 <div>
@@ -1373,255 +1242,298 @@ export default function SalaryFormModal({
           </div>
         )}
 
-        {/* ═══ TAB 3: PEMBAYARAN (1 ATAU 2 TAHAP) ═══ */}
+        {/* ═══ TAB 3: PEMBAYARAN (APPEND-ONLY GL MODEL, UNLIMITED PAYMENTS) ═══ */}
         {activeTab === 'pembayaran' && (
           <div className="space-y-4">
-            <div className="space-y-1.5">
-              <label className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-500">
-                Metode / Tahapan Pembayaran
-              </label>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setPayMode('paid')}
-                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                    payMode === 'paid'
-                      ? 'bg-emerald-50 border-emerald-500 ring-1 ring-emerald-500'
-                      : 'bg-white border-gray-200 hover:bg-gray-50'
-                  }`}
-                >
-                  <div className="text-xs font-extrabold text-gray-900">🟢 Lunas (1 Tahap)</div>
-                  <div className="text-[10px] text-gray-500 mt-0.5">
-                    Dibayar penuh sekali jalan dari 1 rekening.
+            {hasImmutableActivePayments && editingSalary ? (
+              /* MODE EDIT: IMMUTABLE RECORDED PAYMENTS + VOID / ADD PAYMENT */
+              <div className="space-y-4">
+                <div className="p-3.5 rounded-xl bg-indigo-50/80 border border-indigo-200 text-indigo-900 text-xs space-y-1">
+                  <div className="font-black uppercase text-[10px] tracking-wider flex items-center gap-1.5">
+                    <span>🛡️</span>
+                    <span>Aturan General Ledger (Append-Only Payment)</span>
                   </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPayMode('two_stage')
-                    if (!stage1Amount && netTotal > 0) {
-                      setStage1Amount(String(Math.round(netTotal / 2)))
-                    }
-                  }}
-                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                    payMode === 'two_stage'
-                      ? 'bg-indigo-50 border-indigo-500 ring-1 ring-indigo-500'
-                      : 'bg-white border-gray-200 hover:bg-gray-50'
-                  }`}
-                >
-                  <div className="text-xs font-extrabold text-gray-900">
-                    🔵 2 Tahap / Sebagian
-                  </div>
-                  <div className="text-[10px] text-gray-500 mt-0.5">
-                    DP / Cicilan Tahap 1, lalu Tahap 2 (sekarang atau nanti).
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setPayMode('pending')}
-                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                    payMode === 'pending'
-                      ? 'bg-amber-50 border-amber-500 ring-1 ring-amber-500'
-                      : 'bg-white border-gray-200 hover:bg-gray-50'
-                  }`}
-                >
-                  <div className="text-xs font-extrabold text-gray-900">
-                    🟡 Belum Dibayar
-                  </div>
-                  <div className="text-[10px] text-gray-500 mt-0.5">
-                    Seluruh nominal dicatat ke Hutang Gaji (201100).
-                  </div>
-                </button>
-              </div>
-            </div>
-
-            {payMode === 'paid' && (
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-500">
-                    Tanggal Pembayaran Kas *
-                  </label>
-                  <input
-                    type="date"
-                    className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 bg-white outline-none"
-                    value={stage1Date}
-                    onChange={e => setStage1Date(e.target.value)}
-                  />
+                  <p className="text-[11px] leading-relaxed">
+                    Pembayaran yang sudah tercatat ke Buku Besar{' '}
+                    <strong>tidak dapat diubah langsung</strong>. Jika salah rekening, tanggal,
+                    atau nominal, klik tombol <strong>↩️ Void</strong> pada baris pembayaran terkait
+                    untuk menerbitkan Jurnal Pembalik pada tanggal pembayaran asal, lalu catat
+                    pembayaran baru.
+                  </p>
                 </div>
-                <div className="space-y-1.5">
-                  <label className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-500">
-                    Sumber Dana (Kas/Bank) *
-                  </label>
-                  <select
-                    className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 bg-white outline-none"
-                    value={stage1AccountId}
-                    onChange={e => setStage1AccountId(e.target.value)}
-                  >
-                    <option value="">-- Pilih Rekening --</option>
-                    {paymentAccounts.map(acc => (
-                      <option key={acc.id} value={acc.id}>
-                        🏦 {acc.name} ({acc.code})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            )}
 
-            {payMode === 'two_stage' && (
-              <div className="space-y-3">
-                {/* Tahap 1 */}
-                <div className="bg-indigo-50/40 border border-indigo-200 rounded-xl p-4 space-y-3">
+                {/* Active Immutable Payments */}
+                <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-black uppercase tracking-wider text-indigo-800">
-                      Tahap 1 — Pembayaran Awal / DP
+                    <span className="text-[10px] font-black uppercase tracking-wider text-gray-500">
+                      Pembayaran Aktif ({activeExistingPayments.length})
                     </span>
-                    <span className="text-[10px] font-mono font-bold text-indigo-600">
-                      Total Slip: {formatCurrencyIDR(netTotal)}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-[9px] font-bold uppercase text-gray-500 mb-1">
-                        Nominal Tahap 1 *
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        placeholder="0"
-                        className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 bg-white outline-none font-mono"
-                        value={stage1Amount}
-                        onChange={e => setStage1Amount(e.target.value)}
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[9px] font-bold uppercase text-gray-500 mb-1">
-                        Tanggal Bayar *
-                      </label>
-                      <input
-                        type="date"
-                        className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 bg-white outline-none"
-                        value={stage1Date}
-                        onChange={e => setStage1Date(e.target.value)}
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[9px] font-bold uppercase text-gray-500 mb-1">
-                        Rekening Kas/Bank *
-                      </label>
-                      <select
-                        className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 bg-white outline-none"
-                        value={stage1AccountId}
-                        onChange={e => setStage1AccountId(e.target.value)}
+                    {onOpenQuickPay && Math.max(0, netTotal - existingActivePaidTotal) > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenQuickPay(editingSalary)}
+                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold cursor-pointer transition-colors"
                       >
-                        <option value="">-- Pilih Rekening --</option>
-                        {paymentAccounts.map(acc => (
-                          <option key={acc.id} value={acc.id}>
-                            🏦 {acc.name} ({acc.code})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Tahap 2 */}
-                <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={enableStage2}
-                        onChange={e => {
-                          const checked = e.target.checked
-                          setEnableStage2(checked)
-                          if (checked && !stage2Amount && netTotal > 0) {
-                            const rem = Math.max(0, netTotal - (parseFloat(stage1Amount) || 0))
-                            if (rem > 0) setStage2Amount(String(rem))
-                          }
-                        }}
-                        className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                      />
-                      <span className="text-[11px] font-black uppercase tracking-wider text-slate-700">
-                        Tahap 2 — Catat Pelunasan Sekaligus
-                      </span>
-                    </label>
-
-                    {!enableStage2 && (
-                      <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full">
-                        Sisa {formatCurrencyIDR(plannedOutstanding)} masuk Hutang Gaji (201100)
-                      </span>
+                        💸 + Tambah Pembayaran Baru
+                      </button>
                     )}
                   </div>
 
-                  {enableStage2 && (
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="block text-[9px] font-bold uppercase text-gray-500">
-                            Nominal Tahap 2 *
-                          </label>
+                  <div className="divide-y divide-gray-200 border border-gray-200 rounded-xl overflow-hidden bg-white">
+                    {activeExistingPayments.map((pay, idx) => (
+                      <div
+                        key={pay.id}
+                        className="p-3.5 flex flex-wrap items-center justify-between gap-3"
+                      >
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              #{idx + 1} AKTIF
+                            </span>
+                            <span className="text-xs font-bold text-gray-900">
+                              {pay.accounts
+                                ? `${pay.accounts.name} (${pay.accounts.code})`
+                                : getAccountName(pay.payment_method_account_id)}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-gray-500 font-mono">
+                            Tgl: {formatShortDateID(pay.date)}
+                            {pay.notes ? ` • ${pay.notes}` : ''}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-3">
+                          <span className="font-mono font-black text-sm text-emerald-700">
+                            {formatCurrencyIDR(pay.amount)}
+                          </span>
                           <button
                             type="button"
-                            onClick={() => {
-                              const rem = Math.max(0, netTotal - (parseFloat(stage1Amount) || 0))
-                              setStage2Amount(String(rem))
-                            }}
-                            className="text-[9px] font-bold text-blue-600 hover:underline cursor-pointer"
+                            onClick={() => onOpenVoidPayment(editingSalary, pay)}
+                            className="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg text-rose-700 text-[10px] font-extrabold uppercase cursor-pointer transition-colors"
                           >
-                            Isi Sisa
+                            ↩️ Void
                           </button>
                         </div>
-                        <input
-                          type="number"
-                          min="1"
-                          placeholder="0"
-                          className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 bg-white outline-none font-mono"
-                          value={stage2Amount}
-                          onChange={e => setStage2Amount(e.target.value)}
-                        />
                       </div>
-                      <div>
-                        <label className="block text-[9px] font-bold uppercase text-gray-500 mb-1">
-                          Tanggal Bayar Tahap 2 *
-                        </label>
-                        <input
-                          type="date"
-                          className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 bg-white outline-none"
-                          value={stage2Date}
-                          onChange={e => setStage2Date(e.target.value)}
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[9px] font-bold uppercase text-gray-500 mb-1">
-                          Rekening Tahap 2 *
-                        </label>
-                        <select
-                          className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 bg-white outline-none"
-                          value={stage2AccountId}
-                          onChange={e => setStage2AccountId(e.target.value)}
-                        >
-                          <option value="">-- Pilih Rekening --</option>
-                          {paymentAccounts.map(acc => (
-                            <option key={acc.id} value={acc.id}>
-                              🏦 {acc.name} ({acc.code})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                  )}
+                    ))}
+                  </div>
                 </div>
+
+                {/* Voided History (Audit Trail) */}
+                {voidedExistingPayments.length > 0 && (
+                  <div className="space-y-1.5">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">
+                      Riwayat Void ({voidedExistingPayments.length})
+                    </span>
+                    <div className="border border-gray-200 rounded-xl divide-y divide-gray-100 bg-gray-50/70">
+                      {voidedExistingPayments.map(vp => (
+                        <div
+                          key={vp.id}
+                          className="p-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-400"
+                        >
+                          <div>
+                            <span className="line-through font-semibold">
+                              {vp.accounts
+                                ? `${vp.accounts.name} (${vp.accounts.code})`
+                                : getAccountName(vp.payment_method_account_id)}
+                            </span>{' '}
+                            • {formatShortDateID(vp.date)}
+                            {vp.void_reason && (
+                              <span className="ml-1.5 text-rose-500 font-medium">
+                                (Alasan: {vp.void_reason})
+                              </span>
+                            )}
+                          </div>
+                          <span className="font-mono line-through font-bold">
+                            {formatCurrencyIDR(vp.amount)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              /* MODE CREATE / PENDING SLIP: FLEXIBLE UNLIMITED PAYMENT LIST */
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                  <div>
+                    <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700">
+                      Daftar Pembayaran (Bisa 0, 1, 2, atau Lebih)
+                    </div>
+                    <div className="text-[10px] text-slate-500">
+                      Kosongkan jika seluruh slip masuk Hutang Gaji (201100), atau tambah pembayaran
+                      sebanyak yang diperlukan.
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handlePayFullOnce}
+                      className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold cursor-pointer transition-colors"
+                    >
+                      ⚡ Bayar Lunas 1x
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleAddDraftPayment}
+                      className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-[11px] font-bold cursor-pointer transition-colors"
+                    >
+                      + Tambah Pembayaran
+                    </button>
+                    {draftPayments.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setDraftPayments([])}
+                        className="px-2.5 py-1.5 bg-white hover:bg-amber-50 border border-amber-300 text-amber-800 rounded-lg text-[11px] font-bold cursor-pointer transition-colors"
+                      >
+                        Kosongkan (Hutang Gaji)
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {draftPayments.length === 0 ? (
+                  <div className="border-2 border-dashed border-amber-200 bg-amber-50/40 rounded-xl p-6 text-center space-y-1.5">
+                    <div className="text-xs font-extrabold text-amber-800">
+                      🟡 Status: Belum Dibayar (Hutang Gaji 201100)
+                    </div>
+                    <p className="text-[11px] text-amber-700">
+                      Seluruh nominal{' '}
+                      <span className="font-mono font-bold">{formatCurrencyIDR(netTotal)}</span>{' '}
+                      akan dibukukan sebagai Hutang Gaji. Klik{' '}
+                      <strong>⚡ Bayar Lunas 1x</strong> atau{' '}
+                      <strong>+ Tambah Pembayaran</strong> jika sudah ada pembayaran kas/bank.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {draftPayments.map((pay, idx) => (
+                      <div
+                        key={pay.id}
+                        className="p-3.5 rounded-xl border border-gray-200 bg-white space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] font-black uppercase tracking-wider text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded">
+                            Pembayaran #{idx + 1}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveDraftPayment(pay.id)}
+                            className="text-[11px] font-bold text-rose-600 hover:text-rose-800 cursor-pointer"
+                          >
+                            ✕ Hapus
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                          <div className="sm:col-span-3">
+                            <label className="block text-[9px] font-bold uppercase text-gray-500 mb-1">
+                              Nominal (Rp) *
+                            </label>
+                            <input
+                              type="number"
+                              min="1"
+                              placeholder="0"
+                              className="w-full p-2 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 bg-white outline-none font-mono"
+                              value={pay.amount}
+                              onChange={e =>
+                                handleUpdateDraftPayment(pay.id, { amount: e.target.value })
+                              }
+                            />
+                          </div>
+                          <div className="sm:col-span-3">
+                            <label className="block text-[9px] font-bold uppercase text-gray-500 mb-1">
+                              Tanggal Bayar *
+                            </label>
+                            <input
+                              type="date"
+                              className="w-full p-2 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 bg-white outline-none"
+                              value={pay.date}
+                              onChange={e =>
+                                handleUpdateDraftPayment(pay.id, { date: e.target.value })
+                              }
+                            />
+                          </div>
+                          <div className="sm:col-span-3">
+                            <label className="block text-[9px] font-bold uppercase text-gray-500 mb-1">
+                              Rekening Kas/Bank *
+                            </label>
+                            <select
+                              className="w-full p-2 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 bg-white outline-none"
+                              value={pay.account_id}
+                              onChange={e =>
+                                handleUpdateDraftPayment(pay.id, { account_id: e.target.value })
+                              }
+                            >
+                              <option value="">-- Pilih Rekening --</option>
+                              {paymentAccounts.map(acc => (
+                                <option key={acc.id} value={acc.id}>
+                                  🏦 {acc.name} ({acc.code})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="sm:col-span-3">
+                            <label className="block text-[9px] font-bold uppercase text-gray-500 mb-1">
+                              Catatan (Opsional)
+                            </label>
+                            <input
+                              type="text"
+                              placeholder="Contoh: DP Tunai / Transfer"
+                              className="w-full p-2 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 bg-white outline-none"
+                              value={pay.notes}
+                              onChange={e =>
+                                handleUpdateDraftPayment(pay.id, { notes: e.target.value })
+                              }
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
-            <div className="flex justify-end pt-1">
+            {/* Payment Summary Strip */}
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex flex-wrap gap-5">
+                <div>
+                  <span className="text-[10px] font-bold uppercase text-gray-400 mr-1.5">
+                    Total Slip:
+                  </span>
+                  <span className="font-mono font-bold text-gray-900">
+                    {formatCurrencyIDR(netTotal)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase text-gray-400 mr-1.5">
+                    Total Dibayar:
+                  </span>
+                  <span className="font-mono font-bold text-emerald-700">
+                    {formatCurrencyIDR(effectiveTotalPaid)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase text-gray-400 mr-1.5">
+                    Sisa Hutang (201100):
+                  </span>
+                  <span
+                    className={`font-mono font-black ${
+                      effectiveOutstanding > 0 ? 'text-amber-700' : 'text-emerald-700'
+                    }`}
+                  >
+                    {formatCurrencyIDR(effectiveOutstanding)}
+                  </span>
+                </div>
+              </div>
+
               <button
                 type="button"
                 onClick={() => setActiveTab('jurnal')}
-                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold cursor-pointer transition-colors"
+                className="px-4 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold cursor-pointer transition-colors"
               >
                 Lihat Pratinjau Jurnal →
               </button>
@@ -1639,7 +1551,6 @@ export default function SalaryFormModal({
               </div>
             ) : (
               <>
-                {/* Transaksi 1: Akrual */}
                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <div>
@@ -1673,9 +1584,44 @@ export default function SalaryFormModal({
                   </div>
                 </div>
 
-                {/* Transaksi 2+: Pelunasan Kas/Bank */}
-                {plannedPayments.length > 0 ? (
-                  plannedPayments.map((pay, idx) => (
+                {hasImmutableActivePayments ? (
+                  activeExistingPayments.map((pay, idx) => (
+                    <div
+                      key={pay.id}
+                      className="bg-emerald-50/40 border border-emerald-200 rounded-xl p-4 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <div className="text-[10px] font-black uppercase tracking-wider text-emerald-800">
+                            {idx + 2}. Jurnal Pembayaran Tercatat ({pay.notes || 'Pelunasan Gaji'})
+                          </div>
+                          <div className="text-[10px] text-emerald-600 font-mono">
+                            Tanggal Bayar: {pay.date || '-'}
+                          </div>
+                        </div>
+                        <span className="text-[10px] font-mono font-bold text-emerald-700 bg-white border border-emerald-200 px-2 py-0.5 rounded">
+                          Posted ✓
+                        </span>
+                      </div>
+                      <div className="bg-white border border-emerald-100 rounded-lg p-3 text-[11px] font-mono space-y-1.5">
+                        <div className="flex justify-between gap-2 text-slate-800">
+                          <span>Dr. (201100) Hutang Gaji & Upah</span>
+                          <span className="font-bold">{formatCurrencyIDR(pay.amount)}</span>
+                        </div>
+                        <div className="flex justify-between gap-2 pl-4 text-emerald-700">
+                          <span>
+                            Cr.{' '}
+                            {pay.accounts
+                              ? `${pay.accounts.name} (${pay.accounts.code})`
+                              : getAccountName(pay.payment_method_account_id)}
+                          </span>
+                          <span className="font-bold">{formatCurrencyIDR(pay.amount)}</span>
+                        </div>
+                      </div>
+                    </div>
+                  ))
+                ) : validDraftPayments.length > 0 ? (
+                  validDraftPayments.map((pay, idx) => (
                     <div
                       key={idx}
                       className="bg-emerald-50/40 border border-emerald-200 rounded-xl p-4 space-y-2.5"

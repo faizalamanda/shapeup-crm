@@ -516,7 +516,10 @@ export async function voidSingleSalaryPayment(params: {
   })
 
   const payAmount = Number(payment.amount) || 0
-  const reversalDate = new Date().toISOString().split('T')[0]
+  // PSAK 225 Same-Date Reversal Principle: post reversal on original payment effective date
+  const reversalDate = isValidIsoDate(payment.date)
+    ? payment.date
+    : new Date().toISOString().split('T')[0]
   const cleanReason = voidReason.trim() || 'Koreksi Pembayaran'
   const reversalDescription = `Pembatalan Pembayaran Gaji: ${employeeName} (${salary.period}) — ${cleanReason}`
 

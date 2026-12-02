@@ -970,86 +970,30 @@ export async function PUT(req: Request) {
       0
     )
 
-    const upfront = Array.isArray(payments)
-      ? normalizeUpfrontPayments({ rawPayments: payments, totalAmount: newAmount })
-      : normalizeUpfrontPayments({
-          paymentStatus: requestedStatus,
-          amountPaid: amount_paid !== undefined ? amount_paid : currentActivePaid,
-          paymentAccountId: cleanPaymentAccountId,
-          paymentDate: payment_date,
-          totalAmount: newAmount
-        })
-
-    if (upfront.error) {
-      return NextResponse.json({ error: upfront.error }, { status: 400 })
-    }
-
-    const requestedAmountPaid = upfront.totalPaid
-
-    // Determine if existing active payments need to be voided & replaced
-    let paymentsDiffer = false
-    if (Array.isArray(payments)) {
-      if (upfront.payments.length !== activePayments.length) {
-        paymentsDiffer = true
-      } else {
-        for (let i = 0; i < upfront.payments.length; i++) {
-          const target = upfront.payments[i]
-          const curr = activePayments[i]
-          if (
-            Math.abs(target.amount - (Number(curr.amount) || 0)) > 0.01 ||
-            target.accountId !== curr.payment_method_account_id ||
-            target.date !== curr.date
-          ) {
-            paymentsDiffer = true
-            break
-          }
-        }
+    // General Ledger Append-Only Policy: existing active payments are immutable on slip edit.
+    // To reduce amount below active payments or change employee, payments must be Voided first.
+    if (activePayments.length > 0) {
+      if (newAmount < currentActivePaid - 0.01) {
+        return NextResponse.json(
+          {
+            error: `Total nominal slip baru (${newAmount.toLocaleString('id-ID')}) tidak boleh lebih kecil dari pembayaran aktif yang sudah tercatat (${currentActivePaid.toLocaleString('id-ID')}). Silakan Void (Batalkan) pembayaran terkait terlebih dahulu.`
+          },
+          { status: 400 }
+        )
       }
-    } else {
-      const singleActivePay = activePayments.length === 1 ? activePayments[0] : null
-      const accountChanged =
-        singleActivePay &&
-        cleanPaymentAccountId &&
-        singleActivePay.payment_method_account_id !== cleanPaymentAccountId
-      const dateChanged =
-        singleActivePay &&
-        payment_date &&
-        singleActivePay.date !== payment_date
-      paymentsDiffer =
-        requestedStatus === 'pending' ||
-        newAmount < currentActivePaid - 0.01 ||
-        Math.abs(requestedAmountPaid - currentActivePaid) > 0.01 ||
-        Boolean(accountChanged) ||
-        Boolean(dateChanged)
-    }
-
-    const shouldResetPayments =
-      Boolean(reset_payments) ||
-      (activePayments.length > 0 && (newEmployeeId !== existing.employee_id || paymentsDiffer))
-
-    let voidedOldPaymentsCount = 0
-    let voidedOldCashTotal = 0
-
-    if (shouldResetPayments && activePayments.length > 0) {
-      const reason = edit_reason
-        ? String(edit_reason).trim()
-        : 'Koreksi / Perubahan Data Gaji'
-
-      for (const actPay of activePayments) {
-        await voidSingleSalaryPayment({
-          payment: actPay,
-          salary: existing,
-          employeeName: existing.employees.name,
-          businessId,
-          voidReason: reason,
-          salaryExpenseAccountId,
-          salaryLiabilityAccountId,
-          db: supabaseAdmin
-        })
-        voidedOldPaymentsCount++
-        voidedOldCashTotal += Number(actPay.amount) || 0
+      if (newEmployeeId !== existing.employee_id) {
+        return NextResponse.json(
+          {
+            error:
+              'Karyawan penerima tidak dapat diubah karena slip ini sudah memiliki pembayaran aktif. Silakan Void pembayaran terlebih dahulu.'
+          },
+          { status: 400 }
+        )
       }
     }
+
+    const voidedOldPaymentsCount = 0
+    const voidedOldCashTotal = 0
 
     // Validate custom expense accounts and build balanced multi-COA accrual lines
     const validExpenseAccountIds = await resolveValidExpenseAccounts(
@@ -1144,9 +1088,12 @@ export async function PUT(req: Request) {
       })
       .eq('id', id)
 
-    // Record new Settlement Payments (1 or 2 stages) if none remain active
-    const hasRemainingActivePayments = !shouldResetPayments && activePayments.length > 0
-    if (!hasRemainingActivePayments && upfront.payments.length > 0) {
+    // If editing a pending slip (0 active payments) and caller explicitly supplied payments[]
+    if (activePayments.length === 0 && Array.isArray(payments) && payments.length > 0) {
+      const upfront = normalizeUpfrontPayments({ rawPayments: payments, totalAmount: newAmount })
+      if (upfront.error) {
+        return NextResponse.json({ error: upfront.error }, { status: 400 })
+      }
       for (const stage of upfront.payments) {
         await createSalarySettlementPayment({
           businessId,
@@ -1156,17 +1103,14 @@ export async function PUT(req: Request) {
           amount: stage.amount,
           paymentAccountId: stage.accountId,
           paymentDate: stage.date,
-          notes:
-            voidedOldPaymentsCount > 0
-              ? `${stage.notes} (Revisi)`
-              : stage.notes,
+          notes: stage.notes,
           salaryLiabilityAccountId,
           db: supabaseAdmin
         })
       }
     }
 
-    // Recalculate final status & totals from active salary_payments
+    // Recalculate final status & totals from immutable active salary_payments
     const { updatedSalary, netPaid, outstanding, paymentStatus } = await recalculateSalaryStatus({
       salaryId: id,
       totalAmount: newAmount,
