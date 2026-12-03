@@ -9,7 +9,7 @@
  * - Automatic one-time migration from legacy `shapeup_pos_offline_queue_v1_<bizId>`.
  */
 
-export type PosOutboxStatus = 'pending' | 'syncing' | 'synced' | 'failed'
+export type PosOutboxStatus = 'pending' | 'syncing' | 'synced' | 'failed' | 'cancelled'
 
 export interface PosOutboxRecord {
   attemptId: string
@@ -27,6 +27,8 @@ export interface PosOutboxRecord {
   lastError: string | null
   lastHttpStatus: number | null
   updatedAt: string
+  cancelledAt?: string | null
+  cancelReason?: string | null
 }
 
 const DB_NAME = 'shapeup_pos_outbox_v1'
@@ -224,7 +226,7 @@ export function getOutboxCountsSync(businessId?: string): { pending: number; fai
 
 export function getOutboxMirrorRecordsSync(businessId?: string): PosOutboxRecord[] {
   if (!businessId) return []
-  return readMirror(businessId).filter((r) => r.status !== 'synced')
+  return readMirror(businessId).filter((r) => r.status !== 'synced' && r.status !== 'cancelled')
 }
 
 // ─── Legacy LocalStorage Queue Migration ──────────────────────────────────

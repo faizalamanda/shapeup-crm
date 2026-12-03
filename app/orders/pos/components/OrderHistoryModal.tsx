@@ -8,6 +8,7 @@ import { extractPosOrderNumberAudit, matchesPosOrderNumberSearch } from '@/lib/p
 import {
   getOutboxOrders,
   flushOfflineOrderQueue,
+  cancelFailedOutboxOrder,
   subscribeOutboxChanged,
   type PosOutboxRecord
 } from '@/lib/pos/posCheckoutService'
@@ -52,6 +53,7 @@ function mapOutboxRecordToHistoryItem(item: PosOutboxRecord): POSOrderHistoryIte
       ? 'Split Payment'
       : 'Bank/QRIS'
   const isLegacyOf = LEGACY_OF_NUMBER_RE.test(item.orderNumber)
+  const isCancelledOutbox = item.status === 'cancelled'
 
   return {
     id: `offline-${item.attemptId}`,
@@ -65,10 +67,10 @@ function mapOutboxRecordToHistoryItem(item: PosOutboxRecord): POSOrderHistoryIte
     created_at: item.createdAt,
     order_date: item.createdAt,
     grand_total: grandTotal,
-    amount_paid: amountPaid,
-    payment_status: paymentStatus,
+    amount_paid: isCancelledOutbox ? 0 : amountPaid,
+    payment_status: isCancelledOutbox ? 'unpaid' : paymentStatus,
     total_qty: totalQty,
-    status: 'completed',
+    status: isCancelledOutbox ? 'cancelled' : 'completed',
     payment_method: payMethod,
     items_json: items,
     raw_source_data: {
@@ -86,9 +88,16 @@ function mapOutboxRecordToHistoryItem(item: PosOutboxRecord): POSOrderHistoryIte
           : 'Pelanggan Tamu',
       phone: null
     },
-    isPendingOfflineSync: true,
-    outboxStatus: item.status === 'failed' ? 'failed' : item.status === 'syncing' ? 'syncing' : 'pending',
-    syncError: item.lastError || null
+    isPendingOfflineSync: !isCancelledOutbox,
+    outboxStatus: isCancelledOutbox
+      ? 'cancelled'
+      : item.status === 'failed'
+      ? 'failed'
+      : item.status === 'syncing'
+      ? 'syncing'
+      : 'pending',
+    syncError: item.lastError || null,
+    cancelReason: item.cancelReason || null
   }
 }
 
@@ -108,6 +117,7 @@ export type POSOrderHistoryItem = {
   grand_total: number
   amount_paid?: number
   payment_status?: 'paid' | 'partial' | 'unpaid'
+  return_status?: string | null
   total_qty: number
   status: string
   payment_method: string
@@ -115,8 +125,9 @@ export type POSOrderHistoryItem = {
   items_json?: any[]
   raw_source_data?: any
   isPendingOfflineSync?: boolean
-  outboxStatus?: 'pending' | 'syncing' | 'failed'
+  outboxStatus?: 'pending' | 'syncing' | 'failed' | 'cancelled'
   syncError?: string | null
+  cancelReason?: string | null
 }
 
 type OrderHistoryModalProps = {
@@ -145,6 +156,7 @@ export default function OrderHistoryModal({
   const [processingRefundId, setProcessingRefundId] = useState<string | null>(null)
   const [isOfflineFallbackView, setIsOfflineFallbackView] = useState(false)
   const [syncingOffline, setSyncingOffline] = useState(false)
+  const [cancellingAttemptId, setCancellingAttemptId] = useState<string | null>(null)
 
   const fetchOrders = useCallback(async (silent = false) => {
     if (!businessId) return
@@ -172,6 +184,7 @@ export default function OrderHistoryModal({
           exchanged_in_total,
           discount_amount,
           payment_status,
+          return_status,
           total_qty, 
           status, 
           payment_method,
@@ -203,6 +216,7 @@ export default function OrderHistoryModal({
           grand_total: grandTotal,
           amount_paid: amountPaid,
           payment_status: pStatus,
+          return_status: o.return_status || null,
           total_qty: Number(o.total_qty) || 0,
           status: o.status,
           payment_method: o.payment_method || 'Cash',
@@ -268,6 +282,25 @@ export default function OrderHistoryModal({
     }
   }, [businessId, syncingOffline, fetchOrders])
 
+  const handleCancelFailedOrder = useCallback(
+    async (attemptId: string, orderNumber: string) => {
+      if (!businessId || !attemptId || cancellingAttemptId) return
+      const confirmed = window.confirm(
+        `Batalkan nota gagal sinkron #${orderNumber}?\n\n• Nota ini belum pernah tercatat di server, stok, maupun jurnal akuntansi.\n• Data nota TIDAK dihapus dan tetap tersimpan di riwayat lokal berstatus "Dibatalkan".\n• Peringatan gagal sinkron akan hilang dan nota tidak akan dikirim ulang ke server.`
+      )
+      if (!confirmed) return
+
+      setCancellingAttemptId(attemptId)
+      try {
+        await cancelFailedOutboxOrder(attemptId, businessId)
+        await fetchOrders(true)
+      } finally {
+        setCancellingAttemptId(null)
+      }
+    },
+    [businessId, cancellingAttemptId, fetchOrders]
+  )
+
   useEffect(() => {
     if (isOpen && businessId) {
       void fetchOrders()
@@ -301,6 +334,7 @@ export default function OrderHistoryModal({
               exchanged_in_total,
               discount_amount,
               payment_status,
+              return_status,
               total_qty,
               status,
               payment_method,
@@ -330,6 +364,7 @@ export default function OrderHistoryModal({
             grand_total: grandTotal,
             amount_paid: amountPaid,
             payment_status: pStatus,
+            return_status: row.return_status || null,
             total_qty: Number(row.total_qty) || 0,
             status: row.status,
             payment_method: row.payment_method || 'Cash',
@@ -340,7 +375,7 @@ export default function OrderHistoryModal({
 
           setOrders((prev) => {
             const next = prev.map((o) => (o.id === targetId ? mappedRow : o))
-            writeOrderHistoryCache(businessId, next.filter((o) => !o.isPendingOfflineSync))
+            writeOrderHistoryCache(businessId, next.filter((o) => !o.isPendingOfflineSync && !o.outboxStatus))
             return next
           })
         } catch {
@@ -355,7 +390,7 @@ export default function OrderHistoryModal({
     const { _needsSingleRowRefresh: _r, _patchSeq: _s, ...cleanPatch } = patchedOrder
     setOrders((prev) => {
       const next = prev.map((o) => (o.id === targetId ? { ...o, ...cleanPatch } : o))
-      writeOrderHistoryCache(businessId, next.filter((o) => !o.isPendingOfflineSync))
+      writeOrderHistoryCache(businessId, next.filter((o) => !o.isPendingOfflineSync && !o.outboxStatus))
       return next
     })
   }, [isOpen, businessId, patchedOrder])
@@ -375,10 +410,11 @@ export default function OrderHistoryModal({
       const numAudit = extractPosOrderNumberAudit(o)
 
       // 1. Tab status filter
+      const isCancelledRow = o.status === 'cancelled' || (o.return_status === 'full' && o.grand_total <= 0.01)
       if (tabFilter === 'unpaid') {
-        if (o.payment_status === 'paid' || o.status === 'cancelled') return false
+        if (o.payment_status === 'paid' || isCancelledRow) return false
       } else if (tabFilter === 'paid') {
-        if (o.payment_status !== 'paid') return false
+        if (o.payment_status !== 'paid' || isCancelledRow) return false
       } else if (tabFilter === 'replaced') {
         if (!numAudit.isReplaced && !numAudit.isOfflineFallback) return false
       }
@@ -394,7 +430,12 @@ export default function OrderHistoryModal({
 
   // Count metrics for tabs
   const unpaidCount = useMemo(() => {
-    return orders.filter((o) => o.payment_status !== 'paid' && o.status !== 'cancelled').length
+    return orders.filter(
+      (o) =>
+        o.payment_status !== 'paid' &&
+        o.status !== 'cancelled' &&
+        !(o.return_status === 'full' && o.grand_total <= 0.01)
+    ).length
   }, [orders])
 
   const replacedCount = useMemo(() => {
@@ -405,7 +446,9 @@ export default function OrderHistoryModal({
   }, [orders])
 
   const pendingOfflineCount = useMemo(() => {
-    return orders.filter((o) => o.isPendingOfflineSync && o.outboxStatus !== 'failed').length
+    return orders.filter(
+      (o) => o.isPendingOfflineSync && o.outboxStatus !== 'failed' && o.outboxStatus !== 'cancelled'
+    ).length
   }, [orders])
 
   const failedSyncCount = useMemo(() => {
@@ -673,12 +716,13 @@ export default function OrderHistoryModal({
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-medium text-slate-800">
                   {filteredOrders.map((order) => {
-                    const isCompleted = order.status === 'completed'
-                    const isCancelled = order.status === 'cancelled'
                     const grandTotal = order.grand_total
+                    const isFullReturned = order.return_status === 'full' && grandTotal <= 0.01
+                    const isCompleted = order.status === 'completed' && !isFullReturned
+                    const isCancelled = order.status === 'cancelled' || isFullReturned
                     const amountPaid = order.amount_paid || 0
                     const outstanding = Math.max(0, grandTotal - amountPaid)
-                    const isPaid = order.payment_status === 'paid' && outstanding <= 0.01
+                    const isPaid = !isCancelled && order.payment_status === 'paid' && outstanding <= 0.01
                     const numAudit = extractPosOrderNumberAudit(order)
 
                     return (
@@ -705,6 +749,16 @@ export default function OrderHistoryModal({
                                 </span>
                               )}
                             </div>
+                          ) : order.outboxStatus === 'cancelled' ? (
+                            <div className="mt-1 space-y-0.5">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 border border-slate-300 text-slate-700 text-[10px] font-bold">
+                                <span>🚫</span>
+                                <span>Dibatalkan (Lokal)</span>
+                              </span>
+                              <span className="block text-[10px] text-slate-500 font-medium max-w-[230px] leading-snug">
+                                {order.cancelReason || 'Tidak masuk server / jurnal'}
+                              </span>
+                            </div>
                           ) : order.isPendingOfflineSync ? (
                             <div className="mt-1 flex items-center gap-1 flex-wrap">
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-bold">
@@ -713,7 +767,7 @@ export default function OrderHistoryModal({
                               </span>
                             </div>
                           ) : null}
-                          {!order.isPendingOfflineSync && numAudit.isReplaced && numAudit.replacedFromNumber && (
+                          {!order.isPendingOfflineSync && !order.outboxStatus && numAudit.isReplaced && numAudit.replacedFromNumber && (
                             <div className="mt-1 space-y-0.5">
                               <span
                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-bold font-mono"
@@ -729,7 +783,7 @@ export default function OrderHistoryModal({
                               )}
                             </div>
                           )}
-                          {!order.isPendingOfflineSync && !numAudit.isReplaced && numAudit.isOfflineFallback && (
+                          {!order.isPendingOfflineSync && !order.outboxStatus && !numAudit.isReplaced && numAudit.isOfflineFallback && (
                             <div className="mt-1 flex items-center gap-1 flex-wrap">
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-bold">
                                 <span>⚡</span>
@@ -798,9 +852,19 @@ export default function OrderHistoryModal({
                               Selesai
                             </span>
                           ) : isCancelled ? (
-                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-50 border border-rose-200 text-rose-700 uppercase">
-                              Direfund
-                            </span>
+                            isFullReturned ? (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-50 border border-rose-200 text-rose-700 uppercase">
+                                Diretur Penuh
+                              </span>
+                            ) : order.outboxStatus === 'cancelled' ? (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 border border-slate-200 text-slate-600 uppercase">
+                                Dibatalkan
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-50 border border-rose-200 text-rose-700 uppercase">
+                                Direfund
+                              </span>
+                            )
                           ) : (
                             <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-50 border border-blue-200 text-blue-700 uppercase">
                               {order.status}
@@ -811,16 +875,34 @@ export default function OrderHistoryModal({
                         {/* ─── DESKTOP ACTION COLUMN (Aesthetic & Segmented) ─── */}
                         <td className="px-4 py-3.5 text-right whitespace-nowrap">
                           {order.outboxStatus === 'failed' ? (
-                            <button
-                              type="button"
-                              disabled={syncingOffline}
-                              onClick={handleSyncOfflineOrders}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-[11px] shadow-xs transition active:scale-95 disabled:opacity-50 cursor-pointer"
-                              title={order.syncError || 'Coba sinkronkan ulang ke server'}
-                            >
-                              <span>🔄</span>
-                              <span>{syncingOffline ? 'Mengirim...' : 'Coba Ulang'}</span>
-                            </button>
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                disabled={syncingOffline || cancellingAttemptId === order.attemptId}
+                                onClick={handleSyncOfflineOrders}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-[11px] shadow-xs transition active:scale-95 disabled:opacity-50 cursor-pointer"
+                                title={order.syncError || 'Coba sinkronkan ulang ke server'}
+                              >
+                                <span>🔄</span>
+                                <span>{syncingOffline ? 'Mengirim...' : 'Coba Ulang'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={syncingOffline || cancellingAttemptId === order.attemptId}
+                                onClick={() =>
+                                  order.attemptId &&
+                                  handleCancelFailedOrder(order.attemptId, order.order_number)
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-bold text-[11px] transition active:scale-95 disabled:opacity-50 cursor-pointer"
+                                title="Batalkan nota gagal sinkron ini (tetap tersimpan di riwayat lokal)"
+                              >
+                                <span>{cancellingAttemptId === order.attemptId ? '...' : 'Batalkan'}</span>
+                              </button>
+                            </div>
+                          ) : order.outboxStatus === 'cancelled' ? (
+                            <span className="inline-flex items-center px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-500 font-bold text-[11px]">
+                              Dibatalkan (Lokal)
+                            </span>
                           ) : order.isPendingOfflineSync ? (
                             <span
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 font-bold text-[11px]"
@@ -921,12 +1003,13 @@ export default function OrderHistoryModal({
             {/* ─── MOBILE CARD VIEW (block md:hidden) ───────────────────────────── */}
             <div className="block md:hidden space-y-3">
               {filteredOrders.map((order) => {
-                const isCompleted = order.status === 'completed'
-                const isCancelled = order.status === 'cancelled'
                 const grandTotal = order.grand_total
+                const isFullReturned = order.return_status === 'full' && grandTotal <= 0.01
+                const isCompleted = order.status === 'completed' && !isFullReturned
+                const isCancelled = order.status === 'cancelled' || isFullReturned
                 const amountPaid = order.amount_paid || 0
                 const outstanding = Math.max(0, grandTotal - amountPaid)
-                const isPaid = order.payment_status === 'paid' && outstanding <= 0.01
+                const isPaid = !isCancelled && order.payment_status === 'paid' && outstanding <= 0.01
                 const numAudit = extractPosOrderNumberAudit(order)
 
                 return (
@@ -961,19 +1044,29 @@ export default function OrderHistoryModal({
                               </p>
                             )}
                           </div>
+                        ) : order.outboxStatus === 'cancelled' ? (
+                          <div className="space-y-0.5">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 border border-slate-300 text-slate-700 text-[10px] font-bold">
+                              <span>🚫</span>
+                              <span>Dibatalkan (Lokal)</span>
+                            </span>
+                            <p className="text-[10px] text-slate-500 font-medium leading-snug">
+                              {order.cancelReason || 'Tidak masuk server / jurnal'}
+                            </p>
+                          </div>
                         ) : order.isPendingOfflineSync ? (
                           <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-bold">
                             <span>⏳</span>
                             <span>Menunggu Sinkronisasi</span>
                           </div>
                         ) : null}
-                        {!order.isPendingOfflineSync && numAudit.isReplaced && numAudit.replacedFromNumber && (
+                        {!order.isPendingOfflineSync && !order.outboxStatus && numAudit.isReplaced && numAudit.replacedFromNumber && (
                           <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-bold">
                             <span>🔄</span>
                             <span>Diganti dari: <strong className="font-mono">#{numAudit.replacedFromNumber}</strong> ({numAudit.reasonLabel || 'Offline'})</span>
                           </div>
                         )}
-                        {!order.isPendingOfflineSync && !numAudit.isReplaced && numAudit.isOfflineFallback && (
+                        {!order.isPendingOfflineSync && !order.outboxStatus && !numAudit.isReplaced && numAudit.isOfflineFallback && (
                           <div className="flex items-center gap-1 flex-wrap">
                             <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-bold">
                               <span>⚡</span>
@@ -988,7 +1081,11 @@ export default function OrderHistoryModal({
                         </span>
                       ) : isCancelled ? (
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500">
-                          Direfund
+                          {isFullReturned
+                            ? 'Diretur Penuh'
+                            : order.outboxStatus === 'cancelled'
+                            ? 'Dibatalkan'
+                            : 'Direfund'}
                         </span>
                       ) : (
                         <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-rose-50 text-rose-700 border border-rose-200 flex items-center gap-1">
@@ -1015,15 +1112,32 @@ export default function OrderHistoryModal({
                     {/* Bottom Action Strip (Thumb-Friendly Touch Targets) */}
                     <div className="pt-2 border-t border-slate-100 flex items-center gap-2">
                       {order.outboxStatus === 'failed' ? (
-                        <button
-                          type="button"
-                          disabled={syncingOffline}
-                          onClick={handleSyncOfflineOrders}
-                          className="w-full py-2.5 px-3 bg-rose-600 active:bg-rose-700 text-white rounded-xl font-black text-xs shadow-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                        >
-                          <span>🔄</span>
-                          <span>{syncingOffline ? 'Mengirim Ulang...' : 'Coba Sinkronkan Ulang'}</span>
-                        </button>
+                        <div className="w-full flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={syncingOffline || cancellingAttemptId === order.attemptId}
+                            onClick={handleSyncOfflineOrders}
+                            className="flex-1 py-2.5 px-3 bg-rose-600 active:bg-rose-700 text-white rounded-xl font-black text-xs shadow-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <span>🔄</span>
+                            <span>{syncingOffline ? 'Mengirim Ulang...' : 'Coba Sinkronkan Ulang'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={syncingOffline || cancellingAttemptId === order.attemptId}
+                            onClick={() =>
+                              order.attemptId &&
+                              handleCancelFailedOrder(order.attemptId, order.order_number)
+                            }
+                            className="py-2.5 px-3.5 bg-slate-100 active:bg-slate-200 text-slate-700 border border-slate-300 rounded-xl font-bold text-xs cursor-pointer disabled:opacity-50"
+                          >
+                            {cancellingAttemptId === order.attemptId ? '...' : 'Batalkan'}
+                          </button>
+                        </div>
+                      ) : order.outboxStatus === 'cancelled' ? (
+                        <div className="w-full py-2 px-3 bg-slate-100 border border-slate-200 text-slate-600 rounded-xl font-bold text-xs text-center">
+                          Nota dibatalkan lokal (tidak masuk server/jurnal)
+                        </div>
                       ) : order.isPendingOfflineSync ? (
                         <div className="w-full py-2 px-3 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl font-bold text-xs text-center">
                           ⏳ Menunggu Sinkronisasi Server

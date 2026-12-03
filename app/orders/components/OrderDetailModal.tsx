@@ -169,6 +169,8 @@ export function OrderDetailModal({
 
   // Resolve Payment Status & Calculations
   const grandTotal = Number(order.grand_total) || 0
+  const isCancelledOrder = String(order.status || '').toLowerCase() === 'cancelled'
+  const isFullReturned = order.return_status === 'full' && grandTotal <= 0.01
   const effectivePayStatus = (order.payment_status || (order.status === 'completed' ? 'paid' : 'unpaid')).toLowerCase()
   const amountPaid = order.amount_paid !== undefined 
     ? Number(order.amount_paid) 
@@ -181,12 +183,20 @@ export function OrderDetailModal({
     return { label: 'Belum Bayar', bg: '#FEF2F2', color: '#DC2626', border: 'rgba(220, 38, 38, 0.2)' }
   }
 
-  const psc = paymentStatusColor(effectivePayStatus)
+  const psc = isCancelledOrder || isFullReturned
+    ? {
+        label: order.return_status === 'full' ? 'Diretur Penuh' : 'Dibatalkan',
+        bg: '#F1F5F9',
+        color: '#475569',
+        border: 'rgba(100, 116, 139, 0.25)'
+      }
+    : paymentStatusColor(effectivePayStatus)
   const { courier, resi } = getCourierAndResi()
   const rawAddress = getAddressFromRaw()
   const posNumAudit = extractPosOrderNumberAudit(order)
   const canCreateRma =
     order.status &&
+    order.return_status !== 'full' &&
     !['cancelled', 'failed', 'pending'].includes(String(order.status).toLowerCase())
 
   return (
@@ -211,7 +221,7 @@ export function OrderDetailModal({
             style={{ background: psc.bg, color: psc.color, border: `1px solid ${psc.border}` }}
             className="text-[10px] font-black px-2 py-0.5 rounded uppercase tracking-wider inline-flex items-center gap-1"
           >
-            {effectivePayStatus === 'paid' && <span>✓</span>}
+            {!isCancelledOrder && !isFullReturned && effectivePayStatus === 'paid' && <span>✓</span>}
             {psc.label}
           </span>
           {order.status && (
@@ -572,7 +582,11 @@ export function OrderDetailModal({
                 <span className="text-slate-500 uppercase tracking-wider text-[10px]">Sudah Terbayar</span>
                 <span className="text-emerald-700 font-black font-mono">{formatIDR(amountPaid)}</span>
               </div>
-              {outstanding > 0 ? (
+              {isCancelledOrder || isFullReturned ? (
+                <div className="flex items-center gap-1.5 text-[10px] font-bold text-slate-600 pt-1 border-t border-slate-200">
+                  <span>{order.return_status === 'full' ? 'Pesanan diretur penuh' : 'Pesanan dibatalkan'}</span>
+                </div>
+              ) : outstanding > 0 ? (
                 <div className="flex justify-between items-center text-xs font-bold pt-1.5 border-t border-slate-200">
                   <span className="text-amber-800 uppercase tracking-wider text-[10px]">Sisa Tagihan</span>
                   <span className="text-amber-600 font-black font-mono">{formatIDR(outstanding)}</span>

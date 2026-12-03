@@ -1253,6 +1253,65 @@ Untuk mendukung heterogenitas printer kasir di lapangan (mulai dari printer Blue
    - Di `/api/pos/order`, 6 kueri validasi awal (`pos_shifts`, `products`, `product_variants`, `priceGuardSettings`, `resolveGuestCustomerId`, dan `businesses.timezone`) dieksekusi paralel dalam 1 `Promise.all()`.
    - Di `PaymentSuccessView.tsx`, `generateReceiptHtml()` hanya dievaluasi secara *lazy* jika kasir membuka drawer pratinjau (`showThermalPreview === true`), menjaga *main thread* tetap 0ms saat mengirim data ke printer Bluetooth.
 
+---
+
+## 28. Fast POS Barcode/SKU Scanning (0ms Exact-SKU + Hands-Free Listener) & Strict Cart Stock Guard
+
+### 28.1 Larangan Auto-Add saat Ketik Manual & Standar `Enter` Exact-SKU 0ms (`lib/pos/posScanAndStock.ts`)
+- **Anti-Pattern `filteredProducts.length === 1`:** Sistem **DILARANG KERAS** memasukkan item ke keranjang secara otomatis hanya karena hasil pencarian teks/ketik manual menyisakan 1 produk (berisiko *prefix collision* antar SKU seperti `SRJ10` vs `SRJ1023`, *ghost item* saat kasir mengecek harga/stok, serta konflik dengan *Hybrid Server Search*).
+- **Exact-SKU Match Sinkronus (`0ms`) pada `Enter`:**
+  - Fungsi `findExactSkuMatch(products, rawQuery)` di `@/lib/pos/posScanAndStock.ts` mencocokkan SKU produk utama (`product.sku`) dan SKU varian (`product_variants[].sku`) secara sinkronus di memori RAM (*bypass* debounce 250ms) saat event `Enter` diterima di kolom pencarian kasir.
+  - Auto-add hanya berjalan jika hasil kecocokan SKU eksak bernilai unik (`status === 'single'`), lalu langsung membersihkan `searchQuery` & `debouncedSearch` dan mempertahankan fokus input. Jika `status === 'multiple'`, sistem membunyikan error beep dan meminta kasir memilih manual.
+  - Apabila input yang di-`Enter` menyerupai nomor nota (`pos-...` atau `/^#?\d{4,}$/`) dan tidak cocok dengan SKU mana pun, handler berhenti agar banner *Layanan Nota* tetap tampil.
+- **Direct Variant SKU Resolution:** Jika barcode yang di-scan cocok dengan SKU milik salah satu varian (`matchedVariant !== null`) dan produk tidak memiliki modifier wajib (`required`), sistem langsung menambahkan varian spesifik tersebut via `handleAddVariantItem` tanpa memunculkan `VariantSelectorModal`.
+- **Global Hands-Free HID Barcode Scanner Listener (`POSWorkspace.tsx`):**
+  - Listener `window.addEventListener('keydown', ...)` menangkap input karakter beruntun dari hardware scanner (jeda antar tombol `< 65ms`, panjang `>= 3`, diakhiri `Enter` dalam `< 120ms`) agar kasir dapat memindai barang beruntun tanpa klik kolom search.
+  - Listener **WAJIB** nonaktif otomatis apabila ada modal yang terbuka (`isAnyModalOpen`), tab aktif bukan `'catalog'`, atau fokus berada di elemen `<input>`, `<textarea>`, `<select>`, maupun `contentEditable`.
+- **Non-Blocking Micro-Feedback:**
+  - `playPosBeep('success' | 'error')` menggunakan Web Audio API (`AudioContext` yang di-cache di level modul dan dibungkus `try/catch` agar aman di iOS/Safari/WebView).
+  - Toast floating non-blokir (`scanToast`, auto-clear 2.4 detik) menampilkan konfirmasi `+1 Produk` atau alasan penolakan. Jika SKU tidak ditemukan pada input manual `Enter`, `searchInputRef.current?.select()` dijalankan agar scan berikutnya menimpa teks lama tanpa tergabung.
+
+### 28.2 Strict Cart Stock Guard (Frontend & Backend Aggregated Validation)
+- **Single Source of Truth (`lib/pos/posScanAndStock.ts`):**
+  - Seluruh kalkulasi batas stok dipusatkan pada `getRemainingAllowedQty(cart, product, selectedVariant, excludeIndex)`, `getCartProductQty`, `getCartVariantQty`, dan `isPerVariantStockActive`.
+  - **Scope Ketat `stock_type === 'tracked'`:** Pembatasan stok **HANYA** berlaku untuk produk dengan `stock_type === 'tracked'` (produk non-tracked, jasa, F&B, dan item keypad `custom-*` tetap `null`/tanpa batas).
+  - **Fallback Stok Varian ke Induk (`isPerVariantStockActive`):** Stok per-varian hanya dipakai apabila varian/saudaranya memiliki nilai stok numerik aktif (`> 0`); jika tidak, validasi otomatis menggunakan `product.stock_quantity` agar produk yang dikelola di stok induk tidak terbaca `0`.
+- **Enforced Across All Cart & Checkout Paths:**
+  1. `handleProductTap` & `handleAddVariantItem` di `POSWorkspace.tsx` (menolak tap/scan jika sisa stok `< 1` atau `< addQty`).
+  2. `handleUpdateQty` di `POSWorkspace.tsx` (tombol `+` di keranjang mengecek total akumulasi seluruh baris produk/varian yang sama).
+  3. `CartItemEditModal.tsx` (prop `maxQuantity`, badge `Maks. stok`, clamping input & disable tombol `+`).
+  4. `VariantSelectorModal.tsx` (props `existingProductQtyInCart` & `existingVariantQtyMap`, badge `Sisa stok tersedia`, clamping stepper `+`, serta disable tombol `+ Tambahkan ke Cart` saat sisa `<= 0`).
+  5. `validateCartGuards()` di `POSWorkspace.tsx` (validasi pra-pembayaran sebelum membuka `CashPaymentModal`, melindungi transaksi *Hold Order* yang di-resume ketika stok di gudang sudah berkurang).
+  6. `POST /api/pos/order` (`app/api/pos/order/route.ts`): mengagregasi total permintaan per `item.id` lintas seluruh baris keranjang (`requestedQtyByProduct`) sebelum membandingkan dengan `dbProd.stock_quantity`.
+
+### 28.3 Stale-Cache Fallbacks (0ms Impact on Normal Scans)
+- **O(1) Fresh Catalog Lookup (`productByIdMap` & `resolveFreshProductAndVariant`):** Validasi stok di keranjang, modal edit item, dan pra-checkout selalu mengambil data stok terbaru dari katalog RAM aktif, bukan snapshot lama di item keranjang atau Hold Order.
+- **Silent Background Stock Revalidation (`triggerSilentStockRevalidate`):** Saat Stock Guard menolak penambahan karena stok lokal habis/mentok dan perangkat online, sistem menjalankan `searchProductsServer` secara non-blocking di latar belakang (cooldown 10 detik per produk) agar restok terbaru di server otomatis masuk ke L1/L2 cache tanpa reload halaman.
+- **Online Server Fallback on Scan Miss:** Pada `handleBarcodeOrSkuSubmit`, pemeriksaan lokal tetap berjalan `0ms` terlebih dahulu. Hanya jika lokal `'none'`, online, tanpa spasi, dan panjang `>= 3`, sistem memanggil `searchProductsServer(trimmed)` lalu meneruskan `preferIncomingProduct = true` ke `applyExactSkuMatch` agar data segar dari server tidak tertimpa oleh closure `productByIdMap` sebelum render berikutnya.
+
+---
+
+## 29. Unified Layanan Nota Modal, Targeted Row Patching & World-Class Settlement Receipt
+
+### 29.1 Single Unified Modal Instance (`POSContainer.tsx`) & Stack Preservation
+- **Single Source of Truth Modal (`POSContainer.tsx`):** `OrderHistoryModal` dan `POSOrderDetailModal` dirender **satu kali saja** di level `POSContainer.tsx` dan dibagikan ke `POSHub.tsx` maupun `POSWorkspace.tsx` melalui prop `onOpenOrderHistory` dan `onOpenOrderDetail`. `POSWorkspace` hanya mempertahankan fallback lokal bila dipanggil di luar `POSContainer` (rute legacy `/orders/pos`).
+- **Keep Parent List Open (`OrderHistoryModal` di bawah `POSOrderDetailModal`):** Memilih nota di `OrderHistoryModal` **DILARANG** menutup `OrderHistoryModal` (`setIsOrderHistoryOpen(false)` dihapus). Dengan begitu, saat kasir menutup `POSOrderDetailModal` (tombol Tutup atau Back HP/APK), layar kembali mulus ke daftar **Layanan Nota** (LIFO back-stack via `useModalBackHandler`).
+- **Business-Switch Guard:** Saat `activeBusiness?.id` berubah di `POSContainer.tsx`, `isOrderHistoryOpen`, `selectedOrderForDetail`, `preloadedSession`, dan `lastPatchedOrder` wajib langsung di-reset.
+- **Targeted In-Place Row Patching (`patchedOrder`):** Setelah pelunasan, void pembayaran, atau refund di `POSOrderDetailModal`, daftar di `OrderHistoryModal` **TIDAK** melakukan *full-list refetch*. Modal hanya menerima `patchedOrder` dan mem-patch 1 baris terkait di memori + `sessionStorage` dalam **0ms** (posisi scroll & filter tetap terjaga). Khusus retur/tukar barang (`_needsSingleRowRefresh: true`), hanya 1 baris nota tersebut yang diambil ulang via `.eq('id', targetId).maybeSingle()`.
+
+### 29.2 Payment Breakdown (`paymentLines`) & Settlement Receipt Standard
+- **Anti-Bug `Math.max` & Pembayaran Terakhir (`lib/pos/receiptDataBuilder.ts`):**
+  - `buildReceiptDataFromOrder` wajib menyaring baris aktif di `order_payments` (mengecualikan yang sudah di-`void`) dan membangun `paymentLines` lengkap dengan **nama akun COA** (`account.name` dari join `accounts!payment_method_account_id`, dengan batch fallback `.from('accounts').in(...)`) serta tanggal singkat `DD/MM` bila pembayaran lebih dari 1 baris atau mode ringkas.
+  - `Tunai Diterima` & `Kembalian` hanya ditampilkan jika pembayaran tunai tunggal atau `changeAmount > 0`. Untuk checkout gabungan piutang lama (*FIFO Waterfall*), `options.cashReceived` & `options.changeAmount` agregat wajib dipertahankan agar kembalian tidak tertimpa `change_amount: 0` dari slice waterfall.
+- **Bukti Pelunasan Ringkas + Switcher 1-Klik (`ReceiptPreviewModal.tsx` & `POSOrderDetailModal.tsx`):**
+  - Setelah pelunasan (`handleConfirmPayRemaining`) berhasil, sistem langsung membuka `ReceiptPreviewModal` dalam mode **`Bukti Pelunasan (Ringkas)`** (`hideItemsSection: true`, `receiptTitle: 'BUKTI PELUNASAN PIUTANG' | 'BUKTI PEMBAYARAN CICILAN'`) lengkap dengan tombol switcher 1-klik (`receiptModeToggle`) untuk beralih ke **`Nota Lengkap (Dengan Item)`**.
+  - **Resilient Fallback:** Bila `fetchPayments` sesaat gagal/kosong setelah pelunasan sukses, sistem mensintesis baris fallback dari `paymentResult.payments` + `payments` sebelumnya.
+- **Blok Piutang Nota Lain (`otherUnpaidOrders` — Paritas HTML & ESC/POS):**
+  - `OrderHistoryModal.tsx` wajib menyertakan `customer_id` dalam query `orders` & mapping outbox.
+  - `POSOrderDetailModal.tsx` dan `POSHub.tsx` (`handleDirectPrintOrder`) mengambil piutang nota lain via `/api/pos/customer-receivables` (otomatis mengecualikan Walk-in/Guest dan nota aktif) dengan guard `isUuid()` agar nota offline (`offline-...`) tidak memicu error UUID PostgreSQL.
+  - Di `printerAdapter.ts` (`generateReceiptHtml` & `encodeReceiptToEscPos`), blok **`INFO PIUTANG PELANGGAN`** menampilkan hingga **5 `#order_number` nota lain** beserta nominal sisanya, meringkas sisanya sebagai `+N nota lainnya`, lalu menutup dengan **`TOTAL SISA PIUTANG`** (tetap mematuhi standar *zero-bold / anti-bleed*).
+
+
 
 
 

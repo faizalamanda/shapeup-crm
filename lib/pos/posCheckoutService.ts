@@ -269,7 +269,27 @@ export function generateOfflineOrderNumber(
 export async function getOutboxOrders(businessId?: string): Promise<PosOutboxRecord[]> {
   if (!businessId) return []
   return await getOutboxRecordsByBusiness(businessId, {
-    statuses: ['pending', 'syncing', 'failed']
+    statuses: ['pending', 'syncing', 'failed', 'cancelled']
+  })
+}
+
+export async function cancelFailedOutboxOrder(
+  attemptId: string,
+  businessId: string,
+  reason?: string
+): Promise<PosOutboxRecord | null> {
+  if (!attemptId || !businessId) return null
+  onSyncedCallbacks.delete(attemptId)
+  return await updateOutboxRecord(attemptId, businessId, (cur) => {
+    if (cur.status !== 'failed') return cur
+    const nowIso = new Date().toISOString()
+    return {
+      ...cur,
+      status: 'cancelled',
+      cancelledAt: nowIso,
+      cancelReason: reason?.trim() || 'Dibatalkan oleh kasir (gagal sinkron, tidak masuk server)',
+      updatedAt: nowIso
+    }
   })
 }
 

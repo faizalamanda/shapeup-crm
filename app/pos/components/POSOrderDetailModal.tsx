@@ -384,9 +384,10 @@ export default function POSOrderDetailModal({
 
   const grandTotal = Number(currentOrder?.grand_total || 0)
   const amountPaid = Number(currentOrder?.amount_paid ?? (isCompleted ? grandTotal : 0))
+  const isFullReturned = currentOrder?.return_status === 'full' && grandTotal <= 0.01
   const outstanding = Math.max(0, grandTotal - amountPaid)
-  const isPaid = isCompleted && outstanding <= 0.01
-  const isPartial = isCompleted && outstanding > 0.01 && amountPaid > 0
+  const isPaid = isCompleted && !isFullReturned && outstanding <= 0.01
+  const isPartial = isCompleted && !isFullReturned && outstanding > 0.01 && amountPaid > 0
 
   const raw = currentOrder?.raw_source_data || {}
   const cashReceivedFallback = Number(raw.cash_received || 0)
@@ -476,11 +477,14 @@ export default function POSOrderDetailModal({
     setIsKitchenModalOpen(true)
   }
 
-  // ─── HANDLER: REFUND ORDER ──────────────────────────────────────────────────
+  // ─── HANDLER: REFUND / VOID ORDER ───────────────────────────────────────────
   const handleRefund = async () => {
     if (!currentOrder) return
+    const hasPaidAmount = amountPaid > 0.01
     const confirmed = window.confirm(
-      `Apakah Anda yakin ingin membatalkan & refund pesanan #${currentOrder.order_number}?\n\n• Stok barang akan dikembalikan ke gudang.\n• Jurnal akuntansi pembalikan akan dibuat otomatis.\n• Pembayaran tunai/bank akan disesuaikan di laci kasir.`
+      hasPaidAmount
+        ? `Apakah Anda yakin ingin membatalkan & refund pesanan #${currentOrder.order_number}?\n\n• Stok barang akan dikembalikan ke gudang.\n• Jurnal akuntansi pembalikan akan dibuat otomatis.\n• Pembayaran tunai/bank akan disesuaikan di laci kasir.`
+        : `Apakah Anda yakin ingin membatalkan (Void) pesanan #${currentOrder.order_number}?\n\n• Status pesanan akan diubah menjadi Dibatalkan.\n• Stok barang akan dikembalikan ke gudang.\n• Jurnal akuntansi pembalikan akan dibuat otomatis.`
     )
     if (!confirmed) return
 
@@ -498,15 +502,26 @@ export default function POSOrderDetailModal({
 
       const data = await res.json()
       if (!res.ok) {
-        throw new Error(data.error || 'Gagal memproses refund pesanan')
+        throw new Error(data.error || 'Gagal memproses pembatalan pesanan')
       }
 
-      alert(`Pesanan #${currentOrder.order_number} berhasil dibatalkan dan direfund!`)
-      if (onRefundSuccess) onRefundSuccess({ id: currentOrder.id, status: 'cancelled' })
+      alert(
+        hasPaidAmount
+          ? `Pesanan #${currentOrder.order_number} berhasil dibatalkan dan direfund!`
+          : `Pesanan #${currentOrder.order_number} berhasil dibatalkan (Void)!`
+      )
+      if (onRefundSuccess) {
+        onRefundSuccess({
+          id: currentOrder.id,
+          status: 'cancelled',
+          amount_paid: 0,
+          payment_status: 'unpaid'
+        })
+      }
       onClose()
     } catch (err: any) {
       console.error('Refund order error:', err)
-      setRefundError(err.message || 'Terjadi kesalahan saat memproses refund.')
+      setRefundError(err.message || 'Terjadi kesalahan saat memproses pembatalan.')
     } finally {
       setProcessingRefund(false)
     }
@@ -682,9 +697,9 @@ export default function POSOrderDetailModal({
                 ⚡ {numberAudit.reasonLabel || 'Nota Offline'}
               </span>
             )}
-            {isCancelled ? (
+            {isCancelled || isFullReturned ? (
               <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-200">
-                Dibatalkan / Direfund
+                {currentOrder?.return_status === 'full' ? 'Diretur Penuh' : 'Dibatalkan / Direfund'}
               </span>
             ) : isPaid ? (
               <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
@@ -707,15 +722,33 @@ export default function POSOrderDetailModal({
         footer={
           <div className="flex items-center justify-between w-full flex-wrap gap-2">
             <div className="flex items-center gap-2 flex-wrap">
-              {isCompleted && !isCancelled && (
-                <button
-                  type="button"
-                  onClick={() => setIsReturnModalOpen(true)}
-                  className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-xl text-xs border border-indigo-200 transition flex items-center gap-1.5 shadow-2xs"
-                  title="Retur pengembalian dana atau tukar barang untuk pesanan ini"
-                >
-                  <span>↩️ Retur / Tukar Barang</span>
-                </button>
+              {isCompleted && !isCancelled && currentOrder?.return_status !== 'full' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setIsReturnModalOpen(true)}
+                    className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-xl text-xs border border-indigo-200 transition flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                    title="Retur pengembalian dana atau tukar barang untuk pesanan ini"
+                  >
+                    <span>↩️ Retur / Tukar Barang</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={processingRefund}
+                    onClick={handleRefund}
+                    className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-xl text-xs border border-rose-200 transition flex items-center gap-1.5 shadow-2xs disabled:opacity-50 cursor-pointer"
+                    title={amountPaid > 0.01 ? 'Batalkan & refund seluruh pesanan ini' : 'Batalkan (Void) seluruh pesanan ini'}
+                  >
+                    <span>🚫</span>
+                    <span>
+                      {processingRefund
+                        ? 'Memproses...'
+                        : amountPaid > 0.01
+                        ? 'Batalkan & Refund'
+                        : 'Batalkan (Void)'}
+                    </span>
+                  </button>
+                </>
               )}
             </div>
 
@@ -822,7 +855,7 @@ export default function POSOrderDetailModal({
             )}
 
             {/* Banner Status Sisa Tagihan */}
-            {isCompleted && !isCancelled && outstanding > 0.01 && (
+            {isCompleted && !isCancelled && !isFullReturned && outstanding > 0.01 && (
               <div className="p-4 bg-slate-900 text-white rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md border border-slate-800">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 flex-wrap">
@@ -884,8 +917,14 @@ export default function POSOrderDetailModal({
                     Diterima: <strong className="text-slate-800">{formatIDR(amountPaid)}</strong>
                   </span>
                   <span className="text-slate-300">•</span>
-                  <span className={outstanding > 0 ? 'text-rose-600 font-bold' : 'text-emerald-600 font-bold'}>
-                    {outstanding > 0 ? `Sisa: ${formatIDR(outstanding)}` : 'Lunas'}
+                  <span className={isCancelled || isFullReturned ? 'text-rose-600 font-bold' : outstanding > 0 ? 'text-rose-600 font-bold' : 'text-emerald-600 font-bold'}>
+                    {isCancelled || isFullReturned
+                      ? currentOrder?.return_status === 'full'
+                        ? 'Diretur Penuh'
+                        : 'Dibatalkan'
+                      : outstanding > 0
+                      ? `Sisa: ${formatIDR(outstanding)}`
+                      : 'Lunas'}
                   </span>
                   {currentOrder?.return_status === 'partial' && (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 font-bold text-[10px] ml-1">

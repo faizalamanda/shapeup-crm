@@ -165,27 +165,49 @@ export async function quoteReturnService(
   // 3. Compute returnable lines
   const { lines: returnableLines } = computeReturnableLines(order, previousReturns)
 
-  // 4. Validate exchange items & calculate exchange cost
+  // 4. Validate exchange items, resolve tracked products & fallback unitCost
   let exchangeCost = 0
   const validatedExchangeItems: ExchangeItemInput[] = []
   const trackedProductIds = new Set<string>()
 
-  if (exchangeItems.length > 0) {
-    const pIds = exchangeItems.map((i) => i.productId).filter(isUuid)
-    const vIds = exchangeItems.map((i) => i.variantId).filter(isUuid)
-
-    const [productsRes, variantsRes] = await Promise.all([
-      pIds.length > 0
-        ? supabase.from('products').select('id, name, stock_type, stock_quantity, cost_price').in('id', pIds)
-        : { data: [] },
-      vIds.length > 0
-        ? supabase.from('product_variants').select('id, product_id, name, stock_quantity').in('id', vIds)
-        : { data: [] }
+  const allProductIds = Array.from(
+    new Set([
+      ...returnableLines.map((l) => l.productId).filter((id): id is string => isUuid(id)),
+      ...exchangeItems.map((i) => i.productId).filter((id): id is string => isUuid(id))
     ])
+  )
+  const exchangeVariantIds = Array.from(
+    new Set(exchangeItems.map((i) => i.variantId).filter((id): id is string => isUuid(id)))
+  )
 
-    const pMap = new Map((productsRes.data || []).map((p: any) => [p.id, p]))
-    const vMap = new Map((variantsRes.data || []).map((v: any) => [v.id, v]))
+  const [productsRes, variantsRes] = await Promise.all([
+    allProductIds.length > 0
+      ? supabase.from('products').select('id, name, stock_type, stock_quantity, cost_price').in('id', allProductIds)
+      : { data: [] },
+    exchangeVariantIds.length > 0
+      ? supabase.from('product_variants').select('id, product_id, name, stock_quantity').in('id', exchangeVariantIds)
+      : { data: [] }
+  ])
 
+  const pMap = new Map((productsRes.data || []).map((p: any) => [p.id, p]))
+  const vMap = new Map((variantsRes.data || []).map((v: any) => [v.id, v]))
+
+  for (const [, p] of pMap) {
+    if (p.stock_type === 'tracked') {
+      trackedProductIds.add(p.id)
+    }
+  }
+
+  for (const line of returnableLines) {
+    if (line.unitCost <= 0 && line.productId && pMap.has(line.productId)) {
+      const prodCost = Number(pMap.get(line.productId)?.cost_price || 0)
+      if (prodCost > 0) {
+        line.unitCost = prodCost
+      }
+    }
+  }
+
+  if (exchangeItems.length > 0) {
     for (const ex of exchangeItems) {
       const p = pMap.get(ex.productId)
       if (!p) {
@@ -539,6 +561,9 @@ export async function executeReturnService(
   const storeCreditRefund = refundLines.find((l: SettlementLine) => l.kind === 'store_credit')
   const storeCreditIssued = storeCreditRefund ? storeCreditRefund.amount : 0
 
+  const isFullCancellation = Boolean(quote.isFull && !quote.hasExchange && quote.newGrandTotal <= 0.01)
+  const nextOrderStatus = isFullCancellation ? 'cancelled' : order.status
+
   const rpcPayload = {
     business_id: businessId,
     actor_id: cashierId,
@@ -624,7 +649,7 @@ export async function executeReturnService(
       exchanged_in_total: Number(order.exchanged_in_total || 0) + quote.exchangeTotal,
       exchanged_in_total_delta: quote.exchangeTotal,
       return_status: quote.returnStatus,
-      status: quote.isFull && order.status !== 'cancelled' ? order.status : order.status
+      status: nextOrderStatus
     },
     store_credit: storeCreditIssued > 0 && order.customer_id ? {
       customer_id: order.customer_id,
@@ -724,12 +749,19 @@ export async function executeReturnService(
     const paidBefore = Number(order.amount_paid || 0)
     const newPaid = Math.max(0, paidBefore - quote.refundOut + quote.shortfall)
     const newPayStatus: 'paid' | 'partial' | 'unpaid' =
-      newPaid >= quote.newGrandTotal - 0.01 ? 'paid' : newPaid > 0 ? 'partial' : 'unpaid'
+      nextOrderStatus === 'cancelled' && newPaid <= 0.01
+        ? 'unpaid'
+        : newPaid >= quote.newGrandTotal - 0.01
+        ? 'paid'
+        : newPaid > 0
+        ? 'partial'
+        : 'unpaid'
 
     const orderUpdate: Record<string, any> = {
       grand_total: quote.newGrandTotal,
       amount_paid: newPaid,
       payment_status: newPayStatus,
+      status: nextOrderStatus,
       return_status: quote.returnStatus,
       returned_total: Number(order.returned_total || 0) + quote.grossRefund,
       exchanged_in_total: Number(order.exchanged_in_total || 0) + quote.exchangeTotal,
@@ -826,6 +858,7 @@ export async function executeReturnService(
         grand_total: quote.newGrandTotal,
         amount_paid: newPaid,
         payment_status: newPayStatus,
+        status: nextOrderStatus,
         items_json: orderUpdate.items_json || order.items_json,
         updated_at: new Date().toISOString()
       }).eq('id', orderId)
