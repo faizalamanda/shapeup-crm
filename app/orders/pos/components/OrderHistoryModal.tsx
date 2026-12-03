@@ -124,6 +124,7 @@ type OrderHistoryModalProps = {
   onClose: () => void
   businessId: string
   timezone?: string
+  patchedOrder?: (Partial<POSOrderHistoryItem> & { id: string; _needsSingleRowRefresh?: boolean; _patchSeq?: number }) | null
   onSelectOrder?: (order: POSOrderHistoryItem) => void
   onRefundCompleted?: () => void
 }
@@ -133,6 +134,7 @@ export default function OrderHistoryModal({
   onClose,
   businessId,
   timezone = DEFAULT_TIMEZONE,
+  patchedOrder,
   onSelectOrder,
   onRefundCompleted
 }: OrderHistoryModalProps) {
@@ -275,6 +277,88 @@ export default function OrderHistoryModal({
       return () => unsub()
     }
   }, [isOpen, businessId, fetchOrders])
+
+  useEffect(() => {
+    if (!isOpen || !businessId || !patchedOrder?.id) return
+    const targetId = patchedOrder.id
+
+    if (patchedOrder._needsSingleRowRefresh) {
+      let cancelled = false
+      void (async () => {
+        try {
+          const { data: row, error } = await supabase
+            .from('orders')
+            .select(`
+              id,
+              business_id,
+              customer_id,
+              order_number,
+              order_date,
+              created_at,
+              grand_total,
+              amount_paid,
+              returned_total,
+              exchanged_in_total,
+              discount_amount,
+              payment_status,
+              total_qty,
+              status,
+              payment_method,
+              items_json,
+              raw_source_data,
+              customer:customers(name, phone)
+            `)
+            .eq('business_id', businessId)
+            .eq('id', targetId)
+            .maybeSingle()
+
+          if (cancelled || error || !row) return
+
+          const grandTotal = Number(row.grand_total) || 0
+          const isCompleted = row.status === 'completed'
+          const amountPaid = Number(row.amount_paid ?? (isCompleted ? grandTotal : 0))
+          const pStatus: 'paid' | 'partial' | 'unpaid' =
+            row.payment_status || (amountPaid >= grandTotal - 0.01 ? 'paid' : amountPaid > 0 ? 'partial' : 'unpaid')
+
+          const mappedRow: POSOrderHistoryItem = {
+            id: row.id,
+            business_id: row.business_id || businessId,
+            customer_id: row.customer_id || null,
+            order_number: row.order_number,
+            created_at: row.created_at,
+            order_date: row.order_date,
+            grand_total: grandTotal,
+            amount_paid: amountPaid,
+            payment_status: pStatus,
+            total_qty: Number(row.total_qty) || 0,
+            status: row.status,
+            payment_method: row.payment_method || 'Cash',
+            items_json: row.items_json,
+            raw_source_data: row.raw_source_data,
+            customer: Array.isArray(row.customer) ? row.customer[0] : row.customer
+          }
+
+          setOrders((prev) => {
+            const next = prev.map((o) => (o.id === targetId ? mappedRow : o))
+            writeOrderHistoryCache(businessId, next.filter((o) => !o.isPendingOfflineSync))
+            return next
+          })
+        } catch {
+          // Silent non-blocking fallback
+        }
+      })()
+      return () => {
+        cancelled = true
+      }
+    }
+
+    const { _needsSingleRowRefresh: _r, _patchSeq: _s, ...cleanPatch } = patchedOrder
+    setOrders((prev) => {
+      const next = prev.map((o) => (o.id === targetId ? { ...o, ...cleanPatch } : o))
+      writeOrderHistoryCache(businessId, next.filter((o) => !o.isPendingOfflineSync))
+      return next
+    })
+  }, [isOpen, businessId, patchedOrder])
 
   const formatIDR = (val: number) => {
     return new Intl.NumberFormat('id-ID', {

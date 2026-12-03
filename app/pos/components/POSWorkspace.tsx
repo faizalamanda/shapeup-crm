@@ -2884,7 +2884,6 @@ export default function POSWorkspace({
           businessId={businessId || activeBusiness?.id || ''}
           timezone={activeBusiness?.timezone}
           onSelectOrder={(order) => {
-            setIsOrderHistoryOpen(false)
             if (onOpenOrderDetail) {
               onOpenOrderDetail(order)
             } else {

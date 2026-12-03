@@ -24,6 +24,7 @@ export default function POSContainer() {
   const [isOrderHistoryOpen, setIsOrderHistoryOpen] = useState(false)
   const [selectedOrderForDetail, setSelectedOrderForDetail] = useState<any | null>(null)
   const [orderRefreshNonce, setOrderRefreshNonce] = useState(0)
+  const [lastPatchedOrder, setLastPatchedOrder] = useState<(Record<string, any> & { id: string; _patchSeq?: number }) | null>(null)
 
   // Multi-Tenant Guard: close unified modals & clear preloaded session on business switch
   const prevBusinessIdRef = useRef<string | undefined>(activeBusiness?.id)
@@ -32,6 +33,7 @@ export default function POSContainer() {
       setIsOrderHistoryOpen(false)
       setSelectedOrderForDetail(null)
       setPreloadedSession(null)
+      setLastPatchedOrder(null)
     }
     prevBusinessIdRef.current = activeBusiness?.id
   }, [activeBusiness?.id])
@@ -50,8 +52,11 @@ export default function POSContainer() {
     setCurrentView('hub')
   }, [])
 
-  const handleOrderMutated = useCallback(() => {
+  const handleOrderMutated = useCallback((patched?: { id: string; [key: string]: any }) => {
     setOrderRefreshNonce((n) => n + 1)
+    if (patched?.id) {
+      setLastPatchedOrder({ ...patched, _patchSeq: Date.now() })
+    }
   }, [])
 
   // Manage LIFO back navigation so pressing Back in POS Workspace returns to POS Hub
@@ -90,8 +95,8 @@ export default function POSContainer() {
           onClose={() => setIsOrderHistoryOpen(false)}
           businessId={activeBusiness.id}
           timezone={activeBusiness.timezone}
+          patchedOrder={lastPatchedOrder}
           onSelectOrder={(ord) => {
-            setIsOrderHistoryOpen(false)
             setSelectedOrderForDetail(ord)
           }}
           onRefundCompleted={handleOrderMutated}

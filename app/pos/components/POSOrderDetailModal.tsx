@@ -20,6 +20,14 @@ import { resolvePosMode } from '@/lib/pos/posMode'
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.test(v)
 
+type PatchedOrderPayload = {
+  id: string
+  amount_paid?: number
+  payment_status?: 'paid' | 'partial' | 'unpaid'
+  status?: string
+  _needsSingleRowRefresh?: boolean
+}
+
 type Props = {
   isOpen: boolean
   onClose: () => void
@@ -28,8 +36,8 @@ type Props = {
   timezone?: string
   businessName?: string
   cashierName?: string
-  onRefundSuccess?: () => void
-  onOrderUpdated?: () => void
+  onRefundSuccess?: (patchedOrder?: PatchedOrderPayload) => void
+  onOrderUpdated?: (patchedOrder?: PatchedOrderPayload) => void
 }
 
 interface PaymentRecord {
@@ -494,7 +502,7 @@ export default function POSOrderDetailModal({
       }
 
       alert(`Pesanan #${currentOrder.order_number} berhasil dibatalkan dan direfund!`)
-      if (onRefundSuccess) onRefundSuccess()
+      if (onRefundSuccess) onRefundSuccess({ id: currentOrder.id, status: 'cancelled' })
       onClose()
     } catch (err: any) {
       console.error('Refund order error:', err)
@@ -573,7 +581,13 @@ export default function POSOrderDetailModal({
         setIsReceiptPreviewOpen(true)
       }
 
-      if (onOrderUpdated) onOrderUpdated()
+      if (onOrderUpdated) {
+        onOrderUpdated({
+          id: updatedOrder.id,
+          amount_paid: updatedOrder.amount_paid,
+          payment_status: updatedOrder.payment_status
+        })
+      }
     } catch (err: any) {
       console.error('Pay remaining error:', err)
       alert(`⚠️ Gagal mencatat pembayaran: ${err.message}`)
@@ -619,7 +633,13 @@ export default function POSOrderDetailModal({
         await fetchPayments(currentOrder.id)
       }
 
-      if (onOrderUpdated) onOrderUpdated()
+      if (onOrderUpdated) {
+        onOrderUpdated({
+          id: currentOrder.id,
+          amount_paid: data.amount_paid,
+          payment_status: data.payment_status
+        })
+      }
     } catch (err: any) {
       console.error('Void error:', err)
       alert('⚠️ Gagal membatalkan pembayaran: ' + err.message)
@@ -1187,7 +1207,7 @@ export default function POSOrderDetailModal({
           cashierName={cashierName}
           onSuccess={() => {
             setIsReturnModalOpen(false)
-            if (onOrderUpdated) onOrderUpdated()
+            if (onOrderUpdated) onOrderUpdated({ id: currentOrder.id, _needsSingleRowRefresh: true })
             onClose()
           }}
         />
