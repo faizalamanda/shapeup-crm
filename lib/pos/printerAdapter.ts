@@ -494,6 +494,21 @@ export interface PriorOrderSettlementReceiptLine {
   remainingBalance: number
 }
 
+export interface ReceiptPaymentLine {
+  label: string
+  amount: number
+  date?: string
+  cashReceived?: number
+  changeAmount?: number
+  isCash?: boolean
+}
+
+export interface CustomerOtherDebtItem {
+  orderNumber: string
+  remainingBalance: number
+  date?: string
+}
+
 export interface ReceiptData {
   businessName: string
   businessAddress?: string
@@ -516,11 +531,13 @@ export interface ReceiptData {
   taxTotal: number
   grandTotal: number
   paymentMethod: string
+  paymentLines?: ReceiptPaymentLine[]
   cashReceived?: number
   changeAmount?: number
   amountPaid?: number
   outstandingAmount?: number
   paymentStatus?: 'paid' | 'partial' | 'unpaid'
+  hideItemsSection?: boolean
   note?: string
   orderNote?: string
   paperSize?: PaperSize
@@ -535,6 +552,7 @@ export interface ReceiptData {
   returnReason?: string
   refundBreakdown?: Array<{ method: string; amount: number }>
   priorOrderSettlements?: PriorOrderSettlementReceiptLine[]
+  otherUnpaidOrders?: CustomerOtherDebtItem[]
   totalCustomerRemainingDebt?: number
 }
 
@@ -763,24 +781,41 @@ export function generateReceiptHtml(receipt: ReceiptData, paperSize?: PaperSize)
     `
     : ''
 
-  const cashDetailsHtml = (receipt.cashReceived !== undefined && receipt.cashReceived > 0)
+  const paymentLines = Array.isArray(receipt.paymentLines) ? receipt.paymentLines : []
+  const hasPaymentLines = paymentLines.length > 0
+
+  const effectiveCashRec = hasPaymentLines
+    ? (receipt.cashReceived ?? paymentLines.reduce((s, l) => s + Number(l.cashReceived || 0), 0))
+    : Number(receipt.cashReceived || 0)
+  const effectiveChangeAmt = hasPaymentLines
+    ? (receipt.changeAmount ?? paymentLines.reduce((s, l) => s + Number(l.changeAmount || 0), 0))
+    : Number(receipt.changeAmount || 0)
+  const shouldShowCashDetails = hasPaymentLines
+    ? (effectiveChangeAmt > 0 || (paymentLines.length === 1 && Boolean(paymentLines[0].isCash) && effectiveCashRec > 0))
+    : (receipt.cashReceived !== undefined && receipt.cashReceived > 0)
+
+  const cashDetailsHtml = shouldShowCashDetails
     ? `
       <div style="display: flex; justify-content: space-between; margin-bottom: 2px;">
-        <span>Bayar Tunai:</span>
-        <span>${receipt.cashReceived.toLocaleString('id-ID')}</span>
+        <span>${hasPaymentLines ? 'Tunai Diterima:' : 'Bayar Tunai:'}</span>
+        <span>${effectiveCashRec.toLocaleString('id-ID')}</span>
       </div>
       <div style="display: flex; justify-content: space-between; margin-bottom: 2px;">
         <span>Kembalian:</span>
-        <span>${(receipt.changeAmount || 0).toLocaleString('id-ID')}</span>
+        <span>${effectiveChangeAmt.toLocaleString('id-ID')}</span>
       </div>
     `
     : ''
 
-  const outstandingHtml = (receipt.outstandingAmount !== undefined && receipt.outstandingAmount > 0.01)
+  const paymentLinesSum = paymentLines.reduce((s, l) => s + Number(l.amount || 0), 0)
+  const resolvedPaidTotal = receipt.amountPaid !== undefined ? receipt.amountPaid : paymentLinesSum
+  const isUnpaidOrPartial = receipt.outstandingAmount !== undefined && receipt.outstandingAmount > 0.01
+
+  const outstandingHtml = isUnpaidOrPartial
     ? `
       <div style="display: flex; justify-content: space-between; margin-bottom: 2px;">
         <span>Total Dibayar:</span>
-        <span>${(receipt.amountPaid || 0).toLocaleString('id-ID')}</span>
+        <span>${(resolvedPaidTotal || 0).toLocaleString('id-ID')}</span>
       </div>
       <div style="display: flex; justify-content: space-between; margin-bottom: 2px;">
         <span>STATUS:</span>
@@ -788,11 +823,16 @@ export function generateReceiptHtml(receipt: ReceiptData, paperSize?: PaperSize)
       </div>
       <div style="display: flex; justify-content: space-between; margin-bottom: 2px; border-top: 1px dashed #000; padding-top: 2px; margin-top: 2px;">
         <span>SISA PIUTANG:</span>
-        <span>${receipt.outstandingAmount.toLocaleString('id-ID')}</span>
+        <span>${receipt.outstandingAmount!.toLocaleString('id-ID')}</span>
       </div>
     `
     : (receipt.paymentStatus === 'paid' || (receipt.amountPaid !== undefined && (receipt.outstandingAmount || 0) <= 0.01))
     ? `
+      ${hasPaymentLines ? `
+      <div style="display: flex; justify-content: space-between; margin-bottom: 2px; border-top: 1px dashed #000; padding-top: 2px; margin-top: 2px;">
+        <span>Total Dibayar:</span>
+        <span>${(resolvedPaidTotal || 0).toLocaleString('id-ID')}</span>
+      </div>` : ''}
       <div style="display: flex; justify-content: space-between; margin-bottom: 2px;">
         <span>STATUS:</span>
         <span style="text-transform: uppercase;">LUNAS</span>
@@ -800,11 +840,75 @@ export function generateReceiptHtml(receipt: ReceiptData, paperSize?: PaperSize)
     `
     : ''
 
-  const totalCustomerDebtHtml = receipt.totalCustomerRemainingDebt !== undefined
+  const paymentBlockHtml = hasPaymentLines
     ? `
-      <div style="display: flex; justify-content: space-between; margin-bottom: 2px;">
-        <span>TOTAL SISA PIUTANG:</span>
-        <span>${receipt.totalCustomerRemainingDebt.toLocaleString('id-ID')}</span>
+      <div style="margin: 4px 0;">
+        <div style="margin-bottom: 2px;">RINCIAN PEMBAYARAN:</div>
+        ${paymentLines.map((line) => {
+          const leftLabel = `${line.date ? `${line.date} ` : ''}${line.label}`
+          return `
+            <div style="display: flex; justify-content: space-between; margin-bottom: 1.5px; gap: 6px;">
+              <span style="word-break: break-word;">${escapeHtml(leftLabel)}</span>
+              <span style="white-space: nowrap; flex-shrink: 0;">${Number(line.amount || 0).toLocaleString('id-ID')}</span>
+            </div>
+          `
+        }).join('')}
+        ${cashDetailsHtml}
+        ${outstandingHtml}
+      </div>
+    `
+    : `
+      <div style="margin: 4px 0;">
+        <div style="display: flex; justify-content: space-between; margin-bottom: 2px;">
+          <span>${receipt.paymentStatus === 'unpaid' ? 'Status Transaksi:' : 'Metode Bayar:'}</span>
+          <span style="text-transform: uppercase;">${escapeHtml(receipt.paymentMethod)}</span>
+        </div>
+        ${cashDetailsHtml}
+        ${outstandingHtml}
+      </div>
+    `
+
+  const otherUnpaidOrders = Array.isArray(receipt.otherUnpaidOrders) ? receipt.otherUnpaidOrders : []
+  const otherUnpaidSum = otherUnpaidOrders.reduce((sum, o) => sum + Number(o.remainingBalance || 0), 0)
+  const hasCustomerDebtSummary =
+    otherUnpaidOrders.length > 0 ||
+    (receipt.totalCustomerRemainingDebt !== undefined && receipt.totalCustomerRemainingDebt > 0.01)
+  const resolvedTotalDebtDisplay =
+    receipt.totalCustomerRemainingDebt !== undefined
+      ? receipt.totalCustomerRemainingDebt
+      : ((receipt.outstandingAmount || 0) + otherUnpaidSum)
+
+  const customerDebtSummaryHtml = hasCustomerDebtSummary
+    ? `
+      <div class="divider"></div>
+      <div style="margin: 4px 0;">
+        <div style="margin-bottom: 2px;">INFO PIUTANG PELANGGAN:</div>
+        ${isUnpaidOrPartial && otherUnpaidOrders.length > 0 ? `
+        <div style="display: flex; justify-content: space-between; margin-bottom: 1.5px;">
+          <span>Sisa Nota Ini:</span>
+          <span>${receipt.outstandingAmount!.toLocaleString('id-ID')}</span>
+        </div>` : ''}
+        ${otherUnpaidOrders.length > 0 ? `
+        <div style="display: flex; justify-content: space-between; margin-bottom: 1.5px;">
+          <span>Piutang Nota Lain (${otherUnpaidOrders.length}):</span>
+          <span>${otherUnpaidSum.toLocaleString('id-ID')}</span>
+        </div>
+        ${otherUnpaidOrders.slice(0, 5).map((o) => `
+          <div style="display: flex; justify-content: space-between; margin-bottom: 1px; padding-left: 6px; gap: 4px; font-size: 0.92em;">
+            <span style="word-break: break-all;">#${escapeHtml(o.orderNumber)}</span>
+            <span style="white-space: nowrap; flex-shrink: 0;">${Number(o.remainingBalance || 0).toLocaleString('id-ID')}</span>
+          </div>
+        `).join('')}
+        ${otherUnpaidOrders.length > 5 ? `
+          <div style="display: flex; justify-content: space-between; margin-bottom: 1px; padding-left: 6px; gap: 4px; font-size: 0.92em;">
+            <span>+${otherUnpaidOrders.length - 5} nota lainnya</span>
+            <span style="white-space: nowrap; flex-shrink: 0;">${otherUnpaidOrders.slice(5).reduce((s, o) => s + Number(o.remainingBalance || 0), 0).toLocaleString('id-ID')}</span>
+          </div>
+        ` : ''}` : ''}
+        <div style="display: flex; justify-content: space-between; border-top: 1px dashed #000; padding-top: 2px; margin-top: 2px;">
+          <span>TOTAL SISA PIUTANG:</span>
+          <span>${resolvedTotalDebtDisplay.toLocaleString('id-ID')}</span>
+        </div>
       </div>
     `
     : ''
@@ -990,6 +1094,7 @@ export function generateReceiptHtml(receipt: ReceiptData, paperSize?: PaperSize)
 
     <div class="divider"></div>
 
+    ${!receipt.hideItemsSection ? `
     <!-- Daftar Item -->
     <div style="margin: ${isCompactHalfSheetLx310 ? '3px 0' : '5px 0'};">
       ${itemsHeaderHtml}
@@ -997,6 +1102,7 @@ export function generateReceiptHtml(receipt: ReceiptData, paperSize?: PaperSize)
     </div>
 
     <div class="divider"></div>
+    ` : ''}
 
     <!-- Perhitungan Total -->
     <div style="margin: 4px 0;">
@@ -1017,15 +1123,9 @@ export function generateReceiptHtml(receipt: ReceiptData, paperSize?: PaperSize)
     <div class="divider"></div>
 
     <!-- Detail Pembayaran & Piutang -->
-    <div style="margin: 4px 0;">
-      <div style="display: flex; justify-content: space-between; margin-bottom: 2px;">
-        <span>${receipt.paymentStatus === 'unpaid' ? 'Status Transaksi:' : 'Metode Bayar:'}</span>
-        <span style="text-transform: uppercase;">${escapeHtml(receipt.paymentMethod)}</span>
-      </div>
-      ${cashDetailsHtml}
-      ${outstandingHtml}
-      ${totalCustomerDebtHtml}
-    </div>
+    ${paymentBlockHtml}
+
+    ${customerDebtSummaryHtml}
 
     ${orderNoteHtml}
 
@@ -1208,27 +1308,29 @@ export function encodeReceiptToEscPos(receipt: ReceiptData, paperSize?: PaperSiz
   // Divider
   writeText(divider + '\n')
 
-  // 4. Items
-  for (let idx = 0; idx < (receipt.items || []).length; idx++) {
-    const item = receipt.items[idx]
-    const numPrefix = receipt.showItemNumbering ? `${idx + 1}. ` : ''
-    writeText(`${numPrefix}${item.name}\n`)
-    if (item.variant) {
-      writeText(`   • ${item.variant}\n`)
+  // 4. Items (skipped in compact settlement receipt mode)
+  if (!receipt.hideItemsSection) {
+    for (let idx = 0; idx < (receipt.items || []).length; idx++) {
+      const item = receipt.items[idx]
+      const numPrefix = receipt.showItemNumbering ? `${idx + 1}. ` : ''
+      writeText(`${numPrefix}${item.name}\n`)
+      if (item.variant) {
+        writeText(`   • ${item.variant}\n`)
+      }
+      if (item.note) {
+        writeText(`   • ${item.note}\n`)
+      }
+      const qtyPrice = `   ${item.quantity} x ${item.price.toLocaleString('id-ID')}`
+      const subtotal = item.subtotal.toLocaleString('id-ID')
+      writeText(padColumns(qtyPrice, subtotal))
+      if (item.discount && item.discount > 0) {
+        writeText(padColumns('   Diskon:', `-${item.discount.toLocaleString('id-ID')}`))
+      }
     }
-    if (item.note) {
-      writeText(`   • ${item.note}\n`)
-    }
-    const qtyPrice = `   ${item.quantity} x ${item.price.toLocaleString('id-ID')}`
-    const subtotal = item.subtotal.toLocaleString('id-ID')
-    writeText(padColumns(qtyPrice, subtotal))
-    if (item.discount && item.discount > 0) {
-      writeText(padColumns('   Diskon:', `-${item.discount.toLocaleString('id-ID')}`))
-    }
-  }
 
-  // Divider
-  writeText(divider + '\n')
+    // Divider
+    writeText(divider + '\n')
+  }
 
   // 5. Totals
   writeText(padColumns('Subtotal:', receipt.subtotal.toLocaleString('id-ID')))
@@ -1259,21 +1361,76 @@ export function encodeReceiptToEscPos(receipt: ReceiptData, paperSize?: PaperSiz
   writeText(divider + '\n')
 
   // 6. Payment details
-  const paymentMethodLabel = receipt.paymentStatus === 'unpaid' ? 'Status Transaksi:' : 'Metode Bayar:'
-  writeText(padColumns(paymentMethodLabel, (receipt.paymentMethod || 'TUNAI').toUpperCase()))
-  if (receipt.cashReceived !== undefined && receipt.cashReceived > 0) {
-    writeText(padColumns('Bayar Tunai:', receipt.cashReceived.toLocaleString('id-ID')))
-    writeText(padColumns('Kembalian:', (receipt.changeAmount || 0).toLocaleString('id-ID')))
+  const escPaymentLines = Array.isArray(receipt.paymentLines) ? receipt.paymentLines : []
+  const escHasPaymentLines = escPaymentLines.length > 0
+  const escCashRec = escHasPaymentLines
+    ? (receipt.cashReceived ?? escPaymentLines.reduce((s, l) => s + Number(l.cashReceived || 0), 0))
+    : Number(receipt.cashReceived || 0)
+  const escChangeAmt = escHasPaymentLines
+    ? (receipt.changeAmount ?? escPaymentLines.reduce((s, l) => s + Number(l.changeAmount || 0), 0))
+    : Number(receipt.changeAmount || 0)
+  const escShowCashDetails = escHasPaymentLines
+    ? (escChangeAmt > 0 || (escPaymentLines.length === 1 && Boolean(escPaymentLines[0].isCash) && escCashRec > 0))
+    : (receipt.cashReceived !== undefined && receipt.cashReceived > 0)
+
+  if (escHasPaymentLines) {
+    writeText('RINCIAN PEMBAYARAN:\n')
+    for (const line of escPaymentLines) {
+      const leftLabel = `${line.date ? `${line.date} ` : ''}${line.label}`
+      writeText(padColumns(leftLabel, Number(line.amount || 0).toLocaleString('id-ID')))
+    }
+  } else {
+    const paymentMethodLabel = receipt.paymentStatus === 'unpaid' ? 'Status Transaksi:' : 'Metode Bayar:'
+    writeText(padColumns(paymentMethodLabel, (receipt.paymentMethod || 'TUNAI').toUpperCase()))
   }
-  if (receipt.outstandingAmount !== undefined && receipt.outstandingAmount > 0.01) {
-    writeText(padColumns('Total Dibayar:', (receipt.amountPaid || 0).toLocaleString('id-ID')))
+
+  if (escShowCashDetails) {
+    writeText(padColumns(escHasPaymentLines ? 'Tunai Diterima:' : 'Bayar Tunai:', escCashRec.toLocaleString('id-ID')))
+    writeText(padColumns('Kembalian:', escChangeAmt.toLocaleString('id-ID')))
+  }
+
+  const escPaidTotal = receipt.amountPaid !== undefined
+    ? receipt.amountPaid
+    : escPaymentLines.reduce((s, l) => s + Number(l.amount || 0), 0)
+  const escIsUnpaidOrPartial = receipt.outstandingAmount !== undefined && receipt.outstandingAmount > 0.01
+
+  if (escIsUnpaidOrPartial) {
+    writeText(padColumns('Total Dibayar:', (escPaidTotal || 0).toLocaleString('id-ID')))
     writeText(padColumns('STATUS:', 'BELUM LUNAS'))
-    writeText(padColumns('SISA PIUTANG:', receipt.outstandingAmount.toLocaleString('id-ID')))
+    writeText(padColumns('SISA PIUTANG:', receipt.outstandingAmount!.toLocaleString('id-ID')))
   } else if (receipt.paymentStatus === 'paid' || (receipt.amountPaid !== undefined && (receipt.outstandingAmount || 0) <= 0.01)) {
+    if (escHasPaymentLines) {
+      writeText(padColumns('Total Dibayar:', (escPaidTotal || 0).toLocaleString('id-ID')))
+    }
     writeText(padColumns('STATUS:', 'LUNAS'))
   }
-  if (receipt.totalCustomerRemainingDebt !== undefined) {
-    writeText(padColumns('TOTAL SISA PIUTANG:', receipt.totalCustomerRemainingDebt.toLocaleString('id-ID')))
+
+  const escOtherUnpaid = Array.isArray(receipt.otherUnpaidOrders) ? receipt.otherUnpaidOrders : []
+  const escOtherSum = escOtherUnpaid.reduce((s, o) => s + Number(o.remainingBalance || 0), 0)
+  const escHasDebtSummary =
+    escOtherUnpaid.length > 0 ||
+    (receipt.totalCustomerRemainingDebt !== undefined && receipt.totalCustomerRemainingDebt > 0.01)
+
+  if (escHasDebtSummary) {
+    writeText(divider + '\n')
+    writeText('INFO PIUTANG PELANGGAN:\n')
+    if (escIsUnpaidOrPartial && escOtherUnpaid.length > 0) {
+      writeText(padColumns('Sisa Nota Ini:', receipt.outstandingAmount!.toLocaleString('id-ID')))
+    }
+    if (escOtherUnpaid.length > 0) {
+      writeText(padColumns(`Piutang Nota Lain (${escOtherUnpaid.length}):`, escOtherSum.toLocaleString('id-ID')))
+      for (const o of escOtherUnpaid.slice(0, 5)) {
+        writeText(padColumns(`  #${o.orderNumber}`, Number(o.remainingBalance || 0).toLocaleString('id-ID')))
+      }
+      if (escOtherUnpaid.length > 5) {
+        const extraSum = escOtherUnpaid.slice(5).reduce((s, o) => s + Number(o.remainingBalance || 0), 0)
+        writeText(padColumns(`  +${escOtherUnpaid.length - 5} nota lainnya`, extraSum.toLocaleString('id-ID')))
+      }
+    }
+    const escTotalDebt = receipt.totalCustomerRemainingDebt !== undefined
+      ? receipt.totalCustomerRemainingDebt
+      : ((receipt.outstandingAmount || 0) + escOtherSum)
+    writeText(padColumns('TOTAL SISA PIUTANG:', escTotalDebt.toLocaleString('id-ID')))
   }
 
   // 7. Catatan Global Pesanan (Moved to bottom below payment details)

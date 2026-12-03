@@ -57,6 +57,10 @@ function mapOutboxRecordToHistoryItem(item: PosOutboxRecord): POSOrderHistoryIte
     id: `offline-${item.attemptId}`,
     attemptId: item.attemptId,
     business_id: item.businessId,
+    customer_id:
+      typeof payload.customer_id === 'string' && payload.customer_id !== 'guest'
+        ? payload.customer_id
+        : null,
     order_number: item.orderNumber,
     created_at: item.createdAt,
     order_date: item.createdAt,
@@ -97,6 +101,7 @@ export type POSOrderHistoryItem = {
   id: string
   attemptId?: string
   business_id?: string
+  customer_id?: string | null
   order_number: string
   created_at: string
   order_date?: string
@@ -155,6 +160,7 @@ export default function OrderHistoryModal({
         .select(`
           id, 
           business_id,
+          customer_id,
           order_number, 
           order_date,
           created_at, 
@@ -188,6 +194,7 @@ export default function OrderHistoryModal({
         return {
           id: o.id,
           business_id: o.business_id || businessId,
+          customer_id: o.customer_id || null,
           order_number: o.order_number,
           created_at: o.created_at,
           order_date: o.order_date,

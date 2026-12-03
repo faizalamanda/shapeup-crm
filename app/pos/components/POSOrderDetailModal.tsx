@@ -3,7 +3,7 @@
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import { FullScreenModal } from '@/components/ui/FullScreenModal'
 import { formatDisplayDate } from '@/lib/timeUtils'
-import { ReceiptData, ReceiptLoyaltyInfo } from '@/lib/pos/printerAdapter'
+import { ReceiptData, ReceiptLoyaltyInfo, CustomerOtherDebtItem } from '@/lib/pos/printerAdapter'
 import ReceiptPreviewModal from './ReceiptPreviewModal'
 import KitchenTicketPreviewModal from './KitchenTicketPreviewModal'
 import { getStoredReceiptSettings } from './ReceiptSettingsModal'
@@ -16,6 +16,9 @@ import POSReturnModal from './POSReturnModal'
 import { supabase } from '@/lib/supabase'
 import { useUserContext } from '@/components/UserContext'
 import { resolvePosMode } from '@/lib/pos/posMode'
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.test(v)
 
 type Props = {
   isOpen: boolean
@@ -34,6 +37,7 @@ interface PaymentRecord {
   date: string
   amount: number
   payment_method: string
+  payment_method_account_id?: string | null
   payment_kind: 'payment' | 'refund' | 'void'
   cash_received: number
   change_amount: number
@@ -41,6 +45,7 @@ interface PaymentRecord {
   notes?: string | null
   created_at: string
   voided_payment_id?: string | null
+  account?: { name?: string | null; code?: string | null } | null
 }
 
 export default function POSOrderDetailModal({
@@ -66,6 +71,9 @@ export default function POSOrderDetailModal({
 
   const [isReceiptPreviewOpen, setIsReceiptPreviewOpen] = useState(false)
   const [receiptData, setReceiptData] = useState<ReceiptData | null>(null)
+  const [receiptMode, setReceiptMode] = useState<'settlement' | 'full'>('full')
+  const [showReceiptModeToggle, setShowReceiptModeToggle] = useState(false)
+  const [otherUnpaidOrders, setOtherUnpaidOrders] = useState<CustomerOtherDebtItem[]>([])
   const [kitchenTickets, setKitchenTickets] = useState<KitchenTicketData[]>([])
   const [isKitchenModalOpen, setIsKitchenModalOpen] = useState(false)
   const [processingRefund, setProcessingRefund] = useState(false)
@@ -83,17 +91,40 @@ export default function POSOrderDetailModal({
     setCurrentOrder(order)
     setIsPayModalOpen(false)
     setIsReturnModalOpen(false)
+    setIsReceiptPreviewOpen(false)
+    setShowReceiptModeToggle(false)
     setRefundError(null)
   }, [order])
 
   const orderId = currentOrder?.id
 
-  // Fetch payments from order_payments table
-  const fetchPayments = useCallback(async (targetOrderId: string) => {
-    if (!targetOrderId) return
+  // Fetch payments from order_payments table (with account label resolution)
+  const fetchPayments = useCallback(async (targetOrderId: string): Promise<PaymentRecord[]> => {
+    if (!targetOrderId) return []
+    if (!isUuid(targetOrderId)) {
+      const rawPayments = currentOrder?.raw_source_data?.payments || []
+      const mapped: PaymentRecord[] = Array.isArray(rawPayments)
+        ? rawPayments.map((rp: any, idx: number) => ({
+            id: `raw-${idx}`,
+            date: currentOrder?.order_date || currentOrder?.created_at || new Date().toISOString(),
+            amount: Number(rp.amount || currentOrder?.grand_total || 0),
+            payment_method: String(rp.method || currentOrder?.payment_method || 'cash').toLowerCase(),
+            payment_kind: 'payment',
+            cash_received: Number(rp.cash_received || rp.amount || 0),
+            change_amount: Number(rp.change_amount || 0),
+            reference_number: rp.reference_number || null,
+            notes: rp.notes || null,
+            created_at: currentOrder?.created_at || new Date().toISOString(),
+            account: rp.account_name ? { name: rp.account_name } : null
+          }))
+        : []
+      setPayments(mapped)
+      return mapped
+    }
     setLoadingPayments(true)
     setPaymentError(null)
     try {
+      let rows: PaymentRecord[] = []
       const { data, error } = await supabase
         .from('order_payments')
         .select(`
@@ -101,41 +132,89 @@ export default function POSOrderDetailModal({
           date,
           amount,
           payment_method,
+          payment_method_account_id,
           payment_kind,
           cash_received,
           change_amount,
           reference_number,
           notes,
           created_at,
-          voided_payment_id
+          voided_payment_id,
+          account:accounts!payment_method_account_id(name, code)
         `)
         .eq('order_id', targetOrderId)
         .order('created_at', { ascending: true })
 
       if (error) {
-        console.warn('Fetch order_payments warning:', error.message)
-        const rawPayments = currentOrder?.raw_source_data?.payments || []
-        if (rawPayments.length > 0) {
-          const mapped: PaymentRecord[] = rawPayments.map((rp: any, idx: number) => ({
-            id: `raw-${idx}`,
-            date: currentOrder.order_date || currentOrder.created_at,
-            amount: Number(rp.amount || currentOrder.grand_total || 0),
-            payment_method: String(rp.method || currentOrder.payment_method || 'cash').toLowerCase(),
-            payment_kind: 'payment',
-            cash_received: Number(rp.cash_received || rp.amount || 0),
-            change_amount: Number(rp.change_amount || 0),
-            reference_number: rp.reference_number || null,
-            notes: rp.notes || null,
-            created_at: currentOrder.created_at
-          }))
-          setPayments(mapped)
-          return
+        // Fallback query without nested join in case PostgREST FK hint differs
+        const { data: plainData, error: plainErr } = await supabase
+          .from('order_payments')
+          .select(`
+            id,
+            date,
+            amount,
+            payment_method,
+            payment_method_account_id,
+            payment_kind,
+            cash_received,
+            change_amount,
+            reference_number,
+            notes,
+            created_at,
+            voided_payment_id
+          `)
+          .eq('order_id', targetOrderId)
+          .order('created_at', { ascending: true })
+
+        if (plainErr) {
+          console.warn('Fetch order_payments warning:', plainErr.message)
+          const rawPayments = currentOrder?.raw_source_data?.payments || []
+          if (rawPayments.length > 0) {
+            const mapped: PaymentRecord[] = rawPayments.map((rp: any, idx: number) => ({
+              id: `raw-${idx}`,
+              date: currentOrder.order_date || currentOrder.created_at,
+              amount: Number(rp.amount || currentOrder.grand_total || 0),
+              payment_method: String(rp.method || currentOrder.payment_method || 'cash').toLowerCase(),
+              payment_kind: 'payment',
+              cash_received: Number(rp.cash_received || rp.amount || 0),
+              change_amount: Number(rp.change_amount || 0),
+              reference_number: rp.reference_number || null,
+              notes: rp.notes || null,
+              created_at: currentOrder.created_at,
+              account: rp.account_name ? { name: rp.account_name } : null
+            }))
+            setPayments(mapped)
+            return mapped
+          }
+          setPaymentError(plainErr.message)
+          return []
         }
-        setPaymentError(error.message)
-        return
+
+        const plainRows = (plainData as PaymentRecord[]) || []
+        const accIds = Array.from(
+          new Set(plainRows.map((r) => r.payment_method_account_id).filter((id): id is string => Boolean(id)))
+        )
+        const accMap = new Map<string, { name?: string | null; code?: string | null }>()
+        if (accIds.length > 0) {
+          const { data: accRows } = await supabase
+            .from('accounts')
+            .select('id, name, code')
+            .in('id', accIds)
+          for (const a of accRows || []) {
+            accMap.set(a.id, { name: a.name, code: a.code })
+          }
+        }
+        rows = plainRows.map((r) => ({
+          ...r,
+          account: r.payment_method_account_id ? accMap.get(r.payment_method_account_id) || null : null
+        }))
+      } else {
+        rows = ((data as any[]) || []).map((r) => ({
+          ...r,
+          account: Array.isArray(r.account) ? r.account[0] || null : r.account || null
+        }))
       }
 
-      const rows = (data as PaymentRecord[]) || []
       if (rows.length === 0 && currentOrder?.raw_source_data?.payments) {
         const rawList = currentOrder.raw_source_data.payments
         const mapped: PaymentRecord[] = rawList.map((rp: any, idx: number) => ({
@@ -148,27 +227,65 @@ export default function POSOrderDetailModal({
           change_amount: Number(rp.change_amount || 0),
           reference_number: rp.reference_number || null,
           notes: rp.notes || null,
-          created_at: currentOrder.created_at
+          created_at: currentOrder.created_at,
+          account: rp.account_name ? { name: rp.account_name } : null
         }))
         setPayments(mapped)
-      } else {
-        setPayments(rows)
+        return mapped
       }
+
+      setPayments(rows)
+      return rows
     } catch (err: any) {
       console.error('Fetch order payments error:', err)
       setPaymentError(err.message || 'Gagal memuat rincian pembayaran.')
+      return []
     } finally {
       setLoadingPayments(false)
     }
   }, [currentOrder?.raw_source_data, currentOrder?.order_date, currentOrder?.created_at, currentOrder?.grand_total, currentOrder?.payment_method])
 
+  const fetchOtherUnpaidOrders = useCallback(
+    async (targetBizId?: string, targetCustId?: string | null, excludeOrderId?: string): Promise<CustomerOtherDebtItem[]> => {
+      if (!isUuid(targetBizId) || !isUuid(targetCustId) || !isUuid(excludeOrderId)) {
+        setOtherUnpaidOrders([])
+        return []
+      }
+      try {
+        const res = await fetch(
+          `/api/pos/customer-receivables?customer_id=${encodeURIComponent(targetCustId)}&business_id=${encodeURIComponent(targetBizId)}`,
+          { headers: { 'x-business-id': targetBizId } }
+        )
+        const data = res.ok ? await res.json().catch(() => null) : null
+        if (!data?.success || !Array.isArray(data.unpaidOrders)) {
+          setOtherUnpaidOrders([])
+          return []
+        }
+        const mapped: CustomerOtherDebtItem[] = data.unpaidOrders
+          .filter((o: any) => o.id !== excludeOrderId && Number(o.remaining_balance || 0) > 0.01)
+          .map((o: any) => ({
+            orderNumber: o.order_number,
+            remainingBalance: Number(o.remaining_balance || 0),
+            date: o.order_date
+          }))
+        setOtherUnpaidOrders(mapped)
+        return mapped
+      } catch {
+        setOtherUnpaidOrders([])
+        return []
+      }
+    },
+    []
+  )
+
   useEffect(() => {
     if (isOpen && orderId) {
-      fetchPayments(orderId)
+      void fetchPayments(orderId)
+      void fetchOtherUnpaidOrders(effectiveBusinessId, currentOrder?.customer_id, orderId)
       // Check loyalty points ledger for this historical order (non-blocking)
       const targetCustomerId = currentOrder?.customer_id
       const targetOrderId = orderId
-      if (targetCustomerId) {
+      if (isUuid(targetCustomerId) && isUuid(targetOrderId)) {
         async function fetchOrderLoyalty() {
           try {
             const { data } = await supabase
@@ -198,9 +315,10 @@ export default function POSOrderDetailModal({
       }
     } else {
       setPayments([])
+      setOtherUnpaidOrders([])
       setOrderLoyaltyInfo(null)
     }
-  }, [isOpen, orderId, currentOrder?.customer_id, fetchPayments])
+  }, [isOpen, orderId, effectiveBusinessId, currentOrder?.customer_id, fetchPayments, fetchOtherUnpaidOrders])
 
   // Set of voided payment IDs to identify cancelled lines
   const voidedPaymentIds = useMemo(() => {
@@ -267,17 +385,48 @@ export default function POSOrderDetailModal({
   const changeAmountFallback = Number(raw.change_amount || 0)
   const numberAudit = useMemo(() => extractPosOrderNumberAudit(currentOrder), [currentOrder])
 
+  const buildCurrentReceipt = useCallback(
+    (
+      mode: 'settlement' | 'full',
+      overrideOrder?: any,
+      overridePayments?: PaymentRecord[],
+      overrideOtherDebts?: CustomerOtherDebtItem[]
+    ): ReceiptData | null => {
+      const targetOrd = overrideOrder || currentOrder
+      if (!targetOrd) return null
+      const ordOutstanding = Math.max(
+        0,
+        Number(targetOrd.grand_total || 0) -
+          Number(targetOrd.amount_paid ?? (targetOrd.status === 'completed' ? targetOrd.grand_total : 0))
+      )
+      const isSettled = targetOrd.payment_status === 'paid' || ordOutstanding <= 0.01
+      return buildReceiptDataFromOrder(targetOrd, {
+        businessName,
+        cashierName,
+        timezone,
+        payments: overridePayments ?? payments,
+        loyaltyInfo: orderLoyaltyInfo || undefined,
+        otherUnpaidOrders: overrideOtherDebts ?? otherUnpaidOrders,
+        receiptTitle:
+          mode === 'settlement'
+            ? isSettled
+              ? 'BUKTI PELUNASAN PIUTANG'
+              : 'BUKTI PEMBAYARAN CICILAN'
+            : undefined,
+        hideItemsSection: mode === 'settlement'
+      })
+    },
+    [currentOrder, businessName, cashierName, timezone, payments, orderLoyaltyInfo, otherUnpaidOrders]
+  )
+
   // ─── HANDLER: PRINT RECEIPT ─────────────────────────────────────────────────
   const handleOpenReceipt = () => {
     if (!currentOrder) return
-    const rData = buildReceiptDataFromOrder(currentOrder, {
-      businessName,
-      cashierName,
-      timezone,
-      payments,
-      loyaltyInfo: orderLoyaltyInfo || undefined
-    })
+    const rData = buildCurrentReceipt('full')
+    if (!rData) return
 
+    setReceiptMode('full')
+    setShowReceiptModeToggle(payments.length > 0)
     setReceiptData(rData)
     setIsReceiptPreviewOpen(true)
   }
@@ -359,6 +508,7 @@ export default function POSOrderDetailModal({
   const handleConfirmPayRemaining = async (paymentResult: PaymentResult) => {
     if (!currentOrder) return
     try {
+      let updatedOrder = { ...currentOrder }
       for (const item of paymentResult.payments) {
         const headers: Record<string, string> = { 'Content-Type': 'application/json' }
         if (effectiveBusinessId) headers['x-business-id'] = effectiveBusinessId
@@ -383,19 +533,46 @@ export default function POSOrderDetailModal({
           throw new Error(data.error || 'Gagal memproses pembayaran')
         }
 
-        setCurrentOrder((prev: any) => ({
-          ...prev,
+        updatedOrder = {
+          ...updatedOrder,
           amount_paid: data.amount_paid,
           payment_status: data.payment_status
-        }))
+        }
+        setCurrentOrder(updatedOrder)
       }
 
-      alert('Pembayaran cicilan / pelunasan berhasil dicatat!')
       setIsPayModalOpen(false)
 
-      if (currentOrder?.id) {
-        await fetchPayments(currentOrder.id)
+      const [freshPayments, freshOtherDebts] = await Promise.all([
+        currentOrder?.id ? fetchPayments(currentOrder.id) : Promise.resolve([]),
+        fetchOtherUnpaidOrders(effectiveBusinessId, currentOrder?.customer_id, currentOrder?.id)
+      ])
+
+      const fallbackNewPayments: PaymentRecord[] = paymentResult.payments.map((item, idx) => ({
+        id: `settled-${Date.now()}-${idx}`,
+        date: new Date().toISOString(),
+        amount: Number(item.amount || 0),
+        payment_method: String(item.method || 'cash').toLowerCase(),
+        payment_method_account_id: item.payment_method_account_id || item.account_id || null,
+        payment_kind: 'payment',
+        cash_received: Number(item.cash_received || item.amount || 0),
+        change_amount: Number(item.change_amount || 0),
+        reference_number: item.reference_number || null,
+        notes: item.notes || null,
+        created_at: new Date().toISOString(),
+        account: item.account_name ? { name: item.account_name } : null
+      }))
+      const effectiveFreshPayments =
+        freshPayments.length > 0 ? freshPayments : [...payments, ...fallbackNewPayments]
+
+      const settlementReceipt = buildCurrentReceipt('settlement', updatedOrder, effectiveFreshPayments, freshOtherDebts)
+      if (settlementReceipt) {
+        setReceiptMode('settlement')
+        setShowReceiptModeToggle(true)
+        setReceiptData(settlementReceipt)
+        setIsReceiptPreviewOpen(true)
       }
+
       if (onOrderUpdated) onOrderUpdated()
     } catch (err: any) {
       console.error('Pay remaining error:', err)
@@ -837,7 +1014,7 @@ export default function POSOrderDetailModal({
                         <div className="space-y-0.5">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-bold text-slate-900 text-xs">
-                              {renderPaymentMethodLabel(p.payment_method)}
+                              {p.account?.name || renderPaymentMethodLabel(p.payment_method)}
                             </span>
 
                             {isVoidRecord && (
@@ -960,6 +1137,18 @@ export default function POSOrderDetailModal({
           isOpen={isReceiptPreviewOpen}
           onClose={() => setIsReceiptPreviewOpen(false)}
           receipt={receiptData}
+          receiptModeToggle={
+            showReceiptModeToggle
+              ? {
+                  activeMode: receiptMode,
+                  onChangeMode: (nextMode) => {
+                    setReceiptMode(nextMode)
+                    const nextReceipt = buildCurrentReceipt(nextMode)
+                    if (nextReceipt) setReceiptData(nextReceipt)
+                  }
+                }
+              : undefined
+          }
         />
       )}
 

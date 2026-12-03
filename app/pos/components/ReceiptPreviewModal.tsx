@@ -17,9 +17,13 @@ type Props = {
   isOpen: boolean
   onClose: () => void
   receipt: ReceiptData | null
+  receiptModeToggle?: {
+    activeMode: 'settlement' | 'full'
+    onChangeMode: (mode: 'settlement' | 'full') => void
+  }
 }
 
-export default function ReceiptPreviewModal({ isOpen, onClose, receipt }: Props) {
+export default function ReceiptPreviewModal({ isOpen, onClose, receipt, receiptModeToggle }: Props) {
   useModalBackHandler(isOpen, onClose)
   const [mounted, setMounted] = useState(false)
   const [paperSize, setPaperSize] = useState<PaperSize>(() => {
@@ -132,6 +136,34 @@ export default function ReceiptPreviewModal({ isOpen, onClose, receipt }: Props)
             </button>
           </div>
         </div>
+
+        {/* Mode Toggle (Bukti Pelunasan Ringkas vs Nota Lengkap) */}
+        {receiptModeToggle && (
+          <div className="px-4 py-2.5 border-b border-gray-200 bg-slate-50 flex items-center gap-2 no-print">
+            <button
+              type="button"
+              onClick={() => receiptModeToggle.onChangeMode('settlement')}
+              className={`flex-1 py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                receiptModeToggle.activeMode === 'settlement'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              Bukti Pelunasan (Ringkas)
+            </button>
+            <button
+              type="button"
+              onClick={() => receiptModeToggle.onChangeMode('full')}
+              className={`flex-1 py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                receiptModeToggle.activeMode === 'full'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              Nota Lengkap (Dengan Item)
+            </button>
+          </div>
+        )}
 
         {/* Printable Receipt Frame (Unified Sandboxed Frame) */}
         <div className="p-4 bg-gray-100 overflow-y-auto flex-1 flex justify-center items-start">

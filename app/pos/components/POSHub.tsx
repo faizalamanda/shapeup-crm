@@ -10,9 +10,7 @@ import PettyCashModal from './PettyCashModal'
 import ShiftDetailModal from './ShiftDetailModal'
 import ReceiptSettingsModal from './ReceiptSettingsModal'
 import ReceiptPreviewModal from './ReceiptPreviewModal'
-import POSOrderDetailModal from './POSOrderDetailModal'
-import OrderHistoryModal from '../../orders/pos/components/OrderHistoryModal'
-import { ReceiptData } from '@/lib/pos/printerAdapter'
+import { ReceiptData, CustomerOtherDebtItem, ReceiptLoyaltyInfo } from '@/lib/pos/printerAdapter'
 import { buildReceiptDataFromOrder } from '@/lib/pos/receiptDataBuilder'
 import { prefetchPosCatalog } from '@/lib/posCatalogStore'
 import {
@@ -35,6 +33,9 @@ type Props = {
     accounts?: any[]
     posRegisters?: any[]
   }
+  onOpenOrderHistory?: () => void
+  onOpenOrderDetail?: (order: any) => void
+  orderRefreshNonce?: number
 }
 
 // ─── L2 SessionStorage Cache for 0ms Instant Hub Hydration ───────────────────
@@ -51,6 +52,9 @@ interface POSHubCacheEntry {
   totalDrawerCash: number
   ts: number
 }
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.test(v)
 
 const HUB_CACHE_TTL = 5 * 60_000 // 5 minutes
 
@@ -81,7 +85,13 @@ function writeHubCache(businessId: string | undefined, data: Omit<POSHubCacheEnt
   } catch {}
 }
 
-export default function POSHub({ onOpenWorkspace, preloadedSession }: Props) {
+export default function POSHub({
+  onOpenWorkspace,
+  preloadedSession,
+  onOpenOrderHistory,
+  onOpenOrderDetail,
+  orderRefreshNonce
+}: Props) {
   const { activeBusiness, userProfile, bizLoading, currentUserRole, isOwner, currentUserPermissions } = useUserContext()
   const timezone = activeBusiness?.timezone
   const isAdmin = Boolean(isOwner || currentUserRole === 'admin' || currentUserPermissions?.includes('full_access'))
@@ -117,11 +127,8 @@ export default function POSHub({ onOpenWorkspace, preloadedSession }: Props) {
   const [isShiftDetailOpen, setIsShiftDetailOpen] = useState(false)
   const [selectedShiftIdForDetail, setSelectedShiftIdForDetail] = useState<string | null>(null)
   const [isReceiptSettingsOpen, setIsReceiptSettingsOpen] = useState(false)
-  const [selectedOrder, setSelectedOrder] = useState<any | null>(null)
-  const [isOrderDetailOpen, setIsOrderDetailOpen] = useState(false)
   const [quickPrintReceipt, setQuickPrintReceipt] = useState<ReceiptData | null>(null)
   const [isReceiptPreviewOpen, setIsReceiptPreviewOpen] = useState(false)
-  const [isOrderHistoryOpen, setIsOrderHistoryOpen] = useState(false)
   const [outboxCounts, setOutboxCounts] = useState<{ pending: number; failed: number }>({ pending: 0, failed: 0 })
   const [syncingOutbox, setSyncingOutbox] = useState(false)
 
@@ -233,6 +240,13 @@ export default function POSHub({ onOpenWorkspace, preloadedSession }: Props) {
   useEffect(() => {
     loadData({ silent: true })
   }, [loadData])
+
+  // Revalidate Hub data whenever unified Layanan Nota modal mutates an order (payment, void, refund, exchange)
+  useEffect(() => {
+    if (orderRefreshNonce && orderRefreshNonce > 0) {
+      void loadData({ silent: true })
+    }
+  }, [orderRefreshNonce, loadData])
 
   // Auto-flush Local-First POS outbox when entering POS Hub, reconnecting, or returning to tab
   useEffect(() => {
@@ -410,12 +424,112 @@ export default function POSHub({ onOpenWorkspace, preloadedSession }: Props) {
     }
   }, [activeShift])
 
-  // Quick Direct Print Receipt
-  const handleDirectPrintOrder = (order: any) => {
+  // Quick Direct Print Receipt (synchronized with full paymentLines, loyalty & other customer debts)
+  const handleDirectPrintOrder = async (order: any) => {
+    const bizId = order?.business_id || activeBusiness?.id
+    let payments: any[] = []
+    let otherUnpaidOrders: CustomerOtherDebtItem[] = []
+    let loyaltyInfo: ReceiptLoyaltyInfo | undefined = undefined
+
+    if (isUuid(order?.id)) {
+      try {
+        const payPromise = (async () => {
+          const { data, error } = await supabase
+            .from('order_payments')
+            .select(`
+              id,
+              date,
+              amount,
+              payment_method,
+              payment_method_account_id,
+              payment_kind,
+              cash_received,
+              change_amount,
+              voided_payment_id,
+              created_at,
+              account:accounts!payment_method_account_id(name, code)
+            `)
+            .eq('order_id', order.id)
+            .order('created_at', { ascending: true })
+
+          if (!error && data) {
+            return data.map((r: any) => ({
+              ...r,
+              account: Array.isArray(r.account) ? r.account[0] || null : r.account || null
+            }))
+          }
+          const { data: plain } = await supabase
+            .from('order_payments')
+            .select('id, date, amount, payment_method, payment_method_account_id, payment_kind, cash_received, change_amount, voided_payment_id, created_at')
+            .eq('order_id', order.id)
+            .order('created_at', { ascending: true })
+          const plainRows = plain || []
+          const accIds = Array.from(new Set(plainRows.map((r: any) => r.payment_method_account_id).filter(Boolean)))
+          const accMap = new Map<string, { name?: string; code?: string }>()
+          if (accIds.length > 0) {
+            const { data: accRows } = await supabase.from('accounts').select('id, name, code').in('id', accIds)
+            for (const a of accRows || []) accMap.set(a.id, { name: a.name, code: a.code })
+          }
+          return plainRows.map((r: any) => ({
+            ...r,
+            account: r.payment_method_account_id ? accMap.get(r.payment_method_account_id) || null : null
+          }))
+        })()
+
+        const debtPromise = (async () => {
+          if (!isUuid(bizId) || !isUuid(order?.customer_id)) return []
+          const res = await fetch(
+            `/api/pos/customer-receivables?customer_id=${encodeURIComponent(order.customer_id)}&business_id=${encodeURIComponent(bizId)}`,
+            { headers: { 'x-business-id': bizId } }
+          )
+          const json = res.ok ? await res.json().catch(() => null) : null
+          if (!json?.success || !Array.isArray(json.unpaidOrders)) return []
+          return json.unpaidOrders
+            .filter((o: any) => o.id !== order.id && Number(o.remaining_balance || 0) > 0.01)
+            .map((o: any) => ({
+              orderNumber: o.order_number,
+              remainingBalance: Number(o.remaining_balance || 0),
+              date: o.order_date
+            }))
+        })()
+
+        const loyaltyPromise = (async () => {
+          if (!isUuid(order?.customer_id)) return undefined
+          const { data } = await supabase
+            .from('loyalty_point_ledger')
+            .select('points, balance_after')
+            .eq('order_id', order.id)
+            .eq('type', 'earned')
+            .maybeSingle()
+          if (!data) return undefined
+          return {
+            tierName: 'Member',
+            tierBadge: '🎖️',
+            pointsEarned: data.points,
+            currentBalance: data.balance_after
+          }
+        })()
+
+        const [resolvedPays, resolvedDebts, resolvedLoyalty] = await Promise.all([
+          payPromise.catch(() => []),
+          debtPromise.catch(() => []),
+          loyaltyPromise.catch(() => undefined)
+        ])
+        payments = resolvedPays
+        otherUnpaidOrders = resolvedDebts
+        loyaltyInfo = resolvedLoyalty
+      } catch {
+        // Non-fatal fallback to base order fields
+      }
+    }
+
     const receipt = buildReceiptDataFromOrder(order, {
       businessName: activeBusiness?.name,
       cashierName,
-      timezone
+      timezone,
+      payments,
+      otherUnpaidOrders,
+      loyaltyInfo
     })
     setQuickPrintReceipt(receipt)
     setIsReceiptPreviewOpen(true)
@@ -556,7 +670,7 @@ export default function POSHub({ onOpenWorkspace, preloadedSession }: Props) {
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => setIsOrderHistoryOpen(true)}
+                onClick={() => onOpenOrderHistory?.()}
                 className="px-3 py-1.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 font-bold text-xs transition"
               >
                 Lihat Layanan Nota
@@ -664,7 +778,7 @@ export default function POSHub({ onOpenWorkspace, preloadedSession }: Props) {
                   {/* Layanan Nota & Piutang */}
                   <button
                     type="button"
-                    onClick={() => setIsOrderHistoryOpen(true)}
+                    onClick={() => onOpenOrderHistory?.()}
                     className="px-4 py-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/80 font-bold rounded-2xl text-xs sm:text-sm transition flex items-center justify-center gap-1.5"
                     title="Pusat Layanan Nota: Pelunasan Piutang, Tukar Ukuran, dan Refund"
                   >
@@ -687,7 +801,7 @@ export default function POSHub({ onOpenWorkspace, preloadedSession }: Props) {
                 <div className="flex items-center gap-2 flex-wrap">
                   <button
                     type="button"
-                    onClick={() => setIsOrderHistoryOpen(true)}
+                    onClick={() => onOpenOrderHistory?.()}
                     className="px-5 py-3.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-2xl text-xs sm:text-sm transition flex items-center justify-center gap-1.5"
                     title="Pusat Layanan Nota: Pelunasan Piutang, Tukar Ukuran, dan Refund"
                   >
@@ -1272,10 +1386,7 @@ export default function POSHub({ onOpenWorkspace, preloadedSession }: Props) {
         timezone={timezone}
         businessName={activeBusiness?.name || 'ShapeUp Store'}
         onReprintOrder={(order) => handleDirectPrintOrder(order)}
-        onOpenOrderDetail={(order) => {
-          setSelectedOrder(order)
-          setIsOrderDetailOpen(true)
-        }}
+        onOpenOrderDetail={(order) => onOpenOrderDetail?.(order)}
         onReprintZReport={(receipt) => {
           setQuickPrintReceipt(receipt)
           setIsReceiptPreviewOpen(true)
@@ -1291,25 +1402,7 @@ export default function POSHub({ onOpenWorkspace, preloadedSession }: Props) {
         businessId={activeBusiness?.id}
       />
 
-      {/* 5. Order Detail & Payment Ledger Modal */}
-      {selectedOrder && (
-        <POSOrderDetailModal
-          isOpen={isOrderDetailOpen}
-          onClose={() => {
-            setIsOrderDetailOpen(false)
-            setSelectedOrder(null)
-          }}
-          order={selectedOrder}
-          businessId={activeBusiness?.id}
-          timezone={timezone}
-          businessName={activeBusiness?.name || 'ShapeUp Store'}
-          cashierName={cashierName}
-          onRefundSuccess={() => loadData()}
-          onOrderUpdated={() => loadData()}
-        />
-      )}
-
-      {/* 6. Quick Print Receipt Preview Modal */}
+      {/* 5. Quick Print Receipt Preview Modal */}
       <ReceiptPreviewModal
         isOpen={isReceiptPreviewOpen}
         onClose={() => {
@@ -1318,22 +1411,6 @@ export default function POSHub({ onOpenWorkspace, preloadedSession }: Props) {
         }}
         receipt={quickPrintReceipt}
       />
-
-      {/* 7. Pusat Layanan Nota & Piutang POS */}
-      {isOrderHistoryOpen && activeBusiness?.id && (
-        <OrderHistoryModal
-          isOpen={isOrderHistoryOpen}
-          onClose={() => setIsOrderHistoryOpen(false)}
-          businessId={activeBusiness.id}
-          timezone={timezone}
-          onSelectOrder={(ord) => {
-            setIsOrderHistoryOpen(false)
-            setSelectedOrder(ord)
-            setIsOrderDetailOpen(true)
-          }}
-          onRefundCompleted={() => loadData()}
-        />
-      )}
     </div>
   )
 }

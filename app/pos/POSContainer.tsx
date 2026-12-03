@@ -1,8 +1,11 @@
 "use client"
 
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import POSHub from './components/POSHub'
 import POSWorkspace from './components/POSWorkspace'
+import OrderHistoryModal from '../orders/pos/components/OrderHistoryModal'
+import POSOrderDetailModal from './components/POSOrderDetailModal'
+import { useUserContext } from '@/components/UserContext'
 import { useModalBackHandler } from '@/hooks/useModalBackHandler'
 
 export interface PreloadedPOSSession {
@@ -13,8 +16,25 @@ export interface PreloadedPOSSession {
 }
 
 export default function POSContainer() {
+  const { activeBusiness, userProfile } = useUserContext()
   const [currentView, setCurrentView] = useState<'hub' | 'workspace'>('hub')
   const [preloadedSession, setPreloadedSession] = useState<PreloadedPOSSession | null>(null)
+
+  // Single Unified Layanan Nota & Detail Modal State (shared by Hub & Workspace)
+  const [isOrderHistoryOpen, setIsOrderHistoryOpen] = useState(false)
+  const [selectedOrderForDetail, setSelectedOrderForDetail] = useState<any | null>(null)
+  const [orderRefreshNonce, setOrderRefreshNonce] = useState(0)
+
+  // Multi-Tenant Guard: close unified modals & clear preloaded session on business switch
+  const prevBusinessIdRef = useRef<string | undefined>(activeBusiness?.id)
+  useEffect(() => {
+    if (prevBusinessIdRef.current && activeBusiness?.id && prevBusinessIdRef.current !== activeBusiness.id) {
+      setIsOrderHistoryOpen(false)
+      setSelectedOrderForDetail(null)
+      setPreloadedSession(null)
+    }
+    prevBusinessIdRef.current = activeBusiness?.id
+  }, [activeBusiness?.id])
 
   const handleOpenWorkspace = useCallback((sessionData?: PreloadedPOSSession) => {
     if (sessionData) {
@@ -30,23 +50,69 @@ export default function POSContainer() {
     setCurrentView('hub')
   }, [])
 
+  const handleOrderMutated = useCallback(() => {
+    setOrderRefreshNonce((n) => n + 1)
+  }, [])
+
   // Manage LIFO back navigation so pressing Back in POS Workspace returns to POS Hub
   useModalBackHandler(currentView === 'workspace', handleBackToHub)
 
-  if (currentView === 'workspace') {
-    return (
-      <POSWorkspace
-        onBackToHub={handleBackToHub}
-        preloadedSession={preloadedSession || undefined}
-      />
-    )
-  }
+  const effectiveCashierName =
+    preloadedSession?.cashierName ||
+    preloadedSession?.activeShift?.cashier_name ||
+    userProfile?.full_name ||
+    'Kasir'
 
   return (
-    <POSHub
-      onOpenWorkspace={handleOpenWorkspace}
-      preloadedSession={preloadedSession || undefined}
-    />
+    <>
+      {currentView === 'workspace' ? (
+        <POSWorkspace
+          onBackToHub={handleBackToHub}
+          preloadedSession={preloadedSession || undefined}
+          onOpenOrderHistory={() => setIsOrderHistoryOpen(true)}
+          onOpenOrderDetail={(ord) => setSelectedOrderForDetail(ord)}
+          orderRefreshNonce={orderRefreshNonce}
+        />
+      ) : (
+        <POSHub
+          onOpenWorkspace={handleOpenWorkspace}
+          preloadedSession={preloadedSession || undefined}
+          onOpenOrderHistory={() => setIsOrderHistoryOpen(true)}
+          onOpenOrderDetail={(ord) => setSelectedOrderForDetail(ord)}
+          orderRefreshNonce={orderRefreshNonce}
+        />
+      )}
+
+      {/* Single Unified Pusat Layanan Nota & Piutang POS */}
+      {isOrderHistoryOpen && activeBusiness?.id && (
+        <OrderHistoryModal
+          isOpen={isOrderHistoryOpen}
+          onClose={() => setIsOrderHistoryOpen(false)}
+          businessId={activeBusiness.id}
+          timezone={activeBusiness.timezone}
+          onSelectOrder={(ord) => {
+            setIsOrderHistoryOpen(false)
+            setSelectedOrderForDetail(ord)
+          }}
+          onRefundCompleted={handleOrderMutated}
+        />
+      )}
+
+      {/* Single Unified Detail Nota, Pelunasan, Retur/Tukar & Cetak Struk */}
+      {selectedOrderForDetail && (
+        <POSOrderDetailModal
+          isOpen={Boolean(selectedOrderForDetail)}
+          onClose={() => setSelectedOrderForDetail(null)}
+          order={selectedOrderForDetail}
+          businessId={activeBusiness?.id}
+          timezone={activeBusiness?.timezone}
+          businessName={activeBusiness?.name || 'ShapeUp Store'}
+          cashierName={effectiveCashierName}
+          onRefundSuccess={handleOrderMutated}
+          onOrderUpdated={handleOrderMutated}
+        />
+      )}
+    </>
   )
 }
 

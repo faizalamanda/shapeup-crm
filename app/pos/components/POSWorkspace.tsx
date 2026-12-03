@@ -27,7 +27,7 @@ import CartItemEditModal from './CartItemEditModal'
 import PrintingDimensionModal from './PrintingDimensionModal'
 import PriceAuthorizationModal, { AuthorizationRecord } from './PriceAuthorizationModal'
 import { PriceGuardSettings, DEFAULT_PRICE_GUARD_SETTINGS } from '@/lib/priceGuard/types'
-import { ReceiptData, warmUpBluetoothPrinter } from '@/lib/pos/printerAdapter'
+import { ReceiptData, CustomerOtherDebtItem, warmUpBluetoothPrinter } from '@/lib/pos/printerAdapter'
 import { getStoredReceiptSettings } from './ReceiptSettingsModal'
 import { 
   buildReceiptDataFromOrder, 
@@ -71,7 +71,10 @@ const getPastelBadge = (name: string) => {
 
 export default function POSWorkspace({
   onBackToHub,
-  preloadedSession
+  preloadedSession,
+  onOpenOrderHistory,
+  onOpenOrderDetail,
+  orderRefreshNonce
 }: {
   onBackToHub?: (updatedSession?: any) => void
   preloadedSession?: {
@@ -80,6 +83,9 @@ export default function POSWorkspace({
     accounts?: any[]
     posRegisters?: any[]
   }
+  onOpenOrderHistory?: () => void
+  onOpenOrderDetail?: (order: any) => void
+  orderRefreshNonce?: number
 } = {}) {
   // Using singleton supabase client from @/lib/supabase
   const { activeBusiness, userProfile: ctxProfile, bizLoading } = useUserContext()
@@ -599,6 +605,21 @@ export default function POSWorkspace({
         : Promise.resolve()
     ])
   }, [businessId, refreshCatalog, loadSecondaryData, selectedCustomer?.id, selectedCustomer?.name, fetchCustomerReceivables])
+
+  // Revalidate Workspace data whenever unified Layanan Nota modal mutates an order
+  useEffect(() => {
+    if (orderRefreshNonce && orderRefreshNonce > 0) {
+      void refreshAllPOSData()
+    }
+  }, [orderRefreshNonce, refreshAllPOSData])
+
+  const handleOpenOrderHistory = useCallback(() => {
+    if (onOpenOrderHistory) {
+      onOpenOrderHistory()
+    } else {
+      setIsOrderHistoryOpen(true)
+    }
+  }, [onOpenOrderHistory])
 
   // Smart Exact-Match vs Weighted BM25F Matches Separation (Universal Product Search Engine)
   const { exactMatches, otherMatches, hasExactMatch, nameMatchCount } = useMemo(() => {
@@ -1333,6 +1354,17 @@ export default function POSWorkspace({
             remainingBalance: a.remaining_after
           }))
         : undefined
+      const otherUnpaidOrdersForReceipt: CustomerOtherDebtItem[] = (customerUnpaidOrders || [])
+        .map((o) => {
+          const alloc = paymentInfo.priorOrderAllocations?.find((a) => a.order_id === o.id)
+          const remaining = alloc ? Number(alloc.remaining_after || 0) : Number(o.remaining_balance || 0)
+          return {
+            orderNumber: o.order_number,
+            remainingBalance: remaining,
+            date: o.order_date
+          }
+        })
+        .filter((o) => o.remainingBalance > 0.01)
 
       const paymentTitle = newOrderAmountPaid <= 0
         ? 'Belum Bayar (Piutang)'
@@ -1403,6 +1435,7 @@ export default function POSWorkspace({
         cashReceived: paymentInfo.cashReceived,
         changeAmount: paymentInfo.changeAmount,
         priorOrderSettlements: priorSettlementsForReceipt,
+        otherUnpaidOrders: otherUnpaidOrdersForReceipt.length > 0 ? otherUnpaidOrdersForReceipt : undefined,
         totalCustomerRemainingDebt: paymentInfo.totalCustomerRemainingDebt
       })
 
@@ -1996,7 +2029,7 @@ export default function POSWorkspace({
           </button>
 
           <button
-            onClick={() => setIsOrderHistoryOpen(true)}
+            onClick={handleOpenOrderHistory}
             className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition relative shrink-0"
             title="Pusat Layanan Nota: Pelunasan Piutang, Tukar Ukuran, dan Refund"
           >
@@ -2124,7 +2157,7 @@ export default function POSWorkspace({
                 </span>
                 <button
                   type="button"
-                  onClick={() => setIsOrderHistoryOpen(true)}
+                  onClick={handleOpenOrderHistory}
                   className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-black text-[11px] transition shadow-xs shrink-0"
                 >
                   Buka Layanan Nota →
@@ -2844,7 +2877,7 @@ export default function POSWorkspace({
         />
       )}
 
-      {isOrderHistoryOpen && (
+      {!onOpenOrderHistory && isOrderHistoryOpen && (
         <OrderHistoryModal
           isOpen={isOrderHistoryOpen}
           onClose={() => setIsOrderHistoryOpen(false)}
@@ -2852,7 +2885,11 @@ export default function POSWorkspace({
           timezone={activeBusiness?.timezone}
           onSelectOrder={(order) => {
             setIsOrderHistoryOpen(false)
-            setSelectedOrderForDetail(order)
+            if (onOpenOrderDetail) {
+              onOpenOrderDetail(order)
+            } else {
+              setSelectedOrderForDetail(order)
+            }
           }}
           onRefundCompleted={() => {
             refreshAllPOSData()
@@ -2860,7 +2897,7 @@ export default function POSWorkspace({
         />
       )}
 
-      {selectedOrderForDetail && (
+      {!onOpenOrderHistory && selectedOrderForDetail && (
         <POSOrderDetailModal
           isOpen={Boolean(selectedOrderForDetail)}
           onClose={() => setSelectedOrderForDetail(null)}

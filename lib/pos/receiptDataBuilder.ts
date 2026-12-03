@@ -1,5 +1,13 @@
 // ShapeUp POS Unified Receipt Data Builder (Single Source of Truth)
-import { ReceiptData, ReceiptItem, ReceiptLoyaltyInfo, PaperSize, PriorOrderSettlementReceiptLine } from './printerAdapter'
+import {
+  ReceiptData,
+  ReceiptItem,
+  ReceiptLoyaltyInfo,
+  PaperSize,
+  PriorOrderSettlementReceiptLine,
+  ReceiptPaymentLine,
+  CustomerOtherDebtItem
+} from './printerAdapter'
 import { getStoredReceiptSettings, ReceiptSettings } from './receiptSettings'
 import { formatDisplayDate, DEFAULT_TIMEZONE } from '@/lib/timeUtils'
 import { base64ToUint8Array } from './imageDither'
@@ -16,7 +24,42 @@ export interface ReceiptBuildOptions {
   cashReceived?: number
   changeAmount?: number
   priorOrderSettlements?: PriorOrderSettlementReceiptLine[]
+  otherUnpaidOrders?: CustomerOtherDebtItem[]
   totalCustomerRemainingDebt?: number
+  receiptTitle?: string
+  hideItemsSection?: boolean
+}
+
+function formatShortPaymentDate(dateVal: string | Date | undefined, timezone: string): string | undefined {
+  if (!dateVal) return undefined
+  const formatted = formatDisplayDate(dateVal, 'receipt', timezone)
+  const match = /^(\d{2})-(\d{2})-\d{4}/.exec(formatted || '')
+  if (!match) return undefined
+  return `${match[1]}/${match[2]}`
+}
+
+function resolvePaymentLineLabel(p: any): string {
+  const customLabel = String(
+    p?.account?.name || p?.accounts?.name || p?.account_name || p?.tenderName || ''
+  ).trim()
+  if (customLabel) return customLabel
+
+  const m = String(p?.payment_method || p?.method || '').toLowerCase().trim()
+  switch (m) {
+    case 'cash':
+    case 'tunai':
+      return 'Tunai'
+    case 'bank':
+    case 'transfer':
+      return 'Transfer Bank'
+    case 'qris':
+      return 'QRIS'
+    case 'card':
+    case 'edc':
+      return 'Kartu / EDC'
+    default:
+      return m ? m.toUpperCase() : 'Tunai'
+  }
 }
 
 /**
@@ -117,28 +160,73 @@ export function buildReceiptDataFromOrder(order: any, options: ReceiptBuildOptio
   const taxTotal = Number(order.tax_total || order.tax_amount || 0)
   const subtotal = Number(order.subtotal || (grandTotal + discountTotal - taxTotal))
 
-  // 5. Cash Received & Change Calculations
-  let cashReceived = options.cashReceived !== undefined ? options.cashReceived : (raw.cash_received ? Number(raw.cash_received) : undefined)
-  let changeAmount = options.changeAmount !== undefined ? options.changeAmount : (raw.change_amount ? Number(raw.change_amount) : undefined)
-
+  // 5. Payment Lines, Cash Received & Change Calculations
   const effectivePayments = options.payments || order.payments || raw.payments || []
+  const activePayments: any[] = []
   if (Array.isArray(effectivePayments) && effectivePayments.length > 0) {
-    const cashPay = effectivePayments.slice().reverse().find(
-      (p: any) => {
-        const kindOk = p.payment_kind === 'payment' || !p.payment_kind
-        const m = String(p.payment_method || p.method || '').toLowerCase()
-        return kindOk && (m === 'cash' || m === 'tunai')
-      }
+    const voidedIds = new Set(
+      effectivePayments
+        .filter((p: any) => p?.payment_kind === 'void' && p?.voided_payment_id)
+        .map((p: any) => String(p.voided_payment_id))
     )
-    if (cashPay) {
-      const sliceCashRec = Number(cashPay.cash_received || cashPay.amount || 0)
-      const sliceChange = Number(cashPay.change_amount || 0)
-      cashReceived = Math.max(sliceCashRec, Number(cashReceived || 0))
-      changeAmount = Math.max(sliceChange, Number(changeAmount || 0))
+    for (const p of effectivePayments) {
+      if (!p) continue
+      const kindOk = p.payment_kind === 'payment' || !p.payment_kind
+      const notVoided = !p.id || !voidedIds.has(String(p.id))
+      if (kindOk && notVoided && Number(p.amount || 0) > 0) {
+        activePayments.push(p)
+      }
     }
   }
 
-  const paymentMethod = order.payment_method || (effectivePayments.length > 1 ? 'Multi-Tender' : 'Tunai')
+  const includeLineDate = activePayments.length > 1 || Boolean(options.hideItemsSection)
+  const paymentLines: ReceiptPaymentLine[] = activePayments.map((p: any) => {
+    const methodLower = String(p.payment_method || p.method || '').toLowerCase()
+    const isCash = Boolean(p.is_cash) || methodLower === 'cash' || methodLower === 'tunai'
+    const amount = Number(p.amount || 0)
+    const sliceCashRec = isCash ? Number(p.cash_received || 0) : 0
+    const sliceChange = isCash ? Number(p.change_amount || 0) : 0
+    return {
+      label: resolvePaymentLineLabel(p),
+      amount,
+      date: includeLineDate
+        ? formatShortPaymentDate(p.date || p.created_at || order.created_at || order.order_date, timezone)
+        : undefined,
+      cashReceived: sliceCashRec > 0 ? sliceCashRec : undefined,
+      changeAmount: sliceChange > 0 ? sliceChange : undefined,
+      isCash
+    }
+  })
+
+  const resolvedPriorSettlements =
+    options.priorOrderSettlements ||
+    (Array.isArray(raw.prior_order_settlements) ? raw.prior_order_settlements : undefined)
+
+  let cashReceived: number | undefined = undefined
+  let changeAmount: number | undefined = undefined
+
+  if (Array.isArray(resolvedPriorSettlements) && resolvedPriorSettlements.length > 0 && options.cashReceived !== undefined && options.cashReceived > 0) {
+    // Combined prior-debt checkout: preserve aggregate cashReceived & changeAmount from CashPaymentModal
+    cashReceived = options.cashReceived
+    changeAmount = options.changeAmount ?? 0
+  } else if (paymentLines.length > 0) {
+    const totalCashChange = paymentLines.reduce((s, l) => s + Number(l.changeAmount || 0), 0)
+    const totalCashRec = paymentLines.reduce((s, l) => s + Number(l.cashReceived || 0), 0)
+    if (totalCashChange > 0 || (paymentLines.length === 1 && paymentLines[0].isCash && totalCashRec > 0)) {
+      cashReceived = totalCashRec
+      changeAmount = totalCashChange
+    }
+  } else {
+    cashReceived = options.cashReceived !== undefined ? options.cashReceived : (raw.cash_received ? Number(raw.cash_received) : undefined)
+    changeAmount = options.changeAmount !== undefined ? options.changeAmount : (raw.change_amount ? Number(raw.change_amount) : undefined)
+  }
+
+  const paymentMethod =
+    paymentLines.length === 1
+      ? paymentLines[0].label
+      : paymentLines.length > 1
+      ? 'Multi-Tender'
+      : (order.payment_method || 'Tunai')
 
   // 6. Date Resolution
   const dateStr = formatDisplayDate(order.created_at || order.order_date || new Date(), 'receipt', timezone)
@@ -157,18 +245,25 @@ export function buildReceiptDataFromOrder(order: any, options: ReceiptBuildOptio
       ? candidateReconciledFrom
       : undefined
 
-  const resolvedPriorSettlements =
-    options.priorOrderSettlements ||
-    (Array.isArray(raw.prior_order_settlements) ? raw.prior_order_settlements : undefined)
-  const resolvedTotalCustomerDebt =
+  const resolvedOtherUnpaid =
+    options.otherUnpaidOrders && options.otherUnpaidOrders.length > 0
+      ? options.otherUnpaidOrders
+      : undefined
+  let resolvedTotalCustomerDebt =
     options.totalCustomerRemainingDebt !== undefined
       ? options.totalCustomerRemainingDebt
       : (typeof raw.total_customer_remaining_debt === 'number' ? raw.total_customer_remaining_debt : undefined)
+  if (resolvedOtherUnpaid && resolvedTotalCustomerDebt === undefined) {
+    resolvedTotalCustomerDebt =
+      outstandingAmount + resolvedOtherUnpaid.reduce((s, o) => s + Number(o.remainingBalance || 0), 0)
+  }
 
   return {
     businessName: settings.storeName || businessName,
     businessAddress: settings.address || undefined,
     businessPhone: settings.phone || undefined,
+    receiptTitle: options.receiptTitle,
+    hideItemsSection: Boolean(options.hideItemsSection),
     orderNumber: effectiveOrderNumber,
     reconciledFromNumber,
     date: dateStr,
@@ -188,12 +283,14 @@ export function buildReceiptDataFromOrder(order: any, options: ReceiptBuildOptio
     taxTotal: taxTotal,
     grandTotal: grandTotal,
     paymentMethod: paymentMethod,
+    paymentLines: paymentLines.length > 0 ? paymentLines : undefined,
     cashReceived: cashReceived && cashReceived > 0 ? cashReceived : undefined,
     changeAmount: changeAmount && changeAmount > 0 ? changeAmount : undefined,
     amountPaid: amountPaid,
     outstandingAmount: outstandingAmount,
     paymentStatus: paymentStatus,
     priorOrderSettlements: resolvedPriorSettlements,
+    otherUnpaidOrders: resolvedOtherUnpaid,
     totalCustomerRemainingDebt: resolvedTotalCustomerDebt,
     note: settings.footerNote || undefined,
     orderNote: extractedNote || undefined,
