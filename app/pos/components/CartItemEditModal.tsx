@@ -42,6 +42,7 @@ interface Props {
   onClose: () => void
   item: CartItemData | null
   salesType?: PosSalesType
+  maxQuantity?: number | null
   isGuarded?: boolean
   costPrice?: number
   allowOverride?: boolean
@@ -68,6 +69,7 @@ export default function CartItemEditModal({
   onClose,
   item,
   salesType = 'basic',
+  maxQuantity = null,
   isGuarded = false,
   costPrice = 0,
   allowOverride = false,
@@ -140,9 +142,14 @@ export default function CartItemEditModal({
 
   const currentAutoResolved = resolvePriceForQty(quantity)
   const activeWholesaleTier = !isManualPrice ? currentAutoResolved.appliedTier : null
+  const hasStockCap = maxQuantity !== null && maxQuantity !== undefined
+  const effectiveMaxQty = hasStockCap ? Math.max(1, maxQuantity) : null
 
   const applyQtyUpdate = (nextQty: number) => {
-    const safeQty = Math.max(1, nextQty)
+    let safeQty = Math.max(1, nextQty)
+    if (effectiveMaxQty !== null) {
+      safeQty = Math.min(effectiveMaxQty, safeQty)
+    }
     setQuantity(safeQty)
     if (!isManualPrice && isAutoWholesaleEligible) {
       const resolved = resolvePriceForQty(safeQty)
@@ -195,10 +202,13 @@ export default function CartItemEditModal({
       return
     }
 
+    const parsedQty = Math.max(1, Number(quantity) || 1)
+    const clampedQty = effectiveMaxQty !== null ? Math.min(effectiveMaxQty, parsedQty) : parsedQty
+
     onSave({
       finalPrice: Math.max(0, Number(finalPrice) || 0),
       discount: Math.max(0, Number(discount) || 0),
-      quantity: Math.max(1, Number(quantity) || 1),
+      quantity: clampedQty,
       note: note.trim(),
       isManualPriceOverride: isManualPrice,
       appliedWholesaleTier: activeWholesaleTier,
@@ -321,9 +331,22 @@ export default function CartItemEditModal({
 
         {/* Quantity Stepper */}
         <div className="space-y-1">
-          <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-            Jumlah / Kuantitas
-          </label>
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+              Jumlah / Kuantitas
+            </label>
+            {hasStockCap && (
+              <span
+                className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                  quantity >= (maxQuantity ?? 0)
+                    ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                Maks. stok: {Math.max(0, maxQuantity ?? 0)}
+              </span>
+            )}
+          </div>
           <div className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-xl p-1.5">
             <button
               type="button"
@@ -336,6 +359,7 @@ export default function CartItemEditModal({
             <input
               type="number"
               min="1"
+              max={effectiveMaxQty ?? undefined}
               value={quantity}
               onChange={(e) => applyQtyUpdate(parseInt(e.target.value, 10) || 1)}
               onWheel={(e) => e.currentTarget.blur()}
@@ -344,7 +368,8 @@ export default function CartItemEditModal({
             <button
               type="button"
               onClick={() => handleQtyChange(1)}
-              className="w-10 h-9 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 flex items-center justify-center font-black text-base transition shadow-2xs"
+              disabled={effectiveMaxQty !== null && quantity >= effectiveMaxQty}
+              className="w-10 h-9 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 disabled:opacity-40 flex items-center justify-center font-black text-base transition shadow-2xs"
             >
               +
             </button>

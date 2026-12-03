@@ -44,6 +44,12 @@ import { usePosCatalog, PosSalesType, resolvePosItemPrice } from '@/lib/posCatal
 import { useModalBackHandler } from '@/hooks/useModalBackHandler'
 import { isDimensionUnit, resolveWholesaleUnitPrice } from '@/lib/pricing/wholesalePricing'
 import {
+  playPosBeep,
+  findExactSkuMatch,
+  getRemainingAllowedQty,
+  getCartProductQty
+} from '@/lib/pos/posScanAndStock'
+import {
   createCheckoutAttemptId,
   allocateLocalPosOrderNumber,
   hydrateLocalSequenceCounter,
@@ -109,6 +115,43 @@ export default function POSWorkspace({
   } = usePosCatalog(supabase, activeBusiness?.id)
 
   const lastServerSearchRef = useRef<Map<string, number>>(new Map())
+  const lastStockRevalidateRef = useRef<Map<string, number>>(new Map())
+
+  const productByIdMap = useMemo(() => {
+    const map = new Map<string, any>()
+    for (const p of Array.isArray(products) ? products : []) {
+      if (p?.id) map.set(p.id, p)
+    }
+    return map
+  }, [products])
+
+  const resolveFreshProductAndVariant = useCallback(
+    (itemProduct: any, itemVariant?: any) => {
+      const freshProduct = itemProduct?.id ? productByIdMap.get(itemProduct.id) || itemProduct : itemProduct
+      if (!itemVariant?.id || !Array.isArray(freshProduct?.product_variants)) {
+        return { freshProduct, freshVariant: itemVariant }
+      }
+      const freshVariant =
+        freshProduct.product_variants.find((v: { id?: string }) => v?.id === itemVariant.id) || itemVariant
+      return { freshProduct, freshVariant }
+    },
+    [productByIdMap]
+  )
+
+  const triggerSilentStockRevalidate = useCallback(
+    (product: any) => {
+      if (!product?.id || String(product.id).startsWith('custom-')) return
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+      const query = String(product.sku || product.name || '').trim()
+      if (!query) return
+      const now = Date.now()
+      const last = lastStockRevalidateRef.current.get(product.id) || 0
+      if (now - last < 10_000) return
+      lastStockRevalidateRef.current.set(product.id, now)
+      void searchProductsServer(query).catch(() => {})
+    },
+    [searchProductsServer]
+  )
 
   // Data State (Hydrated from session handoff if available)
   const [customers, setCustomers] = useState<any[]>([])
@@ -128,6 +171,28 @@ export default function POSWorkspace({
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid')
   const [activeTab, setActiveTab] = useState<'catalog' | 'keypad'>('catalog')
   const [visibleProductCount, setVisibleProductCount] = useState<number>(60)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const [scanToast, setScanToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
+  const scanToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const showScanToast = useCallback((type: 'success' | 'error', message: string) => {
+    if (scanToastTimerRef.current) {
+      clearTimeout(scanToastTimerRef.current)
+    }
+    setScanToast({ type, message })
+    scanToastTimerRef.current = setTimeout(() => {
+      setScanToast(null)
+      scanToastTimerRef.current = null
+    }, 2400)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (scanToastTimerRef.current) {
+        clearTimeout(scanToastTimerRef.current)
+      }
+    }
+  }, [])
 
   // Reset expansion when search query changes
   useEffect(() => {
@@ -813,6 +878,29 @@ export default function POSWorkspace({
   }
 
   const validateCartGuards = (): { ok: boolean; reason?: string } => {
+    // 0. Cek ketersediaan stok seluruh item (termasuk transaksi Hold yang di-resume)
+    for (let i = 0; i < cart.length; i++) {
+      const item = cart[i]
+      const { freshProduct, freshVariant } = resolveFreshProductAndVariant(
+        item.product,
+        item.selectedVariant
+      )
+      if (freshProduct?.stock_type === 'unavailable') {
+        return {
+          ok: false,
+          reason: `Produk "${item.product?.name || 'Produk'}" sedang tidak tersedia untuk dijual.`,
+        }
+      }
+      const maxForRow = getRemainingAllowedQty(cart, freshProduct, freshVariant, i)
+      if (maxForRow !== null && Number(item.quantity || 0) > maxForRow) {
+        triggerSilentStockRevalidate(freshProduct)
+        return {
+          ok: false,
+          reason: `Stok "${item.product?.name || 'Produk'}" tidak mencukupi (Maksimal tersedia: ${maxForRow}, di keranjang: ${item.quantity}). Silakan sesuaikan jumlah item.`,
+        }
+      }
+    }
+
     // 1. Cek setiap item yang melanggar HPP
     for (let i = 0; i < cart.length; i++) {
       const item = cart[i]
@@ -842,8 +930,12 @@ export default function POSWorkspace({
   }
 
   // Product Tap Action
-  const handleProductTap = (p: any) => {
-    if (p.stock_type === 'unavailable') return
+  const handleProductTap = (p: any, preferIncomingProduct = false): boolean => {
+    if (p.stock_type === 'unavailable') {
+      playPosBeep('error')
+      showScanToast('error', `Produk "${p.name}" sedang tidak tersedia`)
+      return false
+    }
 
     // Printing / Area-based Dimension Products (Meter / CM persegi)
     const isDimensionProduct = p.pricing_type === 'area' || p.unit === 'm2' || p.unit === 'cm2'
@@ -851,7 +943,21 @@ export default function POSWorkspace({
       setSelectedProductForDimension(p)
       setEditingDimensionItemIndex(null)
       setIsDimensionModalOpen(true)
-      return
+      return true
+    }
+
+    if (p.stock_type === 'tracked') {
+      const targetProd = preferIncomingProduct ? p : resolveFreshProductAndVariant(p).freshProduct
+      const remaining = getRemainingAllowedQty(cart, targetProd)
+      if (remaining !== null && remaining < 1) {
+        playPosBeep('error')
+        showScanToast(
+          'error',
+          `Stok "${p.name}" tidak mencukupi (Tersedia: ${Math.max(0, Number(targetProd?.stock_quantity ?? 0))})`
+        )
+        triggerSilentStockRevalidate(targetProd)
+        return false
+      }
     }
 
     const hasVariants = (Array.isArray(p.product_variants) && p.product_variants.length > 0) || p.has_variants
@@ -859,9 +965,15 @@ export default function POSWorkspace({
     if (hasVariants || hasModifiers) {
       setSelectedProductForVariant(p)
       setIsVariantModalOpen(true)
+      return true
     } else {
       const effectivePrice = resolvePosItemPrice(p, salesType, Number(p.price || 0))
       setCart((prev) => {
+        const targetProd = preferIncomingProduct ? p : resolveFreshProductAndVariant(p).freshProduct
+        const remainingInPrev = getRemainingAllowedQty(prev, targetProd)
+        if (remainingInPrev !== null && remainingInPrev < 1) {
+          return prev
+        }
         const existingIdx = prev.findIndex((item) => item.product.id === p.id && !item.selectedVariant)
         if (existingIdx > -1) {
           const updated = [...prev]
@@ -890,10 +1002,11 @@ export default function POSWorkspace({
           discount: 0
         }]
       })
+      return true
     }
   }
 
-  const handleAddVariantItem = (itemData: any) => {
+  const handleAddVariantItem = (itemData: any, preferIncomingProduct = false): boolean => {
     const rawName = itemData.product.name
     const variantName = itemData.selectedVariant?.name
     const displayName = (variantName && !rawName.toLowerCase().includes(variantName.toLowerCase()))
@@ -901,8 +1014,27 @@ export default function POSWorkspace({
       : rawName
 
     const addQty = Math.max(1, Number(itemData.quantity) || 1)
+    const { freshProduct, freshVariant } = preferIncomingProduct
+      ? { freshProduct: itemData.product, freshVariant: itemData.selectedVariant }
+      : resolveFreshProductAndVariant(itemData.product, itemData.selectedVariant)
+    const remaining = getRemainingAllowedQty(cart, freshProduct, freshVariant)
+    if (remaining !== null && addQty > remaining) {
+      playPosBeep('error')
+      showScanToast(
+        'error',
+        remaining <= 0
+          ? `Stok "${displayName}" di keranjang sudah maksimal`
+          : `Stok "${displayName}" tersisa ${remaining} lagi`
+      )
+      triggerSilentStockRevalidate(freshProduct)
+      return false
+    }
 
     setCart((prev) => {
+      const remainingInPrev = getRemainingAllowedQty(prev, freshProduct, freshVariant)
+      if (remainingInPrev !== null && addQty > remainingInPrev) {
+        return prev
+      }
       const existingIdx = prev.findIndex((item) =>
         item.product.id === itemData.product.id &&
         item.selectedVariant?.id === itemData.selectedVariant?.id &&
@@ -946,6 +1078,7 @@ export default function POSWorkspace({
         }
       ]
     })
+    return true
   }
 
   const handleAddDimensionItem = (itemData: any) => {
@@ -1005,12 +1138,53 @@ export default function POSWorkspace({
   }
 
   const handleUpdateQty = (index: number, delta: number) => {
+    const targetItem = cart[index]
+    if (!targetItem) return
+
+    if (delta > 0) {
+      const { freshProduct, freshVariant } = resolveFreshProductAndVariant(
+        targetItem.product,
+        targetItem.selectedVariant
+      )
+      const maxForRow = getRemainingAllowedQty(
+        cart,
+        freshProduct,
+        freshVariant,
+        index
+      )
+      if (maxForRow !== null && targetItem.quantity + delta > maxForRow) {
+        playPosBeep('error')
+        showScanToast(
+          'error',
+          `Stok "${targetItem.product?.name || 'Produk'}" maksimal ${maxForRow} (termasuk item serupa di keranjang)`
+        )
+        triggerSilentStockRevalidate(freshProduct)
+        return
+      }
+    }
+
     setCart((prev) => {
       const copy = [...prev]
+      if (!copy[index]) return prev
       const newQty = copy[index].quantity + delta
       if (newQty <= 0) {
         copy.splice(index, 1)
       } else {
+        if (delta > 0) {
+          const { freshProduct, freshVariant } = resolveFreshProductAndVariant(
+            copy[index].product,
+            copy[index].selectedVariant
+          )
+          const maxInPrev = getRemainingAllowedQty(
+            prev,
+            freshProduct,
+            freshVariant,
+            index
+          )
+          if (maxInPrev !== null && newQty > maxInPrev) {
+            return prev
+          }
+        }
         const resolved = recalculateCartItemPrice(copy[index], newQty, salesType)
         copy[index] = {
           ...copy[index],
@@ -1022,6 +1196,230 @@ export default function POSWorkspace({
       return copy
     })
   }
+
+  const applyExactSkuMatch = (
+    product: any,
+    matchedVariant: any | null,
+    source: 'input_enter' | 'global_scanner',
+    preferIncomingProduct = false
+  ) => {
+    if (product.stock_type === 'unavailable') {
+      playPosBeep('error')
+      showScanToast('error', `Produk "${product.name}" sedang tidak tersedia`)
+      setSearchQuery('')
+      setDebouncedSearch('')
+      return
+    }
+
+    const isDimensionProduct = product.pricing_type === 'area' || product.unit === 'm2' || product.unit === 'cm2'
+    if (isDimensionProduct) {
+      handleProductTap(product, preferIncomingProduct)
+      playPosBeep('success')
+      setSearchQuery('')
+      setDebouncedSearch('')
+      return
+    }
+
+    const hasRequiredModifiers =
+      Array.isArray(product.product_modifiers) &&
+      product.product_modifiers.some((m: { required?: boolean | null }) => Boolean(m?.required))
+
+    if (matchedVariant && !hasRequiredModifiers) {
+      const parentPrice = resolvePosItemPrice(product, salesType, Number(product.price || 0))
+      const varPrice = resolvePosItemPrice(matchedVariant, salesType, parentPrice)
+      const rawVarCost = Number(matchedVariant.cost_price ?? matchedVariant.costPrice ?? 0)
+      const fallbackParentCost = Number(product.cost_price ?? product.costPrice ?? 0)
+      const effectiveCost = rawVarCost > 0 ? rawVarCost : fallbackParentCost
+
+      const added = handleAddVariantItem({
+        product,
+        selectedVariant: {
+          ...matchedVariant,
+          price: varPrice,
+          cost_price: effectiveCost,
+          costPrice: effectiveCost,
+          stockQuantity: Number(matchedVariant.stock_quantity ?? matchedVariant.stockQuantity ?? 0)
+        },
+        selectedModifiers: [],
+        note: '',
+        quantity: 1,
+        finalPrice: varPrice
+      }, preferIncomingProduct)
+      if (added) {
+        playPosBeep('success')
+        showScanToast('success', `+1 ${product.name} - ${matchedVariant.name}`)
+      }
+      setSearchQuery('')
+      setDebouncedSearch('')
+      if (source === 'input_enter') searchInputRef.current?.focus()
+      return
+    }
+
+    const hasVariants =
+      (Array.isArray(product.product_variants) && product.product_variants.length > 0) ||
+      product.has_variants
+    const hasModifiers =
+      (Array.isArray(product.product_modifiers) && product.product_modifiers.length > 0) ||
+      product.type === 'fnb'
+
+    if (hasVariants || hasModifiers) {
+      handleProductTap(product, preferIncomingProduct)
+      setSearchQuery('')
+      setDebouncedSearch('')
+      return
+    }
+
+    const added = handleProductTap(product, preferIncomingProduct)
+    if (added) {
+      playPosBeep('success')
+      showScanToast('success', `+1 ${product.name}`)
+    }
+    setSearchQuery('')
+    setDebouncedSearch('')
+    if (source === 'input_enter') searchInputRef.current?.focus()
+  }
+
+  const handleBarcodeOrSkuSubmit = (rawCode: string, source: 'input_enter' | 'global_scanner') => {
+    const trimmed = String(rawCode || '').trim()
+    if (!trimmed) return
+
+    const match = findExactSkuMatch(products, trimmed)
+
+    if (
+      source === 'input_enter' &&
+      match.status === 'none' &&
+      (trimmed.toLowerCase().includes('pos-') ||
+        trimmed.toLowerCase().startsWith('pos') ||
+        /^#?\d{4,}$/.test(trimmed))
+    ) {
+      return
+    }
+
+    if (match.status === 'single') {
+      applyExactSkuMatch(match.product, match.matchedVariant, source)
+      return
+    }
+
+    if (match.status === 'multiple') {
+      playPosBeep('error')
+      showScanToast('error', `Ditemukan ${match.count} produk dengan SKU "${trimmed}" — pilih manual`)
+      return
+    }
+
+    const notifySkuNotFound = () => {
+      if (source === 'global_scanner') {
+        playPosBeep('error')
+        showScanToast('error', `Barcode/SKU "${trimmed}" tidak ditemukan`)
+      } else if (source === 'input_enter' && !/\s/.test(trimmed) && trimmed.length >= 4) {
+        playPosBeep('error')
+        showScanToast('error', `SKU "${trimmed}" tidak ditemukan`)
+        searchInputRef.current?.select()
+      }
+    }
+
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false
+    if (isOnline && !/\s/.test(trimmed) && trimmed.length >= 3) {
+      setIsSearchingServer(true)
+      searchProductsServer(trimmed)
+        .then((serverFound) => {
+          const serverMatch = findExactSkuMatch(serverFound || [], trimmed)
+          if (serverMatch.status === 'single') {
+            applyExactSkuMatch(serverMatch.product, serverMatch.matchedVariant, source, true)
+            return
+          }
+          if (serverMatch.status === 'multiple') {
+            playPosBeep('error')
+            showScanToast(
+              'error',
+              `Ditemukan ${serverMatch.count} produk dengan SKU "${trimmed}" — pilih manual`
+            )
+            return
+          }
+          notifySkuNotFound()
+        })
+        .catch(() => {
+          notifySkuNotFound()
+        })
+        .finally(() => {
+          setIsSearchingServer(false)
+        })
+      return
+    }
+
+    notifySkuNotFound()
+  }
+
+  const isAnyModalOpen =
+    isVariantModalOpen ||
+    isDimensionModalOpen ||
+    isPaymentModalOpen ||
+    isReceiptModalOpen ||
+    isShiftModalOpen ||
+    isHoldModalOpen ||
+    isPreviewReceiptOpen ||
+    isKitchenPreviewOpen ||
+    itemNoteModalIndex !== null ||
+    isOrderNoteModalOpen ||
+    isDiscountModalOpen ||
+    editingCartItemIndex !== null ||
+    authModalState.isOpen ||
+    isAddCustomerOpen ||
+    isOrderHistoryOpen ||
+    Boolean(selectedOrderForDetail) ||
+    isBtQuickModalOpen
+
+  const isAnyModalOpenRef = useRef(isAnyModalOpen)
+  isAnyModalOpenRef.current = isAnyModalOpen
+  const activeTabRef = useRef(activeTab)
+  activeTabRef.current = activeTab
+  const barcodeSubmitRef = useRef(handleBarcodeOrSkuSubmit)
+  barcodeSubmitRef.current = handleBarcodeOrSkuSubmit
+
+  useEffect(() => {
+    let buffer = ''
+    let lastKeyTime = 0
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isAnyModalOpenRef.current || activeTabRef.current !== 'catalog') {
+        buffer = ''
+        return
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return
+
+      const activeEl = document.activeElement as HTMLElement | null
+      const tag = activeEl?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || activeEl?.isContentEditable) {
+        buffer = ''
+        return
+      }
+
+      const now = performance.now()
+      if (e.key === 'Enter') {
+        if (buffer.length >= 3 && now - lastKeyTime < 120) {
+          e.preventDefault()
+          const scanned = buffer
+          buffer = ''
+          lastKeyTime = 0
+          barcodeSubmitRef.current(scanned, 'global_scanner')
+        } else {
+          buffer = ''
+        }
+        return
+      }
+
+      if (e.key.length === 1) {
+        if (now - lastKeyTime > 65) {
+          buffer = e.key
+        } else {
+          buffer += e.key
+        }
+        lastKeyTime = now
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   const handleRemoveItem = (index: number) => {
     setCart((prev) => prev.filter((_, i) => i !== index))
@@ -1962,6 +2360,20 @@ export default function POSWorkspace({
         overscrollBehavior: 'none'
       }}
     >
+      {/* Floating Scan / Stock Feedback Toast */}
+      {scanToast && (
+        <div
+          className={`pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 z-[70] px-4 py-2 rounded-2xl shadow-lg border text-xs font-bold flex items-center gap-2 transition-all ${
+            scanToast.type === 'success'
+              ? 'bg-emerald-950/95 text-emerald-100 border-emerald-500/40'
+              : 'bg-rose-950/95 text-rose-100 border-rose-500/50'
+          }`}
+        >
+          <span>{scanToast.type === 'success' ? '✓' : '⚠️'}</span>
+          <span>{scanToast.message}</span>
+        </div>
+      )}
+
       {/* Top Navbar Header */}
       <header className="h-14 bg-slate-900 text-white px-3 sm:px-4 flex items-center justify-between shrink-0 shadow-md z-20 min-w-0 overflow-hidden">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0 truncate">
@@ -2069,10 +2481,17 @@ export default function POSWorkspace({
             <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
               <div className="relative flex-1 min-w-[120px]">
                 <input
+                  ref={searchInputRef}
                   type="text"
-                  placeholder="Cari produk / SKU..."
+                  placeholder="Cari produk / scan barcode SKU..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      handleBarcodeOrSkuSubmit(searchQuery, 'input_enter')
+                    }
+                  }}
                   className="w-full pl-8 pr-7 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-medium focus:bg-white focus:ring-2 focus:ring-indigo-500 outline-none transition"
                 />
                 <span className={`absolute left-2.5 top-2.5 text-xs ${isSearchingServer ? 'animate-spin text-indigo-500' : 'text-slate-400'}`}>
@@ -2568,6 +2987,20 @@ export default function POSWorkspace({
         isOpen={isVariantModalOpen}
         onClose={() => setIsVariantModalOpen(false)}
         salesType={salesType}
+        existingProductQtyInCart={
+          selectedProductForVariant?.id ? getCartProductQty(cart, selectedProductForVariant.id) : 0
+        }
+        existingVariantQtyMap={
+          selectedProductForVariant?.id
+            ? cart.reduce<Record<string, number>>((acc, item) => {
+                if (item?.product?.id === selectedProductForVariant.id && item?.selectedVariant?.id) {
+                  acc[item.selectedVariant.id] =
+                    (acc[item.selectedVariant.id] || 0) + Math.max(0, Number(item.quantity) || 0)
+                }
+                return acc
+              }, {})
+            : {}
+        }
         product={selectedProductForVariant}
         onAddToCart={handleAddVariantItem}
       />
@@ -2745,6 +3178,22 @@ export default function POSWorkspace({
         onClose={() => setEditingCartItemIndex(null)}
         item={editingCartItemIndex !== null ? cart[editingCartItemIndex] : null}
         salesType={salesType}
+        maxQuantity={
+          editingCartItemIndex !== null && cart[editingCartItemIndex]
+            ? (() => {
+                const { freshProduct, freshVariant } = resolveFreshProductAndVariant(
+                  cart[editingCartItemIndex].product,
+                  cart[editingCartItemIndex].selectedVariant
+                )
+                return getRemainingAllowedQty(
+                  cart,
+                  freshProduct,
+                  freshVariant,
+                  editingCartItemIndex
+                )
+              })()
+            : null
+        }
         onEditDimensions={() => {
           if (editingCartItemIndex !== null) {
             const currentItem = cart[editingCartItemIndex]
@@ -2803,18 +3252,33 @@ export default function POSWorkspace({
               const copy = [...prev]
               const current = copy[editingCartItemIndex]
               if (current) {
+                const { freshProduct, freshVariant } = resolveFreshProductAndVariant(
+                  current.product,
+                  current.selectedVariant
+                )
+                const maxForRow = getRemainingAllowedQty(
+                  prev,
+                  freshProduct,
+                  freshVariant,
+                  editingCartItemIndex
+                )
+                const safeQty =
+                  maxForRow !== null
+                    ? Math.min(Math.max(1, maxForRow), Math.max(1, Number(updates.quantity ?? current.quantity) || 1))
+                    : Math.max(1, Number(updates.quantity ?? current.quantity) || 1)
+                const clampedUpdates = { ...updates, quantity: safeQty }
                 const priceManuallyChanged =
-                  updates.finalPrice !== undefined &&
-                  Number(updates.finalPrice) !== Number(current.finalPrice)
+                  clampedUpdates.finalPrice !== undefined &&
+                  Number(clampedUpdates.finalPrice) !== Number(current.finalPrice)
                 const merged = {
                   ...current,
-                  ...updates,
+                  ...clampedUpdates,
                   ...(priceManuallyChanged
                     ? { isManualPriceOverride: true, appliedWholesaleTier: null }
                     : {})
                 }
-                if (!priceManuallyChanged && updates.quantity !== undefined && updates.quantity !== current.quantity) {
-                  const resolved = recalculateCartItemPrice(merged, Number(updates.quantity), salesType)
+                if (!priceManuallyChanged && clampedUpdates.quantity !== undefined && clampedUpdates.quantity !== current.quantity) {
+                  const resolved = recalculateCartItemPrice(merged, Number(clampedUpdates.quantity), salesType)
                   merged.finalPrice = resolved.finalPrice
                   merged.appliedWholesaleTier = resolved.appliedWholesaleTier
                 }

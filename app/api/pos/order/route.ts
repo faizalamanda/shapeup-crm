@@ -435,6 +435,14 @@ export async function POST(req: Request) {
       }
     }
 
+    const requestedQtyByProduct = new Map<string, number>()
+    for (const item of items) {
+      const isCustom = String(item.id).startsWith('custom-')
+      if (isCustom) continue
+      const qty = Math.max(0, Number(item.quantity) || 0)
+      requestedQtyByProduct.set(item.id, (requestedQtyByProduct.get(item.id) || 0) + qty)
+    }
+
     for (const item of items) {
       const isCustom = String(item.id).startsWith('custom-')
       if (isCustom) continue
@@ -449,9 +457,10 @@ export async function POST(req: Request) {
       }
 
       if (dbProd.stock_type === 'tracked') {
-        if (dbProd.stock_quantity < item.quantity) {
+        const totalRequestedQty = requestedQtyByProduct.get(item.id) ?? item.quantity
+        if (dbProd.stock_quantity < totalRequestedQty) {
           return NextResponse.json({
-            error: `Stok untuk "${dbProd.name}" tidak mencukupi. (Tersedia: ${dbProd.stock_quantity}, Diminta: ${item.quantity})`
+            error: `Stok untuk "${dbProd.name}" tidak mencukupi. (Tersedia: ${dbProd.stock_quantity}, Diminta: ${totalRequestedQty})`
           }, { status: 400 })
         }
       }

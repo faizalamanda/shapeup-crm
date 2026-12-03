@@ -32,6 +32,8 @@ type Props = {
   isOpen: boolean
   onClose: () => void
   salesType?: PosSalesType
+  existingProductQtyInCart?: number
+  existingVariantQtyMap?: Record<string, number>
   product: {
     id: string
     name: string
@@ -42,6 +44,7 @@ type Props = {
     wholesale_tiers?: WholesaleTier[] | null
     unit?: string | null
     pricing_type?: string | null
+    stock_type?: string | null
     stock_quantity: number
     variants?: VariantOption[]
     product_variants?: any[]
@@ -59,7 +62,15 @@ type Props = {
   }) => void
 }
 
-export default function VariantSelectorModal({ isOpen, onClose, salesType = 'basic', product, onAddToCart }: Props) {
+export default function VariantSelectorModal({
+  isOpen,
+  onClose,
+  salesType = 'basic',
+  existingProductQtyInCart = 0,
+  existingVariantQtyMap = {},
+  product,
+  onAddToCart
+}: Props) {
   useModalBackHandler(isOpen, onClose)
 
   // Fallback state if variants or modifiers need on-the-fly fetch
@@ -309,6 +320,28 @@ export default function VariantSelectorModal({ isOpen, onClose, salesType = 'bas
     }
   }, [isOpen, variants, selectedVariant])
 
+  const maxAllowedQty: number | null = useMemo(() => {
+    if (!product || product.stock_type !== 'tracked') return null
+    const parentRemaining = Math.max(
+      0,
+      Number(product.stock_quantity ?? 0) - Number(existingProductQtyInCart || 0)
+    )
+    const perVariantStockActive = variants.some((v) => Number(v.stockQuantity ?? 0) > 0)
+    if (selectedVariant?.id && perVariantStockActive) {
+      const variantUsed = Number(existingVariantQtyMap?.[selectedVariant.id] || 0)
+      const variantRemaining = Math.max(0, Number(selectedVariant.stockQuantity ?? 0) - variantUsed)
+      return Math.min(parentRemaining, variantRemaining)
+    }
+    return parentRemaining
+  }, [product, existingProductQtyInCart, variants, selectedVariant, existingVariantQtyMap])
+
+  // Clamp quantity only if remaining stock drops below current quantity (never wipes note/selections)
+  useEffect(() => {
+    if (isOpen && maxAllowedQty !== null && maxAllowedQty > 0 && quantity > maxAllowedQty) {
+      setQuantity(maxAllowedQty)
+    }
+  }, [isOpen, maxAllowedQty, quantity])
+
   // Calculate final unit price (with wholesale tier resolution)
   const extraTotal = Object.values(selectedModifiers).reduce((acc, m) => acc + (m?.priceExtra || 0), 0)
   const basePrice = selectedVariant
@@ -342,8 +375,12 @@ export default function VariantSelectorModal({ isOpen, onClose, salesType = 'bas
     })
   }
 
+  const isOutOfStock = maxAllowedQty !== null && maxAllowedQty <= 0
+
   const handleConfirm = () => {
-    if (!product) return
+    if (!product || isOutOfStock) return
+    const clampedQty =
+      maxAllowedQty !== null ? Math.min(maxAllowedQty, Math.max(1, quantity)) : Math.max(1, quantity)
     const rawVarCost = Number(selectedVariant?.cost_price || selectedVariant?.costPrice || 0)
     const fallbackParentCost = Number(product?.cost_price || product?.costPrice || 0)
     const effectiveVarCost = rawVarCost > 0 ? rawVarCost : fallbackParentCost
@@ -358,7 +395,7 @@ export default function VariantSelectorModal({ isOpen, onClose, salesType = 'bas
       selectedVariant: resolvedVariant,
       selectedModifiers: Object.values(selectedModifiers),
       note,
-      quantity,
+      quantity: clampedQty,
       finalPrice
     })
     onClose()
@@ -528,14 +565,29 @@ export default function VariantSelectorModal({ isOpen, onClose, salesType = 'bas
 
           {/* Quantity Stepper */}
           <div className="pt-2">
-            <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-2">
-              Jumlah / Kuantitas
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wider">
+                Jumlah / Kuantitas
+              </label>
+              {maxAllowedQty !== null && (
+                <span
+                  className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                    maxAllowedQty <= 0
+                      ? 'bg-rose-100 text-rose-700 border border-rose-200'
+                      : quantity >= maxAllowedQty
+                        ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                        : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {maxAllowedQty <= 0 ? 'Stok habis / maksimal di keranjang' : `Sisa stok tersedia: ${maxAllowedQty}`}
+                </span>
+              )}
+            </div>
             <div className="flex items-center justify-between bg-slate-50 border border-gray-200 rounded-xl p-1.5">
               <button
                 type="button"
                 onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                disabled={quantity <= 1}
+                disabled={quantity <= 1 || isOutOfStock}
                 className="w-10 h-9 rounded-lg bg-white border border-gray-200 text-gray-700 hover:bg-gray-100 disabled:opacity-40 flex items-center justify-center font-black text-base transition shadow-2xs cursor-pointer"
               >
                 -
@@ -543,15 +595,25 @@ export default function VariantSelectorModal({ isOpen, onClose, salesType = 'bas
               <input
                 type="number"
                 min="1"
+                max={maxAllowedQty !== null && maxAllowedQty > 0 ? maxAllowedQty : undefined}
+                disabled={isOutOfStock}
                 value={quantity}
-                onChange={(e) => setQuantity(Math.max(1, parseInt(e.target.value) || 1))}
+                onChange={(e) => {
+                  const parsed = Math.max(1, parseInt(e.target.value, 10) || 1)
+                  setQuantity(maxAllowedQty !== null && maxAllowedQty > 0 ? Math.min(maxAllowedQty, parsed) : parsed)
+                }}
                 onWheel={(e) => e.currentTarget.blur()}
-                className="w-20 text-center font-extrabold text-base bg-transparent text-gray-900 outline-none"
+                className="w-20 text-center font-extrabold text-base bg-transparent text-gray-900 outline-none disabled:opacity-40"
               />
               <button
                 type="button"
-                onClick={() => setQuantity((q) => q + 1)}
-                className="w-10 h-9 rounded-lg bg-white border border-gray-200 text-gray-700 hover:bg-gray-100 flex items-center justify-center font-black text-base transition shadow-2xs cursor-pointer"
+                onClick={() =>
+                  setQuantity((q) =>
+                    maxAllowedQty !== null ? Math.min(Math.max(1, maxAllowedQty), q + 1) : q + 1
+                  )
+                }
+                disabled={isOutOfStock || (maxAllowedQty !== null && quantity >= maxAllowedQty)}
+                className="w-10 h-9 rounded-lg bg-white border border-gray-200 text-gray-700 hover:bg-gray-100 disabled:opacity-40 flex items-center justify-center font-black text-base transition shadow-2xs cursor-pointer"
               >
                 +
               </button>
@@ -590,9 +652,10 @@ export default function VariantSelectorModal({ isOpen, onClose, salesType = 'bas
           </div>
           <button
             onClick={handleConfirm}
-            className="flex-1 py-3 px-4 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-semibold rounded-xl text-sm transition shadow-sm text-center cursor-pointer"
+            disabled={isOutOfStock}
+            className="flex-1 py-3 px-4 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed text-white font-semibold rounded-xl text-sm transition shadow-sm text-center cursor-pointer"
           >
-            + Tambahkan ke Cart
+            {isOutOfStock ? 'Stok Habis / Maksimal di Keranjang' : '+ Tambahkan ke Cart'}
           </button>
         </div>
       </div>
