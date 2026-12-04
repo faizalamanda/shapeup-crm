@@ -28,6 +28,8 @@ type CashFlowReport = {
   totalOpsOutflowSupplier: number
   opsOutflowsExpenses: CashFlowItem[]
   totalOpsOutflowExpense: number
+  opsOutflowsTaxes: CashFlowItem[]
+  totalOpsOutflowTax: number
   totalOps: number
   invOutflows: CashFlowItem[]
   totalInv: number
@@ -108,6 +110,11 @@ export default function CashFlowPage() {
         amount: parseFloat(item.amount || 0)
       }))
 
+      const opsOutflowsTaxes: CashFlowItem[] = (data.ops_outflows_taxes || []).map((item: any) => ({
+        ...item,
+        amount: parseFloat(item.amount || 0)
+      }))
+
       const invOutflows: CashFlowItem[] = (data.inv_outflows || []).map((item: any) => ({
         ...item,
         amount: parseFloat(item.amount || 0)
@@ -121,7 +128,8 @@ export default function CashFlowPage() {
       const totalOpsInflow = opsInflows.reduce((sum, item) => sum + item.amount, 0)
       const totalOpsOutflowSupplier = opsOutflowsSuppliers.reduce((sum, item) => sum + item.amount, 0)
       const totalOpsOutflowExpense = opsOutflowsExpenses.reduce((sum, item) => sum + item.amount, 0)
-      const totalOps = totalOpsInflow - (totalOpsOutflowSupplier + totalOpsOutflowExpense)
+      const totalOpsOutflowTax = opsOutflowsTaxes.reduce((sum, item) => sum + item.amount, 0)
+      const totalOps = totalOpsInflow - (totalOpsOutflowSupplier + totalOpsOutflowExpense + totalOpsOutflowTax)
       
       const rawTotalInv = invOutflows.reduce((sum, item) => sum + item.amount, 0)
       const totalInv = -rawTotalInv // Outflow is negative cash change
@@ -137,6 +145,8 @@ export default function CashFlowPage() {
         totalOpsOutflowSupplier,
         opsOutflowsExpenses,
         totalOpsOutflowExpense,
+        opsOutflowsTaxes,
+        totalOpsOutflowTax,
         totalOps,
         invOutflows,
         totalInv,
@@ -426,6 +436,38 @@ export default function CashFlowPage() {
                             </td>
                           </tr>
                         ))
+                      )}
+
+                      {/* Subhead: Operating Outflows - Taxes & Current Liabilities */}
+                      {report.opsOutflowsTaxes.length > 0 && (
+                        <>
+                          <tr className="bg-gray-50/10 border-t border-gray-100">
+                            <td className="p-3 pl-10 text-rose-800 font-bold uppercase tracking-wide text-[10px]">
+                              (-) Pembayaran Pajak &amp; Kewajiban Operasional Lainnya
+                            </td>
+                            <td className={`p-3 text-right font-bold ${
+                              report.totalOpsOutflowTax >= 0 ? 'text-rose-600' : 'text-emerald-700'
+                            }`}>
+                              {report.totalOpsOutflowTax >= 0
+                                ? `(${formatCurrencyIDR(report.totalOpsOutflowTax)})`
+                                : `+${formatCurrencyIDR(Math.abs(report.totalOpsOutflowTax))}`}
+                            </td>
+                          </tr>
+                          {report.opsOutflowsTaxes.map((item, idx) => (
+                            <tr key={item.account_id || idx} className="hover:bg-gray-50/30 transition-colors">
+                              <td className="p-3 pl-14 text-gray-600 font-medium">
+                                ({item.code}) {item.name}
+                              </td>
+                              <td className={`p-3 text-right font-semibold ${
+                                item.amount >= 0 ? 'text-rose-600' : 'text-emerald-700'
+                              }`}>
+                                {item.amount >= 0
+                                  ? `(${formatCurrencyIDR(item.amount)})`
+                                  : `+${formatCurrencyIDR(Math.abs(item.amount))}`}
+                              </td>
+                            </tr>
+                          ))}
+                        </>
                       )}
                     </>
                   )}

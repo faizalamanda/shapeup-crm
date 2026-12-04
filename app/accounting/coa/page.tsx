@@ -24,6 +24,7 @@ const CLASSIFICATION_MAP: Record<string, ClassificationDef[]> = {
   LIABILITY: [
     { key: 'payables', name: 'Hutang Usaha', icon: '🤝', prefixes: ['2010'] },
     { key: 'salary_payables', name: 'Hutang Gaji & Upah', icon: '👥', prefixes: ['2011'] },
+    { key: 'tax_payables', name: 'Hutang Pajak', icon: '🏛️', prefixes: ['2012'] },
     { key: 'other_liabilities', name: 'Kewajiban Lainnya', icon: '⏳', prefixes: [] } // Fallback
   ],
   EQUITY: [
@@ -70,7 +71,9 @@ export const SUB_TYPES_MAP: Record<AccountType, { value: string; label: string }
   EXPENSE: [
     { value: 'cogs', label: '🛒 Harga Pokok Penjualan (Cost of Goods Sold/HPP)' },
     { value: 'expense', label: '💼 Beban Operasional (Expenses)' },
-    { value: 'depreciation', label: '📉 Penyusutan & Amortisasi (Depreciation)' }
+    { value: 'depreciation', label: '📉 Penyusutan & Amortisasi (Depreciation)' },
+    { value: 'interest', label: '🏦 Beban Bunga & Keuangan (Interest)' },
+    { value: 'income_tax', label: '🏛️ Beban Pajak Penghasilan (Income Tax)' }
   ]
 }
 

@@ -189,3 +189,18 @@ $$\text{Sisa Piutang (Outstanding)} = \text{Grand Total} - \sum(\text{order\_pay
    - Endpoint `GET /api/orders/invoices/[id]` memuat `customer_store_credit_balance` dan `store_credit_account_id` (`202000`) di dalam `Promise.all` utama (`0ms` extra latency).
    - Jika pelanggan memiliki `customer_store_credit_balance > 0` pada invoice yang belum lunas, panel kanan `/orders/invoices/[id]` menampilkan banner hijau **`⚡ Gunakan Saldo Kredit (Potong Tagihan Ini)`** dan opsi `[202000] Saldo Kredit Pelanggan` di modal Catat Pembayaran.
    - Pembatalan (*Void*) pembayaran yang menggunakan Saldo Kredit via `voidOrderPayment()` otomatis memulihkan saldo `customer_store_credits` pelanggan dan mencatat `entry_type = 'reversed'` di `store_credit_ledger`.
+
+---
+
+## 7. Standar Pajak Kustom, Snapshot Immutability, & Fondasi EBITDA
+
+1. **Single Pure Calculation Core (`@/lib/taxEngine.ts`):**
+   - Seluruh perhitungan pajak invoice (*exclusive*, *inclusive* dengan ekstraksi DPP, dan *withholding tax*) wajib memakai `calculateInvoiceTaxes()` dan `extractOrderTaxSummary()` dari [lib/taxEngine.ts](file:///home/faiz-jazuli/shapeup-crm/lib/taxEngine.ts), dengan pembulatan integer IDR tanpa desimal dan validasi keseimbangan jurnal (`validateBalancedJournalLines()`).
+   - Pada mode *inclusive*, selisih pembulatan 1 rupiah dialokasikan ke pajak tarif terbesar sehingga `DPP + sum(salesTaxAmounts) === lineBase` secara ketat.
+2. **Katalog Pajak Bisnis & Preset Negara (`public.business_taxes`):**
+   - Pajak kustom disimpan per unit bisnis pada tabel `public.business_taxes` (dengan RLS union `owner_id` / `business_staff` / `active_business_id`) dan preset default berdasarkan `businesses.country_code` (default `'ID'`: PPN 11%, PB1 10%, PPh 23 2%).
+3. **Snapshot Immutability & Kompatibilitas RPC Analitik:**
+   - Tarif dan rincian pajak yang diterapkan pada invoice wajib disimpan sebagai snapshot di `orders.tax_total` serta `orders.raw_source_data.tax_lines`, `raw_source_data.total_tax`, dan `raw_source_data.tax_total` agar perubahan tarif di pengaturan tidak mengubah faktur lama sekaligus menjaga akurasi `profit_dashboard_rpc` dan `revenue_report_rpc`.
+4. **Klasifikasi COA & Dampak ke Laporan Keuangan:**
+   - Pajak Penjualan (*pass-through* seperti PPN/PB1) masuk ke Kewajiban `201200` (`current_liabilities`), Pajak Potong B2B (PPh 23) masuk ke Aset `105100` (`Pajak Dibayar di Muka`), dan Pajak Penghasilan usaha masuk ke `506000` (`sub_type: 'income_tax'`) di bawah **EBT** pada Laporan Laba Rugi Multi-Step (`Laba Kotor → EBITDA → EBIT → EBT → Laba Bersih`).
+   - Untuk dokumentasi arsitektur lengkap Tahap 1–4, baca [invoice-tax-and-ebitda-ledger.md](../../knowledge/invoice-tax-and-ebitda-ledger.md).

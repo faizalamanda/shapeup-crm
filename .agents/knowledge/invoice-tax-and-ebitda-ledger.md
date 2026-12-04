@@ -1,0 +1,100 @@
+# Pajak Kustom Invoice, Preset Negara, & Laporan Laba Rugi EBITDA — ShapeUp CRM
+
+Dokumen ini mendefinisikan standar arsitektur **Tahap 1 (Pondasi Pajak & EBITDA)** di ShapeUp CRM yang menggabungkan kemudahan UX ala **Wave Apps** (pajak kustom per bisnis dengan preset default negara) dengan kepatuhan akuntansi **PSAK / IFRS** (*pass-through liabilities*, *withholding tax assets*, dan laporan Laba Rugi Multi-Step ber-EBITDA).
+
+---
+
+## 1. Arsitektur Pajak Kustom & Preset Negara
+
+**Migrasi Database:** [20261204153000_tax_foundation_and_ebitda_coa.sql](file:///home/faiz-jazuli/shapeup-crm/supabase/migrations/20261204153000_tax_foundation_and_ebitda_coa.sql)
+
+1. **Identitas Negara Bisnis & Pajak Order:**
+   - `public.businesses.country_code` (`text NOT NULL DEFAULT 'ID'`).
+   - `public.orders.tax_total` (`numeric(15,2) NOT NULL DEFAULT 0`).
+2. **Katalog Pajak Bisnis (`public.business_taxes`):**
+   - Kolom utama: `id`, `business_id`, `name`, `short_code`, `rate` (`CHECK >= 0 AND <= 100`), `tax_type` (`'sales_tax' | 'withholding_tax'`), `is_inclusive_default`, `is_default`, `is_active`, `account_id` (FK opsional ke `accounts.id`), `country_code`, `sort_order`.
+   - Indeks: `idx_business_taxes_biz_active (business_id, is_active, sort_order)`.
+   - **Keamanan Multi-Tenant RLS:** Policy `FOR ALL TO authenticated` wajib memakai klausul union (`businesses.owner_id = auth.uid()` `UNION` `business_staff.profile_id = auth.uid()` `OR` `profiles.active_business_id = business_id`) pada `USING` dan `WITH CHECK`, disertai `GRANT SELECT, INSERT, UPDATE, DELETE ... TO authenticated, service_role`.
+3. **Preset Negara (`COUNTRY_TAX_PRESETS` di [lib/taxEngine.ts](file:///home/faiz-jazuli/shapeup-crm/lib/taxEngine.ts)):**
+   - **`ID` (Indonesia — Default):**
+     - `PPN 11%` (`sales_tax`, `is_active: true`, default COA `201200`)
+     - `PB1 / Pajak Restoran 10%` (`sales_tax`, `is_active: false`, default COA `201200`)
+     - `PPh 23 (Jasa) 2%` (`withholding_tax`, `is_active: false`, default COA `105100`)
+   - **`SG` (Singapura):** `GST 9%` (`sales_tax`, default COA `201200`).
+   - **`MY` (Malaysia):** `SST 8%` (`sales_tax`, default COA `201200`).
+
+---
+
+## 2. Shared Pure Tax Engine (`lib/taxEngine.ts`)
+
+**Lokasi:** [lib/taxEngine.ts](file:///home/faiz-jazuli/shapeup-crm/lib/taxEngine.ts) *(pure TypeScript, tanpa ketergantungan DB/React agar identik di UI, API, dan `orderLedger.ts`)*.
+
+1. **`calculateInvoiceTaxes()` — Zero-Decimal IDR & Zero-Drift Rounding:**
+   - Seluruh nilai moneter dibulatkan ke integer IDR (`Math.round`).
+   - **Mode `exclusive`:** Pajak ditambahkan di atas Dasar Pengenaan Pajak (`DPP = lineBase`), `grandTotal = netRevenueSubtotal + salesTaxTotal - withholdingTaxTotal + shippingCost + otherFees`.
+   - **Mode `inclusive`:** `DPP = Math.round(lineBase / (1 + totalSalesRate / 100))` dan `totalIncTax = lineBase - DPP`. Jika ada lebih dari satu pajak penjualan pada item yang sama, selisih pembulatan 1 rupiah dialokasikan ke pajak dengan tarif terbesar sehingga **`DPP + sum(salesTaxAmounts) === lineBase` secara ketat**.
+   - **Withholding Tax (`PPh 23`):** Selalu dihitung dari `DPP` (`Math.round(DPP * rate / 100)`) dan **mengurangi kas/piutang tagihan (`grandTotal`)** tanpa mengurangi nilai pendapatan penjualan (`401000`).
+2. **Prinsip Snapshot Immutability (`extractOrderTaxSummary()`):**
+   - Setiap faktur menyimpan snapshot tarif saat diterbitkan di `orders.raw_source_data.tax_lines` (`tax_id`, `name`, `short_code`, `rate`, `tax_type`, `is_inclusive`, `taxable_amount`, `tax_amount`, `account_id`) bersama `raw_source_data.total_tax`, `raw_source_data.tax_total`, dan `orders.tax_total` — menjaga kompatibilitas penuh dengan RPC `profit_dashboard_rpc`, `revenue_report_rpc`, dan `orders_report_rpc`.
+   - Perubahan tarif atau penonaktifan pajak di `business_taxes` tidak pernah mengubah nilai invoice historis.
+3. **Double-Entry Guard (`validateBalancedJournalLines()`):**
+   - Memastikan total `debit === credit` dalam integer IDR sebelum posting transaksi ke General Ledger.
+
+---
+
+## 3. Klasifikasi Akuntansi 3 Jenis Pajak & Standar COA
+
+**Lokasi:** [lib/coa.ts](file:///home/faiz-jazuli/shapeup-crm/lib/coa.ts), [lib/accountHelper.ts](file:///home/faiz-jazuli/shapeup-crm/lib/accountHelper.ts), [app/accounting/coa/page.tsx](file:///home/faiz-jazuli/shapeup-crm/app/accounting/coa/page.tsx)
+
+| Kategori Pajak | Contoh | Sifat Akuntansi | Akun COA & `sub_type` | Dampak ke Laba Rugi & EBITDA |
+|---|---|---|---|---|
+| **Pajak Penjualan (*Pass-Through*)** | PPN 11%, PB1 10% | Kewajiban titipan negara | `201200 Hutang Pajak` (`LIABILITY`, `current_liabilities`) | **Nol (`Rp 0`)** — memisahkan PPN dari omzet agar Revenue & EBITDA akurat. |
+| **Pajak Potong B2B (*Withholding*)** | PPh 23 (2%) | Kredit pajak dibayar di muka | `105100 Pajak Dibayar di Muka` (`ASSET`, `current_assets`) | **Nol (`Rp 0`)** — mengurangi Piutang Usaha, bukan pengurang omzet. |
+| **Pajak Penghasilan Usaha (*Income Tax*)** | PPh Final UMKM 0,5%, PPh Badan | Beban pajak perusahaan (huruf **"T"** pada EBITDA) | `506000 Beban Pajak Penghasilan` (`EXPENSE`, `income_tax`) | Tampil di bawah **EBT** mengurangi **Laba Bersih**; **TIDAK mengubah EBITDA**. |
+
+- **Beban Bunga (`504000`):** `sub_type` diperbarui dari `'expense'` menjadi `'interest'` agar dipisahkan di bawah **EBIT** (huruf **"I"** pada EBITDA).
+- **UI Bagan Akun (`/accounting/coa`):** `SUB_TYPES_MAP.EXPENSE` menyertakan `'interest'` dan `'income_tax'`; `CLASSIFICATION_MAP.LIABILITY` menyertakan grup `tax_payables` (`2012`).
+- **Transaksi Cepat (`/accounting/transactions`):** Pemetaan `ppnKeluaranAcc` diluruskan ke `201200` (bukan `202000` yang merupakan *Pendapatan Diterima di Muka / Kredit Pelanggan*) dan `ppnMasukanAcc` memprioritaskan `105100` / `104000`.
+
+---
+
+## 4. Laporan Laba Rugi Multi-Step Ber-EBITDA
+
+**Lokasi:** [app/accounting/profit-loss/page.tsx](file:///home/faiz-jazuli/shapeup-crm/app/accounting/profit-loss/page.tsx)
+
+`computePLReportData()` mengelompokkan setiap akun `REVENUE` dan `EXPENSE` secara **mutually exclusive** (setiap akun tepat masuk ke 1 bucket sehingga `netProfit` selalu identik 1:1 dengan `Laba Tahun Berjalan` di Neraca):
+
+1. **REVENUE:**
+   - `otherIncomeList`: `sub_type === 'other_income'` (atau fallback `!sub_type` kode `403*` / nama `lain-lain`).
+   - `revenueList` (Pendapatan Usaha): seluruh akun `REVENUE` lainnya.
+2. **EXPENSE (urutan prioritas ketat):**
+   - `hppList`: `sub_type === 'cogs'` (atau fallback `501*` / `harga pokok` / `hpp`).
+   - `depreciationList`: `sub_type === 'depreciation'` (atau fallback `505*` / `penyusutan`/`amortisasi` dengan pengecualian tegas `!code.startsWith('502') && !name.includes('retur')` agar `502100 Beban Kerusakan & Penyusutan Retur` tetap di OpEx).
+   - `interestList`: `sub_type === 'interest'` (atau fallback `504*` / `bunga`).
+   - `incomeTaxList`: `sub_type === 'income_tax'` (atau fallback `506*` / `pajak penghasilan` / `pph`, sehingga `503800 Beban Pajak, Retribusi & Perizinan` tetap di OpEx).
+   - `expenseList` (Beban Operasional / OpEx): seluruh akun `EXPENSE` sisanya.
+3. **Rumus Berjenjang:**
+   $$\text{Laba Kotor} = \text{Pendapatan Usaha} - \text{HPP}$$
+   $$\text{EBITDA} = \text{Laba Kotor} - \text{OpEx}$$
+   $$\text{EBIT} = \text{EBITDA} - \text{Penyusutan \& Amortisasi}$$
+   $$\text{EBT} = \text{EBIT} + \text{Pendapatan Lain-lain} - \text{Beban Bunga}$$
+   $$\text{Laba Bersih (Net Profit)} = \text{EBT} - \text{Beban Pajak Penghasilan}$$
+
+---
+
+## 5. Sinkronisasi Arus Kas Pajak (`get_cash_flow_summary`)
+
+**Migrasi:** [20261204153000_tax_foundation_and_ebitda_coa.sql](file:///home/faiz-jazuli/shapeup-crm/supabase/migrations/20261204153000_tax_foundation_and_ebitda_coa.sql) · **UI:** [app/accounting/cash-flow/page.tsx](file:///home/faiz-jazuli/shapeup-crm/app/accounting/cash-flow/page.tsx)
+
+- **`ops_expenses_q`:** Mengecualikan `COALESCE(a.sub_type, '') <> 'income_tax' AND a.code <> '506000'` agar pembayaran PPh tidak tercatat ganda.
+- **`ops_taxes_q` (`ops_outflows_taxes`):** Menangkap mutasi kas pada akun kewajiban lancar (`LIABILITY` dengan `sub_type = 'current_liabilities'` atau `code LIKE '2012%'`) maupun pajak penghasilan (`EXPENSE` `income_tax` / `506000`), baik dari jurnal langsung (`NOT cl.is_subledger_payment`) maupun dari modul Pengeluaran (`expense_payments` yang `category_account_id`-nya menunjuk ke `506000` / `income_tax`).
+- **`ops_suppliers_q`:** Mengecualikan `2012%` saat `sub_type IS NULL` agar hutang pajak tidak tercampur ke arus kas pemasok.
+
+---
+
+## 6. Roadmap Tahap Lanjutan (Tahap 2–4)
+
+- **Tahap 2 — Pengaturan Pajak Custom + Invoice + Ledger:** Endpoint `/api/taxes`, tab Pengaturan Pajak ala Wave Apps, pemilih pajak per-item + *Inclusive/Exclusive* + *Withholding* di UI/API Invoice, serta posting jurnal pajak di `lib/orderLedger.ts`.
+- **Tahap 3 — Ringkasan & Setoran Pajak:** Tabel *append-only* `tax_payments`, union ke `v_all_payments`, halaman **Akuntansi → Pajak & Setoran** dengan modal 1-klik setor PPN/PB1 (termasuk *netting* PPN Masukan) & PPh, serta aksi Void *Same-Date Reversal*.
+- **Tahap 4 — Ekspansi Ekosistem:** Integrasi pajak ke Kasir POS, PPN Masukan pada Pembelian (`purchases`), dan penyesuaian proporsi PPN pada Nota Kredit / RMA (`process_rma_transition_v1`).
+

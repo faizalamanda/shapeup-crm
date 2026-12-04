@@ -52,7 +52,8 @@ Selain `expense`, `income`, dan `transfer`, Tab *Transaksi Terkategori (Cepat)* 
 - CTE `fin_flows_q` pada RPC `public.get_cash_flow_summary` wajib mencakup:
   - `a.type = 'EQUITY'` (Setor Modal, Prive, Dividen), **DAN**
   - `a.type = 'LIABILITY'` pendanaan: `a.sub_type = 'non_current_liabilities'` atau (`a.sub_type IS NULL` dan `a.code LIKE '21%' OR a.code LIKE '22%'`).
-- Dengan demikian penerimaan pinjaman (`+amount`) dan pelunasan pokok pinjaman (`-amount`) tercatat resmi di **Aktivitas Pendanaan** tanpa tumpang tindih (*zero overlap*) dengan `ops_suppliers_q` (`payable` / `201%`). Pembayaran **bunga pinjaman** (`504000`, `EXPENSE`) tetap masuk ke **Aktivitas Operasional** (`ops_expenses_q`) sesuai standar PSAK 2 (*Direct Method*).
+- Dengan demikian penerimaan pinjaman (`+amount`) dan pelunasan pokok pinjaman (`-amount`) tercatat resmi di **Aktivitas Pendanaan** tanpa tumpang tindih (*zero overlap*) dengan `ops_suppliers_q` (`payable` / `201%`). Pembayaran **bunga pinjaman** (`504000`, `EXPENSE`, `sub_type = 'interest'`) tetap masuk ke **Aktivitas Operasional** (`ops_expenses_q`) sesuai standar PSAK 2 (*Direct Method*).
+- **Pembaruan Migrasi Pajak & EBITDA ([20261204153000_tax_foundation_and_ebitda_coa.sql](file:///home/faiz-jazuli/shapeup-crm/supabase/migrations/20261204153000_tax_foundation_and_ebitda_coa.sql)):** `get_cash_flow_summary` menambahkan CTE `ops_taxes_q` (`ops_outflows_taxes`) untuk menangkap mutasi kas kewajiban lancar pajak (`201200` / `current_liabilities`) dan beban pajak penghasilan (`506000` / `income_tax`, termasuk `expense_payments` berkategori `506000`), sementara `ops_expenses_q` mengecualikan `income_tax` dan `ops_suppliers_q` mengecualikan `2012%` agar tidak terjadi tumpang tindih maupun penghitungan ganda.
 
 ---
 

@@ -828,8 +828,12 @@ export default function TransactionsPage() {
       }
     }
 
-    const ppnMasukanAcc = accounts.find(a => a.name.toLowerCase().includes('ppn masukan') || a.code === '104000') || accounts.find(a => a.type === 'ASSET' && a.name.toLowerCase().includes('pajak'))
-    const ppnKeluaranAcc = accounts.find(a => a.name.toLowerCase().includes('ppn keluaran') || a.code === '202000') || accounts.find(a => a.type === 'LIABILITY' && a.name.toLowerCase().includes('pajak'))
+    const ppnMasukanAcc =
+      accounts.find(a => a.code === '105100' || a.code === '104000' || a.name.toLowerCase().includes('ppn masukan')) ||
+      accounts.find(a => a.type === 'ASSET' && a.name.toLowerCase().includes('pajak'))
+    const ppnKeluaranAcc =
+      accounts.find(a => a.code === '201200' || a.code.startsWith('2012') || a.name.toLowerCase().includes('ppn keluaran')) ||
+      accounts.find(a => a.type === 'LIABILITY' && a.name.toLowerCase().includes('pajak'))
 
     const lines: JournalLine[] = []
 

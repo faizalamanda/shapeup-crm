@@ -42,64 +42,147 @@ function GrowthBadge({ current, previous, reversePolarity = false }: { current: 
 function computePLReportData(accounts: Account[], balMap: Record<string, { debit: number; credit: number }>) {
   if (Object.keys(balMap).length === 0) {
     return {
-      revenueList: [],
+      revenueList: [] as { account: Account; balance: number }[],
+      otherIncomeList: [] as { account: Account; balance: number }[],
+      totalOperatingRevenue: 0,
+      totalOtherIncome: 0,
       totalRevenue: 0,
-      hppList: [],
+      hppList: [] as { account: Account; balance: number }[],
       totalHpp: 0,
       grossProfit: 0,
-      expenseList: [],
+      grossMargin: 0,
+      expenseList: [] as { account: Account; balance: number }[],
       totalExpenses: 0,
-      netProfit: 0
+      ebitda: 0,
+      ebitdaMargin: 0,
+      depreciationList: [] as { account: Account; balance: number }[],
+      totalDepreciation: 0,
+      ebit: 0,
+      interestList: [] as { account: Account; balance: number }[],
+      totalInterest: 0,
+      ebt: 0,
+      incomeTaxList: [] as { account: Account; balance: number }[],
+      totalIncomeTax: 0,
+      netProfit: 0,
+      netMargin: 0
     }
   }
 
   const revenueList: { account: Account; balance: number }[] = []
+  const otherIncomeList: { account: Account; balance: number }[] = []
   const hppList: { account: Account; balance: number }[] = []
   const expenseList: { account: Account; balance: number }[] = []
+  const depreciationList: { account: Account; balance: number }[] = []
+  const interestList: { account: Account; balance: number }[] = []
+  const incomeTaxList: { account: Account; balance: number }[] = []
 
   accounts.forEach(acc => {
     const b = balMap[acc.id] || { debit: 0, credit: 0 }
-    let bal = 0
-    
-    if (acc.type === 'REVENUE') {
-      bal = b.credit - b.debit
-    } else if (acc.type === 'EXPENSE') {
-      bal = b.debit - b.credit
-    }
+    const code = String(acc.code || '').trim()
+    const name = String(acc.name || '').toLowerCase()
+    const subType = String(acc.sub_type || '').trim()
 
     if (acc.type === 'REVENUE') {
-      revenueList.push({ account: acc, balance: bal })
+      const bal = b.credit - b.debit
+      const isOtherIncome =
+        subType === 'other_income' ||
+        (!subType && (code.startsWith('403') || name.includes('lain-lain')))
+      if (isOtherIncome) {
+        otherIncomeList.push({ account: acc, balance: bal })
+      } else {
+        revenueList.push({ account: acc, balance: bal })
+      }
     } else if (acc.type === 'EXPENSE') {
-      const isHpp = acc.sub_type === 'cogs' || 
-                    (!acc.sub_type && (
-                      acc.code.startsWith('501') || 
-                      acc.code === '501000' || 
-                      acc.name.toLowerCase().includes('harga pokok') || 
-                      acc.name.toLowerCase().includes('hpp')
-                    ));
+      const bal = b.debit - b.credit
+
+      const isHpp =
+        subType === 'cogs' ||
+        (!subType && (
+          code.startsWith('501') ||
+          name.includes('harga pokok') ||
+          name.includes('hpp')
+        ))
+
+      const isDepreciation =
+        !isHpp && (
+          subType === 'depreciation' ||
+          (!subType && (
+            code.startsWith('505') ||
+            ((name.includes('penyusutan') || name.includes('amortisasi')) && !code.startsWith('502') && !name.includes('retur'))
+          ))
+        )
+
+      const isInterest =
+        !isHpp && !isDepreciation && (
+          subType === 'interest' ||
+          (!subType && (code.startsWith('504') || name.includes('bunga')))
+        )
+
+      const isIncomeTax =
+        !isHpp && !isDepreciation && !isInterest && (
+          subType === 'income_tax' ||
+          (!subType && (code.startsWith('506') || name.includes('pajak penghasilan') || name.includes('pph')))
+        )
+
       if (isHpp) {
         hppList.push({ account: acc, balance: bal })
+      } else if (isDepreciation) {
+        depreciationList.push({ account: acc, balance: bal })
+      } else if (isInterest) {
+        interestList.push({ account: acc, balance: bal })
+      } else if (isIncomeTax) {
+        incomeTaxList.push({ account: acc, balance: bal })
       } else {
         expenseList.push({ account: acc, balance: bal })
       }
     }
   })
 
-  const totalRevenue = revenueList.reduce((sum, item) => sum + item.balance, 0)
-  const totalHpp = hppList.reduce((sum, item) => sum + item.balance, 0)
-  const grossProfit = totalRevenue - totalHpp
-  const totalExpenses = expenseList.reduce((sum, item) => sum + item.balance, 0)
-  const netProfit = grossProfit - totalExpenses
+  const sumBalances = (list: { balance: number }[]) => list.reduce((sum, item) => sum + item.balance, 0)
+
+  const totalOperatingRevenue = sumBalances(revenueList)
+  const totalOtherIncome = sumBalances(otherIncomeList)
+  const totalRevenue = totalOperatingRevenue + totalOtherIncome
+  const totalHpp = sumBalances(hppList)
+  const grossProfit = totalOperatingRevenue - totalHpp
+  const totalExpenses = sumBalances(expenseList)
+  const ebitda = grossProfit - totalExpenses
+  const totalDepreciation = sumBalances(depreciationList)
+  const ebit = ebitda - totalDepreciation
+  const totalInterest = sumBalances(interestList)
+  const ebt = ebit + totalOtherIncome - totalInterest
+  const totalIncomeTax = sumBalances(incomeTaxList)
+  const netProfit = ebt - totalIncomeTax
+
+  const marginBase = totalOperatingRevenue > 0 ? totalOperatingRevenue : 0
+  const grossMargin = marginBase > 0 ? (grossProfit / marginBase) * 100 : 0
+  const ebitdaMargin = marginBase > 0 ? (ebitda / marginBase) * 100 : 0
+  const netMargin = marginBase > 0 ? (netProfit / marginBase) * 100 : 0
 
   return {
     revenueList: revenueList.filter(item => item.balance !== 0),
+    otherIncomeList: otherIncomeList.filter(item => item.balance !== 0),
+    totalOperatingRevenue,
+    totalOtherIncome,
     totalRevenue,
     hppList: hppList.filter(item => item.balance !== 0),
     totalHpp,
     grossProfit,
+    grossMargin,
     expenseList: expenseList.filter(item => item.balance !== 0),
     totalExpenses,
-    netProfit
+    ebitda,
+    ebitdaMargin,
+    depreciationList: depreciationList.filter(item => item.balance !== 0),
+    totalDepreciation,
+    ebit,
+    interestList: interestList.filter(item => item.balance !== 0),
+    totalInterest,
+    ebt,
+    incomeTaxList: incomeTaxList.filter(item => item.balance !== 0),
+    totalIncomeTax,
+    netProfit,
+    netMargin
   }
 }
 
@@ -225,8 +308,12 @@ export default function ProfitLossPage() {
     const map = new Map<string, number>()
     if (!prevReportData) return map
     prevReportData.revenueList.forEach(item => map.set(item.account.id, item.balance))
+    prevReportData.otherIncomeList.forEach(item => map.set(item.account.id, item.balance))
     prevReportData.hppList.forEach(item => map.set(item.account.id, item.balance))
     prevReportData.expenseList.forEach(item => map.set(item.account.id, item.balance))
+    prevReportData.depreciationList.forEach(item => map.set(item.account.id, item.balance))
+    prevReportData.interestList.forEach(item => map.set(item.account.id, item.balance))
+    prevReportData.incomeTaxList.forEach(item => map.set(item.account.id, item.balance))
     return map
   }, [prevReportData])
 
@@ -346,57 +433,65 @@ export default function ProfitLossPage() {
           {/* KPI Row (Comparative Summary) */}
           <div className="kpi-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             
-            {/* Revenue */}
+            {/* Operating Revenue */}
             <div className="kpi-card bg-white border border-gray-200 rounded-xl p-5 shadow-xs transition-all">
               <div className="flex items-center justify-between">
-                <span className="text-[9px] font-extrabold text-gray-400 uppercase tracking-widest">Total Pendapatan</span>
+                <span className="text-[9px] font-extrabold text-gray-400 uppercase tracking-widest">Pendapatan Usaha</span>
                 {prevReportData && (
-                  <GrowthBadge current={reportData.totalRevenue} previous={prevReportData.totalRevenue} />
+                  <GrowthBadge current={reportData.totalOperatingRevenue} previous={prevReportData.totalOperatingRevenue} />
                 )}
               </div>
-              <div className="text-xl font-black text-gray-900 mt-1">{formatCurrencyIDR(reportData.totalRevenue)}</div>
+              <div className="text-xl font-black text-gray-900 mt-1">{formatCurrencyIDR(reportData.totalOperatingRevenue)}</div>
               {prevReportData ? (
                 <div className="text-[10px] text-gray-500 font-semibold mt-1">
-                  vs {formatCurrencyIDR(prevReportData.totalRevenue)}
+                  vs {formatCurrencyIDR(prevReportData.totalOperatingRevenue)}
                 </div>
               ) : (
-                <div className="text-[9px] text-emerald-600 font-bold mt-1.5 uppercase">Inflow kotor periode ini</div>
+                <div className="text-[9px] text-emerald-600 font-bold mt-1.5 uppercase">Omzet bersih operasional</div>
               )}
             </div>
 
-            {/* COGS (HPP) */}
+            {/* Gross Profit */}
             <div className="kpi-card bg-white border border-gray-200 rounded-xl p-5 shadow-xs transition-all">
               <div className="flex items-center justify-between">
-                <span className="text-[9px] font-extrabold text-gray-400 uppercase tracking-widest">Harga Pokok Penjualan (HPP)</span>
+                <span className="text-[9px] font-extrabold text-gray-400 uppercase tracking-widest">Laba Kotor (Gross Profit)</span>
                 {prevReportData && (
-                  <GrowthBadge current={reportData.totalHpp} previous={prevReportData.totalHpp} reversePolarity={true} />
+                  <GrowthBadge current={reportData.grossProfit} previous={prevReportData.grossProfit} />
                 )}
               </div>
-              <div className="text-xl font-black text-rose-600 mt-1">{formatCurrencyIDR(reportData.totalHpp)}</div>
+              <div className="text-xl font-black text-gray-900 mt-1">{formatCurrencyIDR(reportData.grossProfit)}</div>
               {prevReportData ? (
                 <div className="text-[10px] text-gray-500 font-semibold mt-1">
-                  vs {formatCurrencyIDR(prevReportData.totalHpp)}
+                  Margin {reportData.grossMargin.toFixed(1)}% · vs {formatCurrencyIDR(prevReportData.grossProfit)}
                 </div>
               ) : (
-                <div className="text-[9px] text-gray-500 font-bold mt-1.5 uppercase">Biaya langsung persediaan</div>
+                <div className="text-[9px] text-gray-500 font-bold mt-1.5 uppercase">
+                  Gross Margin {reportData.grossMargin.toFixed(1)}%
+                </div>
               )}
             </div>
 
-            {/* Expenses */}
-            <div className="kpi-card bg-white border border-gray-200 rounded-xl p-5 shadow-xs transition-all">
+            {/* EBITDA */}
+            <div className="kpi-card bg-indigo-50/55 border border-indigo-200 rounded-xl p-5 shadow-xs transition-all">
               <div className="flex items-center justify-between">
-                <span className="text-[9px] font-extrabold text-gray-400 uppercase tracking-widest">Total Beban Operasional</span>
+                <span className="text-[9px] font-extrabold text-indigo-700 uppercase tracking-widest">EBITDA</span>
                 {prevReportData && (
-                  <GrowthBadge current={reportData.totalExpenses} previous={prevReportData.totalExpenses} reversePolarity={true} />
+                  <GrowthBadge current={reportData.ebitda} previous={prevReportData.ebitda} />
                 )}
               </div>
-              <div className="text-xl font-black text-orange-600 mt-1">{formatCurrencyIDR(reportData.totalExpenses)}</div>
+              <div className={`text-xl font-black mt-1 ${
+                reportData.ebitda >= 0 ? 'text-indigo-700' : 'text-rose-700'
+              }`}>
+                {formatCurrencyIDR(reportData.ebitda)}
+              </div>
               {prevReportData ? (
-                <div className="text-[10px] text-gray-500 font-semibold mt-1">
-                  vs {formatCurrencyIDR(prevReportData.totalExpenses)}
+                <div className="text-[10px] text-indigo-700/80 font-semibold mt-1">
+                  Margin {reportData.ebitdaMargin.toFixed(1)}% · vs {formatCurrencyIDR(prevReportData.ebitda)}
                 </div>
               ) : (
-                <div className="text-[9px] text-gray-500 font-bold mt-1.5 uppercase">Beban OPEX umum</div>
+                <div className="text-[9px] text-indigo-700 font-bold mt-1.5 uppercase">
+                  Margin {reportData.ebitdaMargin.toFixed(1)}% · Laba Ops Tunai
+                </div>
               )}
             </div>
 
@@ -407,7 +502,7 @@ export default function ProfitLossPage() {
                 : 'bg-rose-50/55 border-rose-200'
             }`}>
               <div className="flex items-center justify-between">
-                <span className="text-[9px] font-extrabold text-gray-500 uppercase tracking-widest">Laba Bersih (Net Income)</span>
+                <span className="text-[9px] font-extrabold text-gray-500 uppercase tracking-widest">Laba Bersih (Net Profit)</span>
                 {prevReportData && (
                   <GrowthBadge current={reportData.netProfit} previous={prevReportData.netProfit} />
                 )}
@@ -418,13 +513,13 @@ export default function ProfitLossPage() {
                 {formatCurrencyIDR(reportData.netProfit)}
               </div>
               <div className="text-[9px] font-extrabold mt-1.5 uppercase">
-                {reportData.netProfit >= 0 ? '🟢 Surplus Profit' : '🔴 Defisit (Rugi)'}
+                {reportData.netProfit >= 0 ? `🟢 Surplus · Net Margin ${reportData.netMargin.toFixed(1)}%` : `🔴 Defisit · Net Margin ${reportData.netMargin.toFixed(1)}%`}
               </div>
             </div>
             
           </div>
 
-          {/* Statement Report Table (Comparative Ready) */}
+          {/* Statement Report Table (Multi-Step EBITDA Ready & Comparative Ready) */}
           <div className="bg-white border border-gray-200 rounded-xl shadow-xs overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
@@ -444,7 +539,7 @@ export default function ProfitLossPage() {
                 </thead>
                 <tbody className="text-xs font-semibold text-gray-700 divide-y divide-gray-100">
                   
-                  {/* 1. REVENUE SECTION */}
+                  {/* 1. OPERATING REVENUE SECTION */}
                   <tr className="bg-gray-50/40">
                     <td className="p-4 flex items-center gap-2">
                       <button 
@@ -453,18 +548,18 @@ export default function ProfitLossPage() {
                       >
                         {showRevenueDetail ? '▼' : '▶'}
                       </button>
-                      <span className="font-extrabold text-gray-800 uppercase tracking-wider text-[11px]">Pendapatan (Revenue)</span>
+                      <span className="font-extrabold text-gray-800 uppercase tracking-wider text-[11px]">Pendapatan Usaha (Operating Revenue)</span>
                     </td>
                     <td className="p-4 text-right font-extrabold text-gray-900">
-                      {formatCurrencyIDR(reportData.totalRevenue)}
+                      {formatCurrencyIDR(reportData.totalOperatingRevenue)}
                     </td>
                     {isComparisonActive && (
                       <>
                         <td className="p-4 text-right font-semibold text-gray-500">
-                          {formatCurrencyIDR(prevReportData!.totalRevenue)}
+                          {formatCurrencyIDR(prevReportData!.totalOperatingRevenue)}
                         </td>
                         <td className="p-4 text-right">
-                          <GrowthBadge current={reportData.totalRevenue} previous={prevReportData!.totalRevenue} />
+                          <GrowthBadge current={reportData.totalOperatingRevenue} previous={prevReportData!.totalOperatingRevenue} />
                         </td>
                       </>
                     )}
@@ -474,7 +569,7 @@ export default function ProfitLossPage() {
                     <>
                       {reportData.revenueList.length === 0 ? (
                         <tr>
-                          <td className="p-3 pl-10 text-gray-400 italic font-normal">Tidak ada transaksi pendapatan</td>
+                          <td className="p-3 pl-10 text-gray-400 italic font-normal">Tidak ada transaksi pendapatan usaha</td>
                           <td className="p-3 text-right text-gray-400">-</td>
                           {isComparisonActive && (
                             <>
@@ -514,7 +609,7 @@ export default function ProfitLossPage() {
                   {/* 2. COST OF GOODS SOLD SECTION */}
                   <tr className="bg-gray-50/40">
                     <td className="p-4 pl-10">
-                      <span className="font-extrabold text-gray-800 uppercase tracking-wider text-[11px]">Harga Pokok Penjualan (HPP)</span>
+                      <span className="font-extrabold text-gray-800 uppercase tracking-wider text-[11px]">(-) Harga Pokok Penjualan (HPP)</span>
                     </td>
                     <td className="p-4 text-right font-extrabold text-rose-600">
                       ({formatCurrencyIDR(reportData.totalHpp)})
@@ -556,9 +651,12 @@ export default function ProfitLossPage() {
                   })}
 
                   {/* GROSS PROFIT */}
-                  <tr className="bg-gray-100/50 border-t border-b border-gray-200">
-                    <td className="p-4 pl-6 font-extrabold text-gray-800 uppercase tracking-wider text-[11px]">
-                      Laba Kotor (Gross Profit)
+                  <tr className="bg-gray-100/60 border-t border-b border-gray-200">
+                    <td className="p-4 pl-6 font-extrabold text-gray-800 uppercase tracking-wider text-[11px] flex items-center gap-2">
+                      <span>Laba Kotor (Gross Profit)</span>
+                      <span className="text-[10px] font-bold text-gray-500 bg-white px-2 py-0.5 rounded-full border border-gray-200">
+                        {reportData.grossMargin.toFixed(1)}%
+                      </span>
                     </td>
                     <td className="p-4 text-right font-black text-gray-900 text-sm">
                       {formatCurrencyIDR(reportData.grossProfit)}
@@ -575,7 +673,7 @@ export default function ProfitLossPage() {
                     )}
                   </tr>
 
-                  {/* 3. OPERATING EXPENSES SECTION */}
+                  {/* 3. OPERATING EXPENSES SECTION (OPEX) */}
                   <tr className="bg-gray-50/40">
                     <td className="p-4 flex items-center gap-2">
                       <button 
@@ -584,7 +682,7 @@ export default function ProfitLossPage() {
                       >
                         {showExpenseDetail ? '▼' : '▶'}
                       </button>
-                      <span className="font-extrabold text-gray-800 uppercase tracking-wider text-[11px]">Beban Operasional (Expenses)</span>
+                      <span className="font-extrabold text-gray-800 uppercase tracking-wider text-[11px]">(-) Beban Operasional (OpEx)</span>
                     </td>
                     <td className="p-4 text-right font-extrabold text-orange-600">
                       ({formatCurrencyIDR(reportData.totalExpenses)})
@@ -605,7 +703,7 @@ export default function ProfitLossPage() {
                     <>
                       {reportData.expenseList.length === 0 ? (
                         <tr>
-                          <td className="p-3 pl-10 text-gray-400 italic font-normal">Tidak ada transaksi beban</td>
+                          <td className="p-3 pl-10 text-gray-400 italic font-normal">Tidak ada transaksi beban operasional</td>
                           <td className="p-3 text-right text-gray-400">-</td>
                           {isComparisonActive && (
                             <>
@@ -642,12 +740,243 @@ export default function ProfitLossPage() {
                     </>
                   )}
 
+                  {/* EBITDA SUMMARY ROW */}
+                  <tr className="bg-indigo-50/70 border-t border-b border-indigo-200">
+                    <td className="p-4 pl-6 font-black text-indigo-900 uppercase tracking-wider text-[11px] flex items-center gap-2">
+                      <span>EBITDA (Laba Operasional Sebelum D&amp;A, Bunga &amp; Pajak)</span>
+                      <span className="text-[10px] font-bold text-indigo-700 bg-white px-2 py-0.5 rounded-full border border-indigo-200">
+                        {reportData.ebitdaMargin.toFixed(1)}%
+                      </span>
+                    </td>
+                    <td className={`p-4 text-right font-black text-sm ${
+                      reportData.ebitda >= 0 ? 'text-indigo-700' : 'text-rose-700'
+                    }`}>
+                      {formatCurrencyIDR(reportData.ebitda)}
+                    </td>
+                    {isComparisonActive && (
+                      <>
+                        <td className="p-4 text-right font-extrabold text-indigo-500 text-sm">
+                          {formatCurrencyIDR(prevReportData!.ebitda)}
+                        </td>
+                        <td className="p-4 text-right">
+                          <GrowthBadge current={reportData.ebitda} previous={prevReportData!.ebitda} />
+                        </td>
+                      </>
+                    )}
+                  </tr>
+
+                  {/* 4. DEPRECIATION & AMORTIZATION (D&A) */}
+                  <tr className="bg-gray-50/40">
+                    <td className="p-4 pl-10">
+                      <span className="font-extrabold text-gray-700 uppercase tracking-wider text-[11px]">(-) Penyusutan &amp; Amortisasi (D&amp;A)</span>
+                    </td>
+                    <td className="p-4 text-right font-bold text-gray-700">
+                      {reportData.totalDepreciation === 0 ? 'Rp 0' : `(${formatCurrencyIDR(reportData.totalDepreciation)})`}
+                    </td>
+                    {isComparisonActive && (
+                      <>
+                        <td className="p-4 text-right font-semibold text-gray-500">
+                          {prevReportData!.totalDepreciation === 0 ? 'Rp 0' : `(${formatCurrencyIDR(prevReportData!.totalDepreciation)})`}
+                        </td>
+                        <td className="p-4 text-right">
+                          <GrowthBadge current={reportData.totalDepreciation} previous={prevReportData!.totalDepreciation} reversePolarity={true} />
+                        </td>
+                      </>
+                    )}
+                  </tr>
+
+                  {showExpenseDetail && reportData.depreciationList.map(item => {
+                    const prevBal = prevBalancesByAccount.get(item.account.id) ?? 0
+                    return (
+                      <tr key={item.account.id} className="hover:bg-gray-50/30 transition-colors">
+                        <td className="p-3 pl-10 text-gray-600 font-medium">
+                          ({item.account.code}) {item.account.name}
+                        </td>
+                        <td className="p-3 text-right font-semibold text-gray-700">
+                          {formatCurrencyIDR(item.balance)}
+                        </td>
+                        {isComparisonActive && (
+                          <>
+                            <td className="p-3 text-right font-medium text-gray-500">
+                              {formatCurrencyIDR(prevBal)}
+                            </td>
+                            <td className="p-3 text-right">
+                              <GrowthBadge current={item.balance} previous={prevBal} reversePolarity={true} />
+                            </td>
+                          </>
+                        )}
+                      </tr>
+                    )
+                  })}
+
+                  {/* EBIT / OPERATING PROFIT */}
+                  <tr className="bg-gray-100/50 border-t border-b border-gray-200">
+                    <td className="p-4 pl-6 font-extrabold text-gray-800 uppercase tracking-wider text-[11px]">
+                      EBIT / Laba Operasional (Operating Profit)
+                    </td>
+                    <td className="p-4 text-right font-black text-gray-900 text-sm">
+                      {formatCurrencyIDR(reportData.ebit)}
+                    </td>
+                    {isComparisonActive && (
+                      <>
+                        <td className="p-4 text-right font-extrabold text-gray-600 text-sm">
+                          {formatCurrencyIDR(prevReportData!.ebit)}
+                        </td>
+                        <td className="p-4 text-right">
+                          <GrowthBadge current={reportData.ebit} previous={prevReportData!.ebit} />
+                        </td>
+                      </>
+                    )}
+                  </tr>
+
+                  {/* 5. NON-OPERATING: OTHER INCOME & INTEREST EXPENSE */}
+                  {(reportData.totalOtherIncome !== 0 || reportData.totalInterest !== 0 || (isComparisonActive && (prevReportData!.totalOtherIncome !== 0 || prevReportData!.totalInterest !== 0))) && (
+                    <>
+                      <tr className="bg-gray-50/40">
+                        <td className="p-4 pl-10">
+                          <span className="font-extrabold text-gray-700 uppercase tracking-wider text-[11px]">Pendapatan Lain-lain &amp; Beban Bunga (Non-Operasional)</span>
+                        </td>
+                        <td className="p-4 text-right font-bold text-gray-800">
+                          {formatCurrencyIDR(reportData.totalOtherIncome - reportData.totalInterest)}
+                        </td>
+                        {isComparisonActive && (
+                          <>
+                            <td className="p-4 text-right font-semibold text-gray-500">
+                              {formatCurrencyIDR(prevReportData!.totalOtherIncome - prevReportData!.totalInterest)}
+                            </td>
+                            <td className="p-4 text-right">
+                              <GrowthBadge
+                                current={reportData.totalOtherIncome - reportData.totalInterest}
+                                previous={prevReportData!.totalOtherIncome - prevReportData!.totalInterest}
+                              />
+                            </td>
+                          </>
+                        )}
+                      </tr>
+
+                      {reportData.otherIncomeList.map(item => {
+                        const prevBal = prevBalancesByAccount.get(item.account.id) ?? 0
+                        return (
+                          <tr key={item.account.id} className="hover:bg-gray-50/30 transition-colors">
+                            <td className="p-3 pl-10 text-gray-600 font-medium">
+                              (+) ({item.account.code}) {item.account.name}
+                            </td>
+                            <td className="p-3 text-right font-semibold text-emerald-700">
+                              {formatCurrencyIDR(item.balance)}
+                            </td>
+                            {isComparisonActive && (
+                              <>
+                                <td className="p-3 text-right font-medium text-gray-500">
+                                  {formatCurrencyIDR(prevBal)}
+                                </td>
+                                <td className="p-3 text-right">
+                                  <GrowthBadge current={item.balance} previous={prevBal} />
+                                </td>
+                              </>
+                            )}
+                          </tr>
+                        )
+                      })}
+
+                      {reportData.interestList.map(item => {
+                        const prevBal = prevBalancesByAccount.get(item.account.id) ?? 0
+                        return (
+                          <tr key={item.account.id} className="hover:bg-gray-50/30 transition-colors">
+                            <td className="p-3 pl-10 text-gray-600 font-medium">
+                              (-) ({item.account.code}) {item.account.name}
+                            </td>
+                            <td className="p-3 text-right font-semibold text-orange-600">
+                              ({formatCurrencyIDR(item.balance)})
+                            </td>
+                            {isComparisonActive && (
+                              <>
+                                <td className="p-3 text-right font-medium text-orange-400">
+                                  ({formatCurrencyIDR(prevBal)})
+                                </td>
+                                <td className="p-3 text-right">
+                                  <GrowthBadge current={item.balance} previous={prevBal} reversePolarity={true} />
+                                </td>
+                              </>
+                            )}
+                          </tr>
+                        )
+                      })}
+                    </>
+                  )}
+
+                  {/* EBT / EARNINGS BEFORE TAX */}
+                  <tr className="bg-gray-100/50 border-t border-b border-gray-200">
+                    <td className="p-4 pl-6 font-extrabold text-gray-800 uppercase tracking-wider text-[11px]">
+                      EBT / Laba Sebelum Pajak (Earnings Before Tax)
+                    </td>
+                    <td className="p-4 text-right font-black text-gray-900 text-sm">
+                      {formatCurrencyIDR(reportData.ebt)}
+                    </td>
+                    {isComparisonActive && (
+                      <>
+                        <td className="p-4 text-right font-extrabold text-gray-600 text-sm">
+                          {formatCurrencyIDR(prevReportData!.ebt)}
+                        </td>
+                        <td className="p-4 text-right">
+                          <GrowthBadge current={reportData.ebt} previous={prevReportData!.ebt} />
+                        </td>
+                      </>
+                    )}
+                  </tr>
+
+                  {/* 6. INCOME TAX EXPENSE */}
+                  <tr className="bg-gray-50/40">
+                    <td className="p-4 pl-10">
+                      <span className="font-extrabold text-gray-700 uppercase tracking-wider text-[11px]">(-) Beban Pajak Penghasilan (PPh)</span>
+                    </td>
+                    <td className="p-4 text-right font-bold text-rose-600">
+                      {reportData.totalIncomeTax === 0 ? 'Rp 0' : `(${formatCurrencyIDR(reportData.totalIncomeTax)})`}
+                    </td>
+                    {isComparisonActive && (
+                      <>
+                        <td className="p-4 text-right font-semibold text-rose-400">
+                          {prevReportData!.totalIncomeTax === 0 ? 'Rp 0' : `(${formatCurrencyIDR(prevReportData!.totalIncomeTax)})`}
+                        </td>
+                        <td className="p-4 text-right">
+                          <GrowthBadge current={reportData.totalIncomeTax} previous={prevReportData!.totalIncomeTax} reversePolarity={true} />
+                        </td>
+                      </>
+                    )}
+                  </tr>
+
+                  {reportData.incomeTaxList.map(item => {
+                    const prevBal = prevBalancesByAccount.get(item.account.id) ?? 0
+                    return (
+                      <tr key={item.account.id} className="hover:bg-gray-50/30 transition-colors">
+                        <td className="p-3 pl-10 text-gray-600 font-medium">
+                          ({item.account.code}) {item.account.name}
+                        </td>
+                        <td className="p-3 text-right font-semibold text-rose-600">
+                          {formatCurrencyIDR(item.balance)}
+                        </td>
+                        {isComparisonActive && (
+                          <>
+                            <td className="p-3 text-right font-medium text-rose-400">
+                              {formatCurrencyIDR(prevBal)}
+                            </td>
+                            <td className="p-3 text-right">
+                              <GrowthBadge current={item.balance} previous={prevBal} reversePolarity={true} />
+                            </td>
+                          </>
+                        )}
+                      </tr>
+                    )
+                  })}
+
                   {/* NET INCOME FOOTER */}
                   <tr className={`border-t-2 border-gray-300 font-black text-sm ${
                     reportData.netProfit >= 0 ? 'bg-emerald-50/40' : 'bg-rose-50/40'
                   }`}>
-                    <td className="p-4 pl-6 uppercase tracking-wider text-gray-900">
-                      Laba Bersih (Net Income)
+                    <td className="p-4 pl-6 uppercase tracking-wider text-gray-900 flex items-center gap-2">
+                      <span>Laba Bersih (Net Profit / Net Income)</span>
+                      <span className="text-[10px] font-bold text-gray-600 bg-white px-2 py-0.5 rounded-full border border-gray-200">
+                        {reportData.netMargin.toFixed(1)}%
+                      </span>
                     </td>
                     <td className={`p-4 text-right text-base ${
                       reportData.netProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'

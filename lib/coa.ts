@@ -10,6 +10,7 @@ export const DEFAULT_COA_TEMPLATE = [
   { code: '102100', name: 'Persediaan Karantina & Retur', type: 'ASSET', sub_type: 'current_assets' },
   { code: '103000', name: 'Piutang Usaha', type: 'ASSET', sub_type: 'receivable' },
   { code: '105000', name: 'Beban Dibayar di Muka', type: 'ASSET', sub_type: 'current_assets' },
+  { code: '105100', name: 'Pajak Dibayar di Muka (PPN Masukan / PPh 23)', type: 'ASSET', sub_type: 'current_assets' },
   { code: '120000', name: 'Peralatan & Inventaris Kantor', type: 'ASSET', sub_type: 'fixed_assets' },
   { code: '129000', name: 'Akumulasi Penyusutan Aset Tetap', type: 'ASSET', sub_type: 'fixed_assets' },
 
@@ -45,8 +46,9 @@ export const DEFAULT_COA_TEMPLATE = [
   { code: '503700', name: 'Beban Pemeliharaan & Perbaikan', type: 'EXPENSE', sub_type: 'expense' },
   { code: '503800', name: 'Beban Pajak, Retribusi & Perizinan', type: 'EXPENSE', sub_type: 'expense' },
   { code: '503900', name: 'Beban Konsumsi & Entertainment', type: 'EXPENSE', sub_type: 'expense' },
-  { code: '504000', name: 'Beban Bunga & Administrasi Bank', type: 'EXPENSE', sub_type: 'expense' },
-  { code: '505000', name: 'Beban Penyusutan Aset Tetap', type: 'EXPENSE', sub_type: 'depreciation' }
+  { code: '504000', name: 'Beban Bunga & Administrasi Bank', type: 'EXPENSE', sub_type: 'interest' },
+  { code: '505000', name: 'Beban Penyusutan Aset Tetap', type: 'EXPENSE', sub_type: 'depreciation' },
+  { code: '506000', name: 'Beban Pajak Penghasilan (PPh)', type: 'EXPENSE', sub_type: 'income_tax' }
 ]
 
 /**
