@@ -245,6 +245,7 @@ export default function AccountingPaymentsPage() {
                 <option value="Purchases">Pembelian Supplier</option>
                 <option value="Expenses">Beban Operasional</option>
                 <option value="Payroll">Gaji Karyawan</option>
+                <option value="Tax">Setoran Pajak</option>
               </select>
             </div>
           </div>
@@ -365,6 +366,7 @@ export default function AccountingPaymentsPage() {
                             p.channel?.toLowerCase().includes('accurate') ? 'bg-teal-50 text-teal-700 border border-teal-200' :
                             p.channel === 'Invoice' ? 'bg-blue-50 text-blue-700 border border-blue-200' :
                             p.channel === 'Purchases' ? 'bg-amber-50 text-amber-800 border border-amber-200' :
+                            p.channel === 'Tax' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' :
                             'bg-slate-100 text-slate-700 border border-slate-200'
                           }`}>
                             {p.channel}

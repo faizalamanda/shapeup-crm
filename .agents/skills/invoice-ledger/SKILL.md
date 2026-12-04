@@ -209,3 +209,11 @@ $$\text{Sisa Piutang (Outstanding)} = \text{Grand Total} - \sum(\text{order\_pay
 4. **Klasifikasi COA & Dampak ke Laporan Keuangan:**
    - Pajak Penjualan (*pass-through* seperti PPN/PB1) masuk ke Kewajiban `201200` (`current_liabilities`), Pajak Potong B2B (PPh 23) masuk ke Aset `105100` (`Pajak Dibayar di Muka`), dan Pajak Penghasilan usaha masuk ke `506000` (`sub_type: 'income_tax'`) di bawah **EBT** pada Laporan Laba Rugi Multi-Step (`Laba Kotor → EBITDA → EBIT → EBT → Laba Bersih`).
    - Untuk dokumentasi arsitektur lengkap Tahap 1–4, baca [invoice-tax-and-ebitda-ledger.md](../../knowledge/invoice-tax-and-ebitda-ledger.md).
+
+> [!IMPORTANT]
+> **Pengingat Wajib Roadmap Tahap 4 (Pajak Ekosistem & Integrasi):**
+> Setiap kali user bekerja pada modul **Invoice, Pajak, Kasir POS, Pembelian (`purchases`), Retur/RMA, atau Integrasi (WooCommerce/Accurate)**, ingatkan user bahwa **Tahap 4** masih menunggu untuk diimplementasikan:
+> 1. **Integrasi WooCommerce & Accurate Online:** ekstraksi `woo.total_tax` + `woo.tax_lines` + `woo.prices_include_tax` dan Accurate `tax1Amount..tax4Amount` + `inclusiveTax` dengan toggle *opt-in* agar transaksi lama tidak berubah.
+> 2. **Kasir POS & Struk Thermal:** dukungan tarif pajak bisnis (mis. `PB1 10%`, *Service Charge*).
+> 3. **Pembelian (`purchases`):** pencatatan **PPN Masukan** ke `105100 Pajak Dibayar di Muka` agar otomatis bisa di-*netting* di `/accounting/taxes`.
+> 4. **Retur & RMA (`process_rma_transition_v1`):** penyesuaian proporsi PPN pada Nota Kredit atas invoice berpajak.

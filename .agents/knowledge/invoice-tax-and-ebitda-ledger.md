@@ -112,8 +112,31 @@ Dokumen ini mendefinisikan standar arsitektur **Tahap 1 (Pondasi Pajak & EBITDA)
 
 ---
 
-## 7. Roadmap Tahap Lanjutan (Tahap 3–4)
+## 7. Implementasi Tahap 3 — Modul Ringkasan & Setoran Pajak (`tax_payments`)
 
-- **Tahap 3 — Ringkasan & Setoran Pajak:** Tabel *append-only* `tax_payments`, union ke `v_all_payments`, halaman **Akuntansi → Pajak & Setoran** dengan modal 1-klik setor PPN/PB1 (termasuk *netting* PPN Masukan) & PPh, serta aksi Void *Same-Date Reversal*.
-- **Tahap 4 — Ekspansi Ekosistem:** Integrasi pajak ke Kasir POS, PPN Masukan pada Pembelian (`purchases`), dan penyesuaian proporsi PPN pada Nota Kredit / RMA (`process_rma_transition_v1`).
+1. **Tabel `public.tax_payments` & Unified View `v_all_payments`:**
+   - **Migrasi:** [20261204162000_create_tax_payments_and_unified_view.sql](file:///home/faiz-jazuli/shapeup-crm/supabase/migrations/20261204162000_create_tax_payments_and_unified_view.sql).
+   - Tabel *append-only* (`status`: `'active' | 'voided'`, `settlement_mode`: `'cash_payment' | 'accrual_only'`, `tax_category`: `'sales_tax' | 'income_tax'`, `payment_date` bertipe `date`) dengan RLS multi-tenant union standar dan `GRANT` eksplisit.
+   - `public.v_all_payments` (`WITH (security_invoker = true)`) menyertakan **Branch 5 (`Tax`)** untuk setoran kas aktif (`amount > 0`) dengan tipe 19 kolom identik Branches 1–4.
+2. **Backend API Penyetoran & Void (`/api/accounting/taxes` & `/api/accounting/taxes/[id]/void`):**
+   - `GET /api/accounting/taxes`: mengagregasi saldo real-time dari `get_ledger_balances` (*Hutang Pajak `201200`* tanpa mencampur `202000`, *Pajak Dibayar di Muka `105100` + legacy `104000`*, *Pendapatan Usaha Periode*, *Laba Sebelum Pajak / `period_ebt`*, serta *Beban PPh `506000`* tercatat). Menangani tabel belum dimigrasi dengan `migration_pending: true`.
+   - `POST /api/accounting/taxes`: menjalankan *zero-orphan pre-check* sebelum memposting jurnal, men-generate nomor dokumen `TAX-YYYYMM-XXX`, mendukung kompensasi/netting kredit pajak (`105100` / legacy `104000`), mode *Bayar Langsung* atau *Akrual*, `skipExistingCheck = true` di `postJournalTransaction()`, dan rollback jurnal otomatis jika insert `tax_payments` gagal.
+   - `POST /api/accounting/taxes/[id]/void`: pembatalan *append-only* berdasarkan prinsip *Same-Date Reversal* (PSAK 225) pada `origTx.date`.
+3. **Antarmuka Pajak & Skema PPh Fleksibel (`/accounting/taxes`):**
+   - [app/accounting/taxes/page.tsx](file:///home/faiz-jazuli/shapeup-crm/app/accounting/taxes/page.tsx), menu `Pajak & Setoran` di [app/layout.tsx](file:///home/faiz-jazuli/shapeup-crm/app/layout.tsx), serta filter & badge `Tax` di [app/accounting/payments/page.tsx](file:///home/faiz-jazuli/shapeup-crm/app/accounting/payments/page.tsx).
+   - Kartu ke-3 mendukung 5 pilihan **Skema PPh Usaha** per unit bisnis (tersimpan di `localStorage` ber-namespace `su_tax_regime_${businessId}`): **`none` (Nonaktif / Bebas PPh 0%)**, **`umkm_final` (0,5% Omzet)**, **`corporate_31e` (11% EBT)**, **`corporate_22` (22% EBT)**, dan **`custom_ebt` (Kustom % EBT)**.
+   - Modal menggunakan *One-Time Transition Guard* (`prevIsOpenRef`), *body scroll lock*, preview dampak laporan keuangan, dan memanggil `invalidateAccountingReportCache()` setelah mutasi.
+   - Saat netting/kompensasi pajak diaktifkan, UI otomatis meneruskan `offset_account_id` milik akun Pajak Dibayar di Muka yang memiliki saldo positif (`104000` legacy atau `105100` baru) sehingga saldo `105100` tidak pernah menjadi minus di Neraca.
+
+---
+
+## 8. Roadmap Tahap 4 — Ekspansi Ekosistem & Integrasi
+
+> [!IMPORTANT]
+> **Pengingat Wajib untuk Sesi Berikutnya (Tahap 4 — Belum Diimplementasikan):**
+> Tahap 1–3 sudah selesai dan aktif. Saat melanjutkan ke Tahap 4 (atau menyentuh modul terkait), ingatkan pengguna cakupan berikut:
+> 1. **Integrasi WooCommerce & Accurate Online:** Ekstraksi pajak WooCommerce (`woo.total_tax`, `woo.tax_lines`, `woo.prices_include_tax`) di [app/api/webhook/woo/process-queue/route.ts](file:///home/faiz-jazuli/shapeup-crm/app/api/webhook/woo/process-queue/route.ts) dan Accurate Online (`tax1Amount..tax4Amount`, `inclusiveTax`) di [lib/integrations/accurate/syncService.ts](file:///home/faiz-jazuli/shapeup-crm/lib/integrations/accurate/syncService.ts) dengan pengaman *opt-in* agar data historis tidak terganggu.
+> 2. **Kasir POS & Struk Thermal:** Integrasi tarif pajak bisnis (`PB1 10%`, *Service Charge*) ke checkout POS dan cetak struk thermal.
+> 3. **Pembelian (`purchases`):** Dukungan **PPN Masukan** pada modul Pembelian (`purchases` → `105100 Pajak Dibayar di Muka`) agar otomatis terakumulasi untuk *netting* di `/accounting/taxes`.
+> 4. **Retur & RMA (`process_rma_transition_v1`):** Penyesuaian proporsi PPN pada Nota Kredit / RMA atas invoice berpajak.
 

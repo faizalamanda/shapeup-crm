@@ -210,6 +210,7 @@ const menuItems: MenuItem[] = [
     name: 'Akuntansi', href: '/accounting/transactions', icon: Icons.accounting,
     children: [
       { name: 'Pembayaran & Kas', href: '/accounting/payments' },
+      { name: 'Pajak & Setoran', href: '/accounting/taxes' },
       { name: 'Transaksi & Jurnal', href: '/accounting/transactions' },
       { name: 'Bagan Akun (COA)', href: '/accounting/coa' },
     ],

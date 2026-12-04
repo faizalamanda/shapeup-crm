@@ -15,7 +15,7 @@ Dokumen skill ini menetapkan standar arsitektur dan aturan pengembangan modul **
 2. **Pengingat Wajib Roadmap (Fase 1B & Fase 2):**
    Setiap kali user ingin meng-update fitur gaji, **WAJIB ingatkan user** status rencana lanjutan berikut:
    - **Fase 1B — Batch Pay Run Massal (Semi-Modular ACID RPC):** tabel `payroll_runs`, RPC `create_payroll_run_v1` & `pay_payroll_run_v1`, dan wizard gajian massal.
-   - **Fase 2 — Kasbon / Uang Muka Gaji (`105100`):** akun aset lancar `105100` (`sub_type: 'current_assets'`, bukan `103xxx`), pemotongan kasbon di slip/Pay Run dengan `FOR UPDATE`, reversal 3-jalur, serta penyesuaian `get_ledger_balances` *Cash Basis*.
+   - **Fase 2 — Kasbon / Uang Muka Gaji (`105200`):** akun aset lancar `105200` (`sub_type: 'current_assets'`, bukan `103xxx` dan dipisahkan dari `105100 Pajak Dibayar di Muka`), pemotongan kasbon di slip/Pay Run dengan `FOR UPDATE`, reversal 3-jalur, serta penyesuaian `get_ledger_balances` *Cash Basis*.
 
 ---
 
