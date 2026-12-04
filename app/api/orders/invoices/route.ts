@@ -2,6 +2,8 @@ import { getApiContext } from '@/lib/apiContext'
 import { getActivePaymentAccounts, resolvePaymentAccountFromCOA } from '@/lib/accountHelper'
 import { resolveOrCreateCustomer } from '@/lib/customerHelper'
 import { syncOrderToLedger } from '@/lib/orderLedger'
+import { calculateInvoiceTaxes, TaxMode } from '@/lib/taxEngine'
+import { getOrSeedBusinessTaxes } from '@/lib/taxServerHelper'
 import { isUuid } from '@/lib/utils'
 import { NextResponse } from 'next/server'
 
@@ -179,14 +181,16 @@ export async function GET(req: Request) {
     const onlyAccounts = searchParams.get('only_accounts') === 'true'
 
     if (onlyAccounts) {
-      const [paymentAccounts, customOptions] = await Promise.all([
+      const [paymentAccounts, customOptions, businessTaxes] = await Promise.all([
         getActivePaymentAccounts(businessId, supabaseAdmin),
-        getBusinessCustomInvoiceOptions(businessId, supabaseAdmin)
+        getBusinessCustomInvoiceOptions(businessId, supabaseAdmin),
+        getOrSeedBusinessTaxes(businessId, supabaseAdmin)
       ])
       return NextResponse.json({
         success: true,
         payment_accounts: paymentAccounts,
-        custom_options: customOptions
+        custom_options: customOptions,
+        business_taxes: businessTaxes
       })
     }
 
@@ -303,7 +307,9 @@ export async function POST(req: Request) {
       courier,
       tracking_number,
       show_address = true,
-      show_shipping = true
+      show_shipping = true,
+      tax_mode = 'exclusive',
+      invoice_tax_ids = []
     } = body
 
     if (!items || !Array.isArray(items) || items.length === 0) {
@@ -380,11 +386,39 @@ export async function POST(req: Request) {
       }
     }
 
-    // Calculate details
+    // Calculate details + Server-side Tax Engine
     const totalQty = items.reduce((sum: number, item: any) => sum + Number(item.quantity || 1), 0)
     const subtotal = items.reduce((sum: number, item: any) => sum + (Number(item.price || 0) * Number(item.quantity || 1)), 0)
     const calculatedDiscountAmount = items.reduce((sum: number, item: any) => sum + (Number(item.discount || 0) * Number(item.quantity || 1)), 0)
-    const numGrandTotal = Number(grand_total) || 0
+
+    const cleanTaxMode: TaxMode = tax_mode === 'inclusive' ? 'inclusive' : 'exclusive'
+    const cleanInvoiceTaxIds: string[] = Array.isArray(invoice_tax_ids)
+      ? Array.from(new Set(invoice_tax_ids.filter((tid: any) => isUuid(tid))))
+      : []
+    const hasItemTaxIds = items.some((it: any) => Array.isArray(it?.tax_ids) && it.tax_ids.length > 0)
+
+    let taxLines: any[] = []
+    let salesTaxTotal = 0
+    let withholdingTaxTotal = 0
+    let netRevenueSubtotal = Math.max(0, subtotal - calculatedDiscountAmount)
+    let numGrandTotal = Number(grand_total) || 0
+
+    if (cleanInvoiceTaxIds.length > 0 || hasItemTaxIds) {
+      const availableTaxes = await getOrSeedBusinessTaxes(businessId, supabaseAdmin)
+      const taxCalc = calculateInvoiceTaxes({
+        items,
+        availableTaxes,
+        taxMode: cleanTaxMode,
+        shippingCost: Number(shipping_cost || 0),
+        otherFees: Number(other_fees || 0),
+        invoiceLevelTaxIds: cleanInvoiceTaxIds
+      })
+      taxLines = taxCalc.taxLines
+      salesTaxTotal = taxCalc.salesTaxTotal
+      withholdingTaxTotal = taxCalc.withholdingTaxTotal
+      netRevenueSubtotal = taxCalc.netRevenueSubtotal
+      numGrandTotal = taxCalc.grandTotal
+    }
 
     // Resolve payment status and amount paid
     let finalPaymentStatus: 'unpaid' | 'partial' | 'paid' = 'unpaid'
@@ -441,6 +475,13 @@ export async function POST(req: Request) {
       show_notes,
       show_address,
       show_shipping,
+      tax_mode: cleanTaxMode,
+      invoice_tax_ids: cleanInvoiceTaxIds,
+      tax_lines: taxLines,
+      total_tax: salesTaxTotal,
+      tax_total: salesTaxTotal,
+      withholding_tax_total: withholdingTaxTotal,
+      net_revenue_subtotal: netRevenueSubtotal,
       source_order: {
         channel: canonicalChannel,
         reference_no: source_order_ref || '',
@@ -475,36 +516,51 @@ export async function POST(req: Request) {
         subtotal: String(price * qty),
         product_id: prodId,
         variant_id: varId,
+        ...(Array.isArray(item.tax_ids) && item.tax_ids.length > 0 ? { tax_ids: item.tax_ids } : {}),
         ...(item.dimension_spec ? { dimension_spec: item.dimension_spec } : {}),
         ...(costPrice !== undefined ? { cost_price: costPrice } : {})
       }
     })
 
-    const { data: order, error: insertErr } = await supabaseAdmin
+    const insertPayload: Record<string, any> = {
+      business_id: businessId,
+      user_id: user.id, // Save creator ID!
+      customer_id: resolvedCustomerId,
+      order_number: finalInvoiceNumber,
+      source_platform: canonicalChannel,
+      order_date: dateObj.toISOString(),
+      order_date_utc: dateObj.toISOString(),
+      total_qty: totalQty,
+      subtotal: subtotal,
+      shipping_cost: Number(shipping_cost),
+      discount_amount: calculatedDiscountAmount,
+      other_fees: Number(other_fees),
+      tax_total: salesTaxTotal,
+      grand_total: numGrandTotal,
+      payment_method: finalAmountPaid > 0 ? (payment_method || 'Bank Transfer') : null,
+      status: status,
+      payment_status: finalPaymentStatus,
+      amount_paid: finalAmountPaid,
+      items_json: lineItems,
+      raw_source_data: rawSourceData
+    }
+
+    let { data: order, error: insertErr } = await supabaseAdmin
       .from('orders')
-      .insert({
-        business_id: businessId,
-        user_id: user.id, // Save creator ID!
-        customer_id: resolvedCustomerId,
-        order_number: finalInvoiceNumber,
-        source_platform: canonicalChannel,
-        order_date: dateObj.toISOString(),
-        order_date_utc: dateObj.toISOString(),
-        total_qty: totalQty,
-        subtotal: subtotal,
-        shipping_cost: Number(shipping_cost),
-        discount_amount: calculatedDiscountAmount,
-        other_fees: Number(other_fees),
-        grand_total: numGrandTotal,
-        payment_method: finalAmountPaid > 0 ? (payment_method || 'Bank Transfer') : null,
-        status: status,
-        payment_status: finalPaymentStatus,
-        amount_paid: finalAmountPaid,
-        items_json: lineItems,
-        raw_source_data: rawSourceData
-      })
+      .insert(insertPayload)
       .select('*')
       .single()
+
+    if (insertErr && insertErr.message?.includes('tax_total')) {
+      const { tax_total: _omitted, ...legacyInsertPayload } = insertPayload
+      const retryRes = await supabaseAdmin
+        .from('orders')
+        .insert(legacyInsertPayload)
+        .select('*')
+        .single()
+      order = retryRes.data
+      insertErr = retryRes.error
+    }
 
     if (insertErr) throw insertErr
 

@@ -5,6 +5,8 @@ import { getOrCreateDefaultAccounts, getActivePaymentAccounts, resolvePaymentAcc
 import { resolveOrderProducts, applyStockMovement } from './inventoryHelper'
 import { postJournalTransaction } from './journalHelper'
 import { calculateProductsHppBatch } from './recipeHelper'
+import { extractOrderTaxSummary, validateBalancedJournalLines } from './taxEngine'
+import { isUuid } from './utils'
 
 const isCodOrder = (order: any) => {
   return (order.payment_method || '').toUpperCase().includes('COD')
@@ -243,6 +245,41 @@ export async function syncOrderToLedger(
         const disc = parseFloat(order.discount_amount) || 0
         const grand = parseFloat(order.grand_total) || 0
 
+        const taxSummary = extractOrderTaxSummary(order)
+        const applyTaxLines = taxSummary.hasTax && (isInvoiceOrder || taxSummary.taxLines.length > 0)
+
+        // Validate custom tax COA account IDs against this business's accounts (0 extra queries when using default 201200/105100)
+        const validCustomAccIds = new Set<string>()
+        if (applyTaxLines && taxSummary.taxLines.length > 0) {
+          const customIds = Array.from(
+            new Set(
+              taxSummary.taxLines
+                .map(t => t.account_id)
+                .filter(
+                  (id): id is string =>
+                    isUuid(id) && id !== accountMap['201200'] && id !== accountMap['105100']
+                )
+            )
+          )
+          if (customIds.length > 0) {
+            const { data: verifiedAccs } = await supabase
+              .from('accounts')
+              .select('id')
+              .eq('business_id', businessId)
+              .in('id', customIds)
+            for (const row of verifiedAccs || []) {
+              if (row?.id) validCustomAccIds.add(row.id)
+            }
+          }
+        }
+
+        const resolveSafeTaxAccountId = (requestedId: string | null | undefined, defaultAccId: string) => {
+          if (isUuid(requestedId) && (requestedId === defaultAccId || validCustomAccIds.has(requestedId))) {
+            return requestedId
+          }
+          return defaultAccId
+        }
+
         // Fallback: If subtotal is empty/0 but grand_total exists (e.g. WooCommerce/custom imports without subtotal column)
         if (sub <= 0 && grand > 0) {
           sub = Math.max(0, grand - ship - fee + disc)
@@ -257,8 +294,21 @@ export async function syncOrderToLedger(
         // Debit: Diskon
         if (disc > 0) journalLines.push({ account_id: accountMap['401100'], debit: disc, credit: 0 })
 
-        // Credit: Pendapatan
-        if (sub > 0) journalLines.push({ account_id: accountMap['401000'], debit: 0, credit: sub })
+        // Debit: Withholding Tax (e.g. PPh 23 Prepaid Tax Asset 105100)
+        if (applyTaxLines) {
+          for (const tLine of taxSummary.taxLines) {
+            if (tLine.tax_type === 'withholding_tax' && tLine.tax_amount > 0) {
+              const accId = resolveSafeTaxAccountId(tLine.account_id, accountMap['105100'])
+              journalLines.push({ account_id: accId, debit: tLine.tax_amount, credit: 0 })
+            }
+          }
+        }
+
+        // Credit: Pendapatan (extract salesTaxTotal when tax_mode === 'inclusive')
+        const revenueCredit = applyTaxLines && taxSummary.isInclusive
+          ? Math.max(0, sub - taxSummary.salesTaxTotal)
+          : sub
+        if (revenueCredit > 0) journalLines.push({ account_id: accountMap['401000'], debit: 0, credit: revenueCredit })
 
         // Credit: Ongkir
         if (ship > 0) journalLines.push({ account_id: accountMap['402000'], debit: 0, credit: ship })
@@ -266,6 +316,33 @@ export async function syncOrderToLedger(
         // Credit/Debit: Admin
         if (fee > 0) journalLines.push({ account_id: accountMap['403000'], debit: 0, credit: fee })
         else if (fee < 0) journalLines.push({ account_id: accountMap['403000'], debit: Math.abs(fee), credit: 0 })
+
+        // Credit: Sales Tax Payable (e.g. PPN / PB1 Liability 201200)
+        if (applyTaxLines) {
+          const salesTaxLines = taxSummary.taxLines.filter(
+            tLine => tLine.tax_type === 'sales_tax' && tLine.tax_amount > 0
+          )
+          if (salesTaxLines.length > 0) {
+            for (const tLine of salesTaxLines) {
+              const accId = resolveSafeTaxAccountId(tLine.account_id, accountMap['201200'])
+              journalLines.push({ account_id: accId, debit: 0, credit: tLine.tax_amount })
+            }
+          } else if (taxSummary.salesTaxTotal > 0) {
+            journalLines.push({ account_id: accountMap['201200'], debit: 0, credit: taxSummary.salesTaxTotal })
+          }
+
+          const balCheck = validateBalancedJournalLines(journalLines)
+          if (!balCheck.balanced) {
+            if (Math.abs(balCheck.diff) <= 5) {
+              const revLine = journalLines.find(l => l.account_id === accountMap['401000'] && l.credit > 0)
+              if (revLine && revLine.credit + balCheck.diff >= 0) {
+                revLine.credit += balCheck.diff
+              }
+            } else {
+              console.warn('[orderLedger] Sales journal imbalance detected:', balCheck)
+            }
+          }
+        }
 
         // HPP Lines — reuse sharedHppMap (tidak query ulang)
         if (journalHppStatuses.includes(status)) {

@@ -3,6 +3,8 @@ import { getActivePaymentAccounts, getOrCreateDefaultAccounts, resolvePaymentAcc
 import { resolveOrCreateCustomer } from '@/lib/customerHelper'
 import { recordOrderPayment, voidOrderPayment } from '@/lib/paymentLedger'
 import { syncOrderToLedger } from '@/lib/orderLedger'
+import { BusinessTaxRate, calculateInvoiceTaxes, TaxMode } from '@/lib/taxEngine'
+import { getOrSeedBusinessTaxes } from '@/lib/taxServerHelper'
 import { isUuid } from '@/lib/utils'
 import {
   invalidateInvoicesCache,
@@ -39,8 +41,8 @@ export async function GET(
       return NextResponse.json({ error: 'Invoice tidak ditemukan' }, { status: 404 })
     }
 
-    // Fetch active Cash/Bank COA accounts of this business, order_payments, custom options, and Customer Store Credit in parallel (0ms extra latency)
-    const [{ data: allOrderPays }, paymentAccounts, customOptions, scRes, accountMap] = await Promise.all([
+    // Fetch active Cash/Bank COA accounts of this business, order_payments, custom options, Business Taxes, and Customer Store Credit in parallel (0ms extra latency)
+    const [{ data: allOrderPays }, paymentAccounts, customOptions, scRes, accountMap, businessTaxes] = await Promise.all([
       supabaseAdmin
         .from('order_payments')
         .select('*')
@@ -58,7 +60,8 @@ export async function GET(
               .maybeSingle()
           ).catch(() => ({ data: null }))
         : Promise.resolve({ data: null }),
-      getOrCreateDefaultAccounts(businessId, supabaseAdmin)
+      getOrCreateDefaultAccounts(businessId, supabaseAdmin),
+      getOrSeedBusinessTaxes(businessId, supabaseAdmin)
     ])
 
     const storeCreditAccId = accountMap['202000'] || null
@@ -133,6 +136,7 @@ export async function GET(
       success: true,
       payment_accounts: paymentAccounts,
       custom_options: customOptions,
+      business_taxes: businessTaxes,
       invoice: {
         ...invoice,
         payment_status: normalizedPaymentStatus,
@@ -191,7 +195,10 @@ export async function PUT(
       }, { status: 403 })
     }
 
-    const body = await req.json()
+    const body = await req.json().catch(() => null)
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Payload JSON tidak valid atau kosong' }, { status: 400 })
+    }
     const {
       customer_id,
       customer_name,
@@ -230,7 +237,9 @@ export async function PUT(
       courier,
       tracking_number,
       show_address,
-      show_shipping
+      show_shipping,
+      tax_mode,
+      invoice_tax_ids
     } = body
 
     // If it's a cancellation request
@@ -345,7 +354,7 @@ export async function PUT(
     }
 
     const currentRaw = (existing.raw_source_data || {}) as Record<string, any>
-    const nextRaw = {
+    const nextRaw: Record<string, any> = {
       ...currentRaw,
       is_invoice: true,
       due_date: due_date !== undefined ? due_date : currentRaw.due_date,
@@ -377,12 +386,74 @@ export async function PUT(
     let totalQty = existing.total_qty
     let subtotal = existing.subtotal
     let finalGrandTotal = Number(existing.grand_total || 0)
+    let nextTaxTotal = Number(existing.tax_total || currentRaw.tax_total || currentRaw.total_tax || 0)
 
     if (!isItemsLocked && items && Array.isArray(items)) {
       totalQty = items.reduce((sum: number, item: any) => sum + Number(item.quantity || 1), 0)
       subtotal = items.reduce((sum: number, item: any) => sum + (Number(item.price || 0) * Number(item.quantity || 1)), 0)
       const calculatedDiscountAmount = items.reduce((sum: number, item: any) => sum + (Number(item.discount || 0) * Number(item.quantity || 1)), 0)
-      finalGrandTotal = grand_total !== undefined ? Number(grand_total) : (subtotal - calculatedDiscountAmount + Number(shipping_cost || 0) + Number(other_fees || 0))
+
+      const cleanTaxMode: TaxMode =
+        tax_mode !== undefined
+          ? (tax_mode === 'inclusive' ? 'inclusive' : 'exclusive')
+          : (currentRaw.tax_mode === 'inclusive' ? 'inclusive' : 'exclusive')
+      const cleanInvoiceTaxIds: string[] =
+        invoice_tax_ids !== undefined
+          ? (Array.isArray(invoice_tax_ids) ? Array.from(new Set(invoice_tax_ids.filter((tid: any) => isUuid(tid)))) : [])
+          : (Array.isArray(currentRaw.invoice_tax_ids) ? currentRaw.invoice_tax_ids : [])
+      const hasItemTaxIds = items.some((it: any) => Array.isArray(it?.tax_ids) && it.tax_ids.length > 0)
+
+      const effectiveShipping = Number(shipping_cost !== undefined ? shipping_cost : (existing.shipping_cost || 0))
+      const effectiveOtherFees = Number(other_fees !== undefined ? other_fees : (existing.other_fees || 0))
+
+      if (cleanInvoiceTaxIds.length > 0 || hasItemTaxIds) {
+        const dbTaxes = await getOrSeedBusinessTaxes(businessId, supabaseAdmin)
+        const existingTaxIds = new Set(dbTaxes.map(t => t.id))
+        const snapshotFallbacks: BusinessTaxRate[] = Array.isArray(currentRaw.tax_lines)
+          ? currentRaw.tax_lines
+              .filter((l: any) => l?.tax_id && !existingTaxIds.has(l.tax_id))
+              .map((l: any) => ({
+                id: l.tax_id,
+                name: String(l.name || 'Pajak'),
+                short_code: String(l.short_code || l.name || 'TAX'),
+                rate: Number(l.rate || 0),
+                tax_type: l.tax_type === 'withholding_tax' ? 'withholding_tax' : 'sales_tax',
+                account_id: l.account_id || null
+              }))
+          : []
+
+        const taxCalc = calculateInvoiceTaxes({
+          items,
+          availableTaxes: [...dbTaxes, ...snapshotFallbacks],
+          taxMode: cleanTaxMode,
+          shippingCost: effectiveShipping,
+          otherFees: effectiveOtherFees,
+          invoiceLevelTaxIds: cleanInvoiceTaxIds
+        })
+
+        nextRaw.tax_mode = cleanTaxMode
+        nextRaw.invoice_tax_ids = cleanInvoiceTaxIds
+        nextRaw.tax_lines = taxCalc.taxLines
+        nextRaw.total_tax = taxCalc.salesTaxTotal
+        nextRaw.tax_total = taxCalc.salesTaxTotal
+        nextRaw.withholding_tax_total = taxCalc.withholdingTaxTotal
+        nextRaw.net_revenue_subtotal = taxCalc.netRevenueSubtotal
+        nextTaxTotal = taxCalc.salesTaxTotal
+        finalGrandTotal = taxCalc.grandTotal
+      } else {
+        nextRaw.tax_mode = 'exclusive'
+        nextRaw.invoice_tax_ids = []
+        nextRaw.tax_lines = []
+        nextRaw.total_tax = 0
+        nextRaw.tax_total = 0
+        nextRaw.withholding_tax_total = 0
+        nextRaw.net_revenue_subtotal = Math.max(0, subtotal - calculatedDiscountAmount)
+        nextTaxTotal = 0
+        finalGrandTotal =
+          grand_total !== undefined
+            ? Number(grand_total)
+            : Math.max(0, subtotal - calculatedDiscountAmount + effectiveShipping + effectiveOtherFees)
+      }
 
       finalItems = items.map((item: any, idx: number) => {
         const price = Number(item.price || 0)
@@ -404,6 +475,7 @@ export async function PUT(
           subtotal: String(price * qty),
           product_id: prodId,
           variant_id: varId,
+          ...(Array.isArray(item.tax_ids) && item.tax_ids.length > 0 ? { tax_ids: item.tax_ids } : {}),
           ...(item.dimension_spec ? { dimension_spec: item.dimension_spec } : {}),
           ...(costPrice !== undefined ? { cost_price: costPrice } : {})
         }
@@ -428,6 +500,7 @@ export async function PUT(
       shipping_cost: !isItemsLocked && shipping_cost !== undefined ? Number(shipping_cost) : existing.shipping_cost,
       discount_amount: calculatedDiscountAmount,
       other_fees: !isItemsLocked && other_fees !== undefined ? Number(other_fees) : existing.other_fees,
+      tax_total: nextTaxTotal,
       grand_total: finalGrandTotal,
       status: nextStatus,
       items_json: finalItems,
@@ -475,13 +548,25 @@ export async function PUT(
       updatePayload.user_id = user.id
     }
 
-    // 3. Save Invoice details
-    const { data: updated, error: updErr } = await supabaseAdmin
+    // 3. Save Invoice details (with legacy fallback if orders.tax_total column is pending migration)
+    let { data: updated, error: updErr } = await supabaseAdmin
       .from('orders')
       .update(updatePayload)
       .eq('id', id)
       .select('*')
       .single()
+
+    if (updErr && updErr.message?.includes('tax_total')) {
+      const { tax_total: _omitted, ...legacyUpdatePayload } = updatePayload
+      const retryRes = await supabaseAdmin
+        .from('orders')
+        .update(legacyUpdatePayload)
+        .eq('id', id)
+        .select('*')
+        .single()
+      updated = retryRes.data
+      updErr = retryRes.error
+    }
 
     if (updErr) throw updErr
 
@@ -720,13 +805,24 @@ export async function PUT(
       }
     }
 
-    // 3.5. If items/totals were edited or status reverted to pending, refresh active sales journal before re-syncing
+    // 3.5. If items/totals/taxes were edited or status reverted to pending, refresh active sales journal before re-syncing
+    const prevTaxSig = JSON.stringify({
+      mode: existing.raw_source_data?.tax_mode || 'exclusive',
+      lines: existing.raw_source_data?.tax_lines || [],
+      total: Number(existing.tax_total || existing.raw_source_data?.total_tax || 0)
+    })
+    const nextTaxSig = JSON.stringify({
+      mode: updated.raw_source_data?.tax_mode || 'exclusive',
+      lines: updated.raw_source_data?.tax_lines || [],
+      total: Number(updated.tax_total || updated.raw_source_data?.total_tax || 0)
+    })
     const financialsChanged =
       Number(existing.subtotal) !== Number(updated.subtotal) ||
       Number(existing.grand_total) !== Number(updated.grand_total) ||
       Number(existing.discount_amount) !== Number(updated.discount_amount) ||
       Number(existing.shipping_cost) !== Number(updated.shipping_cost) ||
-      Number(existing.other_fees) !== Number(updated.other_fees)
+      Number(existing.other_fees) !== Number(updated.other_fees) ||
+      prevTaxSig !== nextTaxSig
 
     if ((financialsChanged && Array.isArray(items)) || nextStatus === 'pending') {
       const { data: existingTxs } = await supabaseAdmin

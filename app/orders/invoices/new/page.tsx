@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
@@ -13,6 +13,8 @@ import { ProductSelectCombobox, ProductComboboxItem } from '@/components/Product
 import { useCustomerDirectory, notifyCustomerDirectoryUpdate } from '@/lib/customerDirectoryStore'
 import { fetchAllBusinessProducts } from '@/lib/chunkedQueryHelper'
 import { WholesaleTier, isDimensionUnit, resolveWholesaleUnitPrice } from '@/lib/pricing/wholesalePricing'
+import { BusinessTaxRate, calculateInvoiceTaxes, TaxMode } from '@/lib/taxEngine'
+import { InvoiceTaxControls } from '@/components/InvoiceTaxControls'
 
 type Customer = {
   id: string
@@ -128,6 +130,13 @@ export default function NewInvoicePage() {
   const [shippingCost, setShippingCost] = useState<number>(0)
   const [otherFees, setOtherFees] = useState<number>(0)
   const [notes, setNotes] = useState<string>('')
+
+  // Tax state (Wave-style custom taxes + country presets)
+  const [availableTaxes, setAvailableTaxes] = useState<BusinessTaxRate[]>([])
+  const [selectedTaxIds, setSelectedTaxIds] = useState<string[]>([])
+  const [taxMode, setTaxMode] = useState<TaxMode>('exclusive')
+  const [showTaxInput, setShowTaxInput] = useState<boolean>(false)
+  const taxInitializedForBizRef = useRef<string | null>(null)
 
   // Customization
   const [customTitle, setCustomTitle] = useState<string>('INVOICE')
@@ -253,6 +262,23 @@ export default function NewInvoicePage() {
             if (Array.isArray(opts.custom_couriers)) setServerCustomCouriers(opts.custom_couriers)
             if (Array.isArray(opts.custom_utm_sources)) setServerCustomUtmSources(opts.custom_utm_sources)
             if (Array.isArray(opts.custom_utm_campaigns)) setServerCustomUtmCampaigns(opts.custom_utm_campaigns)
+          }
+          if (Array.isArray(accJson?.business_taxes)) {
+            const taxList = accJson.business_taxes as BusinessTaxRate[]
+            setAvailableTaxes(taxList)
+            if (taxInitializedForBizRef.current !== activeBusiness.id) {
+              taxInitializedForBizRef.current = activeBusiness.id
+              const defaultSalesTax = taxList.find(t => t.is_active !== false && t.tax_type === 'sales_tax' && t.is_default)
+              if (defaultSalesTax) {
+                setSelectedTaxIds([defaultSalesTax.id])
+                setTaxMode(defaultSalesTax.is_inclusive_default ? 'inclusive' : 'exclusive')
+                setShowTaxInput(true)
+              } else {
+                setSelectedTaxIds([])
+                setTaxMode('exclusive')
+                setShowTaxInput(false)
+              }
+            }
           }
         }
         // Merge L2 localStorage custom options for instant 0ms availability per business
@@ -514,10 +540,18 @@ export default function NewInvoicePage() {
     return items.reduce((sum, item) => sum + (Number(item.discount || 0) * Number(item.quantity || 1)), 0)
   }, [items])
 
-  const grandTotal = useMemo(() => {
-    const total = subtotal - discountAmount + Number(shippingCost || 0) + Number(otherFees || 0)
-    return Math.max(0, total)
-  }, [subtotal, discountAmount, shippingCost, otherFees])
+  const taxCalc = useMemo(() => {
+    return calculateInvoiceTaxes({
+      items,
+      availableTaxes,
+      taxMode,
+      shippingCost,
+      otherFees,
+      invoiceLevelTaxIds: showTaxInput ? selectedTaxIds : []
+    })
+  }, [items, availableTaxes, taxMode, shippingCost, otherFees, showTaxInput, selectedTaxIds])
+
+  const grandTotal = taxCalc.grandTotal
 
   // Submit Handler
   const handleSubmit = async (
@@ -578,6 +612,8 @@ export default function NewInvoicePage() {
         discount_amount: Number(discountAmount),
         shipping_cost: Number(shippingCost),
         other_fees: Number(otherFees),
+        tax_mode: taxMode,
+        invoice_tax_ids: showTaxInput ? selectedTaxIds : [],
         grand_total: grandTotal,
         status: finalDocStatus,
         payment_status: finalPayStatus,
@@ -1375,7 +1411,16 @@ export default function NewInvoicePage() {
                 <div className="w-full md:w-96 space-y-3">
                   <div className="flex justify-between items-center border-b border-[#EBEBEA] pb-2 mb-2">
                     <h3 className="text-xs font-bold uppercase tracking-wider text-[#70706E]">Ringkasan Tagihan</h3>
-                    <div className="flex gap-1.5">
+                    <div className="flex flex-wrap gap-1.5 justify-end">
+                      {!showTaxInput && (
+                        <button
+                          type="button"
+                          onClick={() => setShowTaxInput(true)}
+                          className="px-2 py-1 text-[10px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-all cursor-pointer"
+                        >
+                          ➕ Pajak
+                        </button>
+                      )}
                       {!showShippingInput && (
                         <button
                           type="button"
@@ -1462,6 +1507,24 @@ export default function NewInvoicePage() {
                           </button>
                         </div>
                       </div>
+                    )}
+
+                    {showTaxInput && (
+                      <InvoiceTaxControls
+                        businessId={businessId}
+                        availableTaxes={availableTaxes}
+                        selectedTaxIds={selectedTaxIds}
+                        taxMode={taxMode}
+                        taxCalc={taxCalc}
+                        onChangeSelectedTaxIds={setSelectedTaxIds}
+                        onChangeTaxMode={setTaxMode}
+                        onTaxCreated={newTax => setAvailableTaxes(prev => [...prev, newTax])}
+                        onClearAndHide={() => {
+                          setSelectedTaxIds([])
+                          setTaxMode('exclusive')
+                          setShowTaxInput(false)
+                        }}
+                      />
                     )}
 
                     <div className="py-2.5 flex justify-between text-sm font-black text-[#1C1C1A] border-t-2 border-slate-800">

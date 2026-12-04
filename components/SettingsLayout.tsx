@@ -58,6 +58,14 @@ function SettingsContent({ children, title, subtitle }: SettingsLayoutProps) {
           group: 'Integrasi & Ekosistem',
           items: [
             {
+              id: 'taxes',
+              name: 'Pajak & Tarif Invoice',
+              href: '/settings/taxes',
+              icon: '🏛️',
+              description: 'PPN, PB1, PPh 23 & pajak kustom',
+              isActive: pathname.startsWith('/settings/taxes'),
+            },
+            {
               id: 'pos',
               name: 'Kasir POS & Proteksi HPP',
               href: '/settings/pos',

@@ -13,6 +13,8 @@ import { ProductSelectCombobox, ProductComboboxItem } from '@/components/Product
 import { useCustomerDirectory, notifyCustomerDirectoryUpdate } from '@/lib/customerDirectoryStore'
 import { fetchAllBusinessProducts } from '@/lib/chunkedQueryHelper'
 import { WholesaleTier, isDimensionUnit, resolveWholesaleUnitPrice } from '@/lib/pricing/wholesalePricing'
+import { BusinessTaxRate, calculateInvoiceTaxes, TaxMode } from '@/lib/taxEngine'
+import { InvoiceTaxControls } from '@/components/InvoiceTaxControls'
 
 type Customer = {
   id: string
@@ -169,6 +171,12 @@ export default function EditInvoicePage() {
   const [shippingCost, setShippingCost] = useState<number>(0)
   const [otherFees, setOtherFees] = useState<number>(0)
   const [notes, setNotes] = useState<string>('')
+
+  // Tax state
+  const [availableTaxes, setAvailableTaxes] = useState<BusinessTaxRate[]>([])
+  const [selectedTaxIds, setSelectedTaxIds] = useState<string[]>([])
+  const [taxMode, setTaxMode] = useState<TaxMode>('exclusive')
+  const [showTaxInput, setShowTaxInput] = useState<boolean>(false)
 
   // Customization
   const [customTitle, setCustomTitle] = useState<string>('INVOICE')
@@ -608,6 +616,37 @@ export default function EditInvoicePage() {
           setOtherFees(othFees)
           if (shipCost > 0) setShowShippingInput(true)
           if (othFees > 0) setShowOtherFeesInput(true)
+
+          // Hydrate tax state from invoice & business_taxes
+          const dbTaxes: BusinessTaxRate[] = Array.isArray(json.business_taxes) ? json.business_taxes : []
+          const dbTaxIdSet = new Set(dbTaxes.map(t => t.id))
+          const snapshotFallbacks: BusinessTaxRate[] = Array.isArray(raw.tax_lines)
+            ? raw.tax_lines
+                .filter((l: any) => l?.tax_id && !dbTaxIdSet.has(l.tax_id))
+                .map((l: any) => ({
+                  id: l.tax_id,
+                  name: String(l.name || 'Pajak'),
+                  short_code: String(l.short_code || l.name || 'TAX'),
+                  rate: Number(l.rate || 0),
+                  tax_type: l.tax_type === 'withholding_tax' ? 'withholding_tax' : 'sales_tax',
+                  is_active: true,
+                  account_id: l.account_id || null
+                }))
+            : []
+          const mergedTaxes = [...dbTaxes, ...snapshotFallbacks]
+          setAvailableTaxes(mergedTaxes)
+
+          const rawInvoiceTaxIds: string[] = Array.isArray(raw.invoice_tax_ids) && raw.invoice_tax_ids.length > 0
+            ? raw.invoice_tax_ids
+            : Array.isArray(raw.tax_lines)
+            ? raw.tax_lines.map((l: any) => l?.tax_id).filter(Boolean)
+            : []
+
+          if (rawInvoiceTaxIds.length > 0) {
+            setSelectedTaxIds(rawInvoiceTaxIds)
+            setTaxMode(raw.tax_mode === 'inclusive' ? 'inclusive' : 'exclusive')
+            setShowTaxInput(true)
+          }
         } else {
           setErrorMessage('Invoice tidak ditemukan.')
         }
@@ -729,10 +768,18 @@ export default function EditInvoicePage() {
     return items.reduce((sum, item) => sum + (Number(item.discount || 0) * Number(item.quantity || 1)), 0)
   }, [items])
 
-  const grandTotal = useMemo(() => {
-    const total = subtotal - discountAmount + Number(shippingCost || 0) + Number(otherFees || 0)
-    return Math.max(0, total)
-  }, [subtotal, discountAmount, shippingCost, otherFees])
+  const taxCalc = useMemo(() => {
+    return calculateInvoiceTaxes({
+      items,
+      availableTaxes,
+      taxMode,
+      shippingCost,
+      otherFees,
+      invoiceLevelTaxIds: showTaxInput ? selectedTaxIds : []
+    })
+  }, [items, availableTaxes, taxMode, shippingCost, otherFees, showTaxInput, selectedTaxIds])
+
+  const grandTotal = taxCalc.grandTotal
 
   // Submit Handler
   const handleSubmit = async (
@@ -798,6 +845,8 @@ export default function EditInvoicePage() {
         discount_amount: Number(discountAmount),
         shipping_cost: Number(shippingCost),
         other_fees: Number(otherFees),
+        tax_mode: taxMode,
+        invoice_tax_ids: showTaxInput ? selectedTaxIds : [],
         grand_total: grandTotal,
         status: finalDocStatus,
         payment_status: finalPayStatus,
@@ -1702,7 +1751,16 @@ export default function EditInvoicePage() {
                   <div className="flex justify-between items-center border-b border-[#EBEBEA] pb-2 mb-2">
                     <h3 className="text-xs font-bold uppercase tracking-wider text-[#70706E]">Ringkasan Tagihan</h3>
                     {!isFinancialsLocked && (
-                      <div className="flex gap-1.5">
+                      <div className="flex flex-wrap gap-1.5 justify-end">
+                        {!showTaxInput && (
+                          <button
+                            type="button"
+                            onClick={() => setShowTaxInput(true)}
+                            className="px-2 py-1 text-[10px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-all cursor-pointer"
+                          >
+                            ➕ Pajak
+                          </button>
+                        )}
                         {!showShippingInput && (
                           <button
                             type="button"
@@ -1796,6 +1854,29 @@ export default function EditInvoicePage() {
                           )}
                         </div>
                       </div>
+                    )}
+
+                    {(showTaxInput || (isFinancialsLocked && selectedTaxIds.length > 0)) && (
+                      <InvoiceTaxControls
+                        businessId={businessId || activeBusiness?.id || ''}
+                        availableTaxes={availableTaxes}
+                        selectedTaxIds={selectedTaxIds}
+                        taxMode={taxMode}
+                        taxCalc={taxCalc}
+                        disabled={isFinancialsLocked}
+                        onChangeSelectedTaxIds={setSelectedTaxIds}
+                        onChangeTaxMode={setTaxMode}
+                        onTaxCreated={newTax => setAvailableTaxes(prev => [...prev, newTax])}
+                        onClearAndHide={
+                          isFinancialsLocked
+                            ? undefined
+                            : () => {
+                                setSelectedTaxIds([])
+                                setTaxMode('exclusive')
+                                setShowTaxInput(false)
+                              }
+                        }
+                      />
                     )}
 
                     <div className="py-2.5 flex justify-between text-sm font-black text-[#1C1C1A] border-t-2 border-slate-800">

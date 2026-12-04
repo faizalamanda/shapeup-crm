@@ -92,9 +92,28 @@ Dokumen ini mendefinisikan standar arsitektur **Tahap 1 (Pondasi Pajak & EBITDA)
 
 ---
 
-## 6. Roadmap Tahap Lanjutan (Tahap 2–4)
+## 6. Implementasi Tahap 2 — Pengaturan Pajak Custom, Invoice, & Posting Jurnal
 
-- **Tahap 2 — Pengaturan Pajak Custom + Invoice + Ledger:** Endpoint `/api/taxes`, tab Pengaturan Pajak ala Wave Apps, pemilih pajak per-item + *Inclusive/Exclusive* + *Withholding* di UI/API Invoice, serta posting jurnal pajak di `lib/orderLedger.ts`.
+1. **Server Tax Helper & Anti-Double-Seed (`lib/taxServerHelper.ts`):**
+   - `getOrSeedBusinessTaxes(businessId, supabaseAdmin)` menggunakan L0 memory cache (TTL 60 detik) serta *single-flight deduplication* (`inFlightTaxFetches`) sehingga panggilan paralel saat mount halaman tidak memicu *double-seeding* preset negara.
+   - `invalidateBusinessTaxesCache(businessId)` wajib dipanggil di setiap mutasi `POST`, `PATCH`, dan `DELETE` pajak.
+   - `resolveValidatedTaxAccountId()` memastikan `account_id` yang dipilih benar-benar milik `business_id` di tabel `accounts`, dengan fallback ke `201200` (`sales_tax`) atau `105100` (`withholding_tax`).
+2. **API Manajemen Pajak (`/api/taxes` & `/api/taxes/[id]`):**
+   - [app/api/taxes/route.ts](file:///home/faiz-jazuli/shapeup-crm/app/api/taxes/route.ts): `GET` (opsi `?include_accounts=true`), `POST` dengan pencegahan duplikasi nama aktif (HTTP 409) dan *upsert-like recovery* (mengaktifkan kembali + memperbarui baris yang sebelumnya diarsipkan `is_active: false`), serta `PATCH` (`action: 'update_country'`).
+   - [app/api/taxes/[id]/route.ts](file:///home/faiz-jazuli/shapeup-crm/app/api/taxes/%5Bid%5D/route.ts): `PATCH` untuk ubah tarif/default/status aktif, dan `DELETE` melakukan *soft archive* (`is_active: false`) secara default agar snapshot invoice historis tetap terjaga.
+3. **Antarmuka Pengaturan Pajak & Komponen Invoice:**
+   - [app/settings/taxes/page.tsx](file:///home/faiz-jazuli/shapeup-crm/app/settings/taxes/page.tsx) & [components/SettingsLayout.tsx](file:///home/faiz-jazuli/shapeup-crm/components/SettingsLayout.tsx): halaman pengaturan bergaya Wave Apps dengan pemilih negara, badge sifat pajak, toggle default/inklusif, serta accordion opsional *Pengaturan Akuntansi*.
+   - [components/InvoiceTaxControls.tsx](file:///home/faiz-jazuli/shapeup-crm/components/InvoiceTaxControls.tsx): komponen *reusable* di `/orders/invoices/new` dan `/orders/invoices/[id]/edit` dengan chip pajak, toggle bahasa manusiawi (*Belum termasuk pajak (+pajak)* vs *Sudah termasuk pajak (inklusif)*), serta *inline quick-create* `+ Buat Pajak Baru`.
+   - Form `/orders/invoices/new` menjaga stabilitas input melalui `taxInitializedForBizRef` (hanya menerapkan pajak default sekali per `business_id` agar refresh profil tidak menimpa pilihan pajak pengguna).
+   - Halaman detail & cetak [/orders/invoices/[id]](file:///home/faiz-jazuli/shapeup-crm/app/orders/invoices/%5Bid%5D/page.tsx) merender rincian DPP (bila inklusif), baris PPN/PB1, serta potongan PPh 23 menggunakan `extractOrderTaxSummary()`.
+4. **API Invoice, Legacy Fallback, & Jurnal `orderLedger.ts`:**
+   - [app/api/orders/invoices/route.ts](file:///home/faiz-jazuli/shapeup-crm/app/api/orders/invoices/route.ts) & [app/api/orders/invoices/[id]/route.ts](file:///home/faiz-jazuli/shapeup-crm/app/api/orders/invoices/%5Bid%5D/route.ts): kalkulasi pajak ulang di server (`calculateInvoiceTaxes()`), deteksi `financialsChanged` mencakup signature `tax_mode`/`tax_lines`/`tax_total`, safe JSON parsing di `PUT`, serta retry otomatis tanpa kolom `tax_total` bila skema DB target belum dimigrasi.
+   - [lib/orderLedger.ts](file:///home/faiz-jazuli/shapeup-crm/lib/orderLedger.ts): memposting baris Kredit `201200` dan Debit `105100` (atau `account_id` kustom setelah divalidasi terhadap tabel `accounts` milik `businessId` guna mencegah error FK bila akun COA kustom dihapus), mengekstrak `salesTaxTotal` dari `401000` saat *inclusive*, dan mengunci keseimbangan Debit = Kredit via `validateBalancedJournalLines()`.
+
+---
+
+## 7. Roadmap Tahap Lanjutan (Tahap 3–4)
+
 - **Tahap 3 — Ringkasan & Setoran Pajak:** Tabel *append-only* `tax_payments`, union ke `v_all_payments`, halaman **Akuntansi → Pajak & Setoran** dengan modal 1-klik setor PPN/PB1 (termasuk *netting* PPN Masukan) & PPh, serta aksi Void *Same-Date Reversal*.
 - **Tahap 4 — Ekspansi Ekosistem:** Integrasi pajak ke Kasir POS, PPN Masukan pada Pembelian (`purchases`), dan penyesuaian proporsi PPN pada Nota Kredit / RMA (`process_rma_transition_v1`).
 

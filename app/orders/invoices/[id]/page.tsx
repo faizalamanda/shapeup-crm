@@ -7,6 +7,7 @@ import Link from 'next/link'
 import { useUserContext } from '@/components/UserContext'
 import { formatDisplayDate } from '@/lib/timeUtils'
 import { resolvePaymentAccountFromCOA } from '@/lib/coa'
+import { extractOrderTaxSummary } from '@/lib/taxEngine'
 import { CreateRmaModal } from '@/components/rma/CreateRmaModal'
 
 type Customer = {
@@ -74,6 +75,7 @@ type Invoice = {
   discount_amount: number
   shipping_cost: number
   other_fees: number
+  tax_total?: number
   status: 'pending' | 'processing' | 'shipped' | 'completed' | 'cancelled'
   payment_status?: 'unpaid' | 'partial' | 'paid'
   amount_paid?: number
@@ -243,6 +245,8 @@ export default function InvoiceDetailPage() {
     if (!invoice.user_id) return true // Legacy invoice has no creator, so anyone can edit/claim it
     return invoice.user_id === currentUserProfile.id
   }, [currentUserProfile, invoice])
+
+  const taxSummary = useMemo(() => extractOrderTaxSummary(invoice), [invoice])
 
   // Payment Record / Replace / Void Modal
   const [showPaymentModal, setShowPaymentModal] = useState<boolean>(false)
@@ -1566,12 +1570,72 @@ export default function InvoiceDetailPage() {
                   </div>
                 )}
 
+                {taxSummary.hasTax && (
+                  <>
+                    {taxSummary.isInclusive && taxSummary.salesTaxTotal > 0 && (
+                      <div className="py-2.5 flex justify-between">
+                        <span>DPP (Dasar Pengenaan Pajak)</span>
+                        <span className="text-[#1C1C1A] font-bold">
+                          {formatIDR(
+                            Number(
+                              (invoice.raw_source_data as any)?.net_revenue_subtotal ??
+                                Math.max(
+                                  0,
+                                  Number(invoice.subtotal || 0) -
+                                    Number(invoice.discount_amount || 0) -
+                                    taxSummary.salesTaxTotal
+                                )
+                            )
+                          )}
+                        </span>
+                      </div>
+                    )}
+
+                    {taxSummary.taxLines.length > 0 ? (
+                      taxSummary.taxLines.map((line, idx) => {
+                        const isWithholding = line.tax_type === 'withholding_tax'
+                        return (
+                          <div
+                            key={`${line.tax_id || line.name}-${idx}`}
+                            className={`py-2.5 flex justify-between ${isWithholding ? 'text-amber-700' : ''}`}
+                          >
+                            <span>
+                              {isWithholding ? `${line.name} (Potong)` : line.name}
+                              {!isWithholding && line.is_inclusive ? ' (Inklusif)' : ''}
+                            </span>
+                            <span className={`font-bold ${isWithholding ? 'text-amber-700' : 'text-[#1C1C1A]'}`}>
+                              {isWithholding
+                                ? `-${formatIDR(line.tax_amount)}`
+                                : line.is_inclusive
+                                ? formatIDR(line.tax_amount)
+                                : `+${formatIDR(line.tax_amount)}`}
+                            </span>
+                          </div>
+                        )
+                      })
+                    ) : (
+                      taxSummary.salesTaxTotal > 0 && (
+                        <div className="py-2.5 flex justify-between">
+                          <span>Pajak</span>
+                          <span className="text-[#1C1C1A] font-bold">
+                            {taxSummary.isInclusive
+                              ? formatIDR(taxSummary.salesTaxTotal)
+                              : `+${formatIDR(taxSummary.salesTaxTotal)}`}
+                          </span>
+                        </div>
+                      )
+                    )}
+                  </>
+                )}
+
                 {Number(invoice.returned_total) > 0 && (() => {
                   const baseBeforeReturn =
                     Number(invoice.subtotal || 0) -
                     Number(invoice.discount_amount || 0) +
                     Number(invoice.shipping_cost || 0) +
-                    Number(invoice.other_fees || 0)
+                    Number(invoice.other_fees || 0) +
+                    (taxSummary.isInclusive ? 0 : taxSummary.salesTaxTotal) -
+                    taxSummary.withholdingTaxTotal
                   const exactDeduction = Math.max(
                     0,
                     baseBeforeReturn > Number(invoice.grand_total || 0)

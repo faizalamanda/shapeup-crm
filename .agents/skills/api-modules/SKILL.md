@@ -660,4 +660,5 @@ API Route (POS/Invoice/Webhook/etc.)
 | Accounts (COA) | Forever | Restart server — jarang berubah |
 | Integration Config | 60s | Auto-expire |
 | HPP/Recipe Batch | 60s | `invalidateHppCache()` — saat recipe diubah |
+| Business Taxes (`taxServerHelper`) | 60s | `invalidateBusinessTaxesCache(businessId)` — saat mutasi `/api/taxes` |
 | Loyalty Settings | 60s | Auto on `upsertLoyaltySettings()` |
