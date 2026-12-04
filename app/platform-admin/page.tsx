@@ -1,9 +1,11 @@
 "use client"
 
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { PageLayout } from '@/components/ui/PageLayout'
 import { useUserContext } from '@/components/UserContext'
 import { isPlatformSuperadmin } from '@/lib/platformAuth'
+import { UniversalExportModal } from '@/components/ui/UniversalExportModal'
+import type { ExportSheetConfig } from '@/lib/fileExporter'
 import Link from 'next/link'
 
 // Types
@@ -60,6 +62,59 @@ interface ApiResponse {
   timeframeDays: number
 }
 
+type RegistrationStatus = 'active' | 'setup' | 'no_business' | 'unverified' | 'dormant'
+type AccountTypeFilter = 'owner' | 'all' | 'staff'
+type RegSortField =
+  | 'registered_at'
+  | 'last_active_at'
+  | 'name'
+  | 'business_name'
+  | 'status'
+  | 'gmv'
+  | 'orders_count'
+
+interface RegisteredCustomerItem {
+  id: string
+  name: string
+  email: string
+  accountType: 'owner' | 'staff'
+  registeredAt: string
+  emailConfirmedAt: string | null
+  isEmailConfirmed: boolean
+  lastSignInAt: string | null
+  lastActiveAt: string | null
+  lastActiveSource: string | null
+  businessCount: number
+  primaryBusinessName: string | null
+  businessNames: string[]
+  ordersCount: number
+  gmv: number
+  status: RegistrationStatus
+}
+
+interface RegistrationsSummary {
+  totalRegistered: number
+  active: number
+  setup: number
+  noBusiness: number
+  unverified: number
+  dormant: number
+  ownerCount: number
+  staffCount: number
+}
+
+interface RegistrationsApiResponse {
+  summary: RegistrationsSummary
+  items: RegisteredCustomerItem[]
+  pagination: {
+    page: number
+    limit: number
+    total: number
+    totalPages: number
+  }
+  serverTime: string
+}
+
 // Helpers
 const formatIDR = (val: number) => {
   return new Intl.NumberFormat('id-ID', {
@@ -82,18 +137,112 @@ const formatNumber = (val: number) => {
   }).format(val || 0)
 }
 
+const formatDateTimeID = (iso: string | null | undefined) => {
+  if (!iso) return '-'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '-'
+  return d.toLocaleString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+const formatRelativeTimeID = (iso: string | null | undefined) => {
+  if (!iso) return 'Belum tercatat'
+  const ts = new Date(iso).getTime()
+  if (Number.isNaN(ts)) return 'Belum tercatat'
+  const diffMs = Date.now() - ts
+  if (diffMs < 0) return 'Baru saja'
+  const mins = Math.floor(diffMs / 60_000)
+  if (mins < 1) return 'Baru saja'
+  if (mins < 60) return `${mins} menit lalu`
+  const hours = Math.floor(mins / 60)
+  if (hours < 24) return `${hours} jam lalu`
+  const days = Math.floor(hours / 24)
+  if (days < 30) return `${days} hari lalu`
+  const months = Math.floor(days / 30)
+  if (months < 12) return `${months} bulan lalu`
+  return `${Math.floor(months / 12)} tahun lalu`
+}
+
+const REG_STATUS_META: Record<
+  RegistrationStatus,
+  { label: string; badgeClass: string; dotClass: string }
+> = {
+  active: {
+    label: 'Aktif (≤30h)',
+    badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    dotClass: 'bg-emerald-500',
+  },
+  setup: {
+    label: 'Setup (0 Order)',
+    badgeClass: 'bg-blue-50 text-blue-700 border-blue-200',
+    dotClass: 'bg-blue-500',
+  },
+  no_business: {
+    label: 'Belum Buat Toko',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+    dotClass: 'bg-amber-500',
+  },
+  unverified: {
+    label: 'Belum Verifikasi',
+    badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
+    dotClass: 'bg-rose-500',
+  },
+  dormant: {
+    label: 'Dorman (>30h)',
+    badgeClass: 'bg-slate-100 text-slate-600 border-slate-200',
+    dotClass: 'bg-slate-400',
+  },
+}
+
 export default function PlatformAdminDashboard() {
   const { userProfile, bizLoading } = useUserContext()
 
+  // Default tab: Register Customer Baru; Ringkasan & SaaS Analytics is lazy-loaded only on click
+  const [activeTab, setActiveTab] = useState<'registrations' | 'overview'>('registrations')
   const [timeframe, setTimeframe] = useState<'7' | '30' | '90' | 'all'>('30')
+
+  // Overview (Ringkasan & SaaS Analytics) state
   const [data, setData] = useState<ApiResponse | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [searchTenant, setSearchTenant] = useState('')
+  const loadedOverviewRangeRef = useRef<string | null>(null)
+
+  // Registrations tab state
+  const [regData, setRegData] = useState<RegistrationsApiResponse | null>(null)
+  const [regLoading, setRegLoading] = useState(true)
+  const [regErrorMsg, setRegErrorMsg] = useState<string | null>(null)
+  const [regAccountType, setRegAccountType] = useState<AccountTypeFilter>('owner')
+  const [regStatusFilter, setRegStatusFilter] = useState<'all' | RegistrationStatus>('all')
+  const [regSearchInput, setRegSearchInput] = useState('')
+  const [regSearchQuery, setRegSearchQuery] = useState('')
+  const [regSortField, setRegSortField] = useState<RegSortField>('registered_at')
+  const [regSortOrder, setRegSortOrder] = useState<'asc' | 'desc'>('desc')
+  const [regPage, setRegPage] = useState(1)
+  const [regLimit, setRegLimit] = useState(25)
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false)
 
   // Simulator state for Founder Sandbox
   const [simTargetTenants, setSimTargetTenants] = useState(150)
   const [simAvgPrice, setSimAvgPrice] = useState(349000)
+
+  // Debounce registration search (300ms)
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setRegSearchQuery(prev => {
+        if (prev !== regSearchInput.trim()) {
+          setRegPage(1)
+        }
+        return regSearchInput.trim()
+      })
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [regSearchInput])
 
   const fetchMetrics = useCallback(async (range: string) => {
     setLoading(true)
@@ -105,6 +254,7 @@ export default function PlatformAdminDashboard() {
         throw new Error(json?.error || `HTTP ${res.status}: Gagal memuat data platform`)
       }
       setData(json as ApiResponse)
+      loadedOverviewRangeRef.current = range
       if (json.summary?.totalBusinesses) {
         setSimTargetTenants(Math.max(json.summary.totalBusinesses * 2, 50))
       }
@@ -116,9 +266,116 @@ export default function PlatformAdminDashboard() {
     }
   }, [])
 
+  const fetchRegistrations = useCallback(async () => {
+    setRegLoading(true)
+    setRegErrorMsg(null)
+    try {
+      const params = new URLSearchParams({
+        range: timeframe,
+        accountType: regAccountType,
+        status: regStatusFilter,
+        search: regSearchQuery,
+        sortField: regSortField,
+        sortOrder: regSortOrder,
+        page: String(regPage),
+        limit: String(regLimit),
+      })
+      const res = await fetch(`/api/platform/registrations?${params.toString()}`)
+      const json = await res.json().catch(() => null)
+      if (!res.ok || !json) {
+        throw new Error(json?.error || `HTTP ${res.status}: Gagal memuat daftar registrasi`)
+      }
+      setRegData(json as RegistrationsApiResponse)
+    } catch (err: any) {
+      console.error('[PlatformAdmin] Registrations fetch error:', err)
+      setRegErrorMsg(err.message || 'Terjadi kesalahan saat memuat registrasi customer')
+    } finally {
+      setRegLoading(false)
+    }
+  }, [timeframe, regAccountType, regStatusFilter, regSearchQuery, regSortField, regSortOrder, regPage, regLimit])
+
+  // Strict Lazy Loading:
+  // - Registrations tab fetches on mount and when registration filters/page/sort/timeframe change while active
+  // - Overview tab ONLY fetches when activeTab === 'overview' (and when timeframe changes while active or not yet fetched for that timeframe)
   useEffect(() => {
-    fetchMetrics(timeframe)
-  }, [timeframe, fetchMetrics])
+    if (activeTab === 'registrations') {
+      fetchRegistrations()
+    }
+  }, [activeTab, fetchRegistrations])
+
+  useEffect(() => {
+    if (activeTab === 'overview' && loadedOverviewRangeRef.current !== timeframe) {
+      fetchMetrics(timeframe)
+    }
+  }, [activeTab, timeframe, fetchMetrics])
+
+  const handleSortHeader = (field: RegSortField) => {
+    if (regSortField === field) {
+      setRegSortOrder(prev => (prev === 'desc' ? 'asc' : 'desc'))
+    } else {
+      setRegSortField(field)
+      setRegSortOrder(field === 'name' || field === 'business_name' || field === 'status' ? 'asc' : 'desc')
+    }
+    setRegPage(1)
+  }
+
+  const handleBuildRegistrationExport = async ({
+    scope,
+    setProgress,
+  }: {
+    scope: string
+    setProgress: (percent: number, text: string) => void
+  }): Promise<ExportSheetConfig[]> => {
+    let exportItems: RegisteredCustomerItem[] = []
+
+    if (scope === 'page') {
+      setProgress(40, 'Mengambil data halaman aktif...')
+      exportItems = regData?.items || []
+    } else {
+      setProgress(25, 'Mengambil seluruh data registrasi sesuai filter...')
+      const params = new URLSearchParams({
+        range: timeframe,
+        accountType: regAccountType,
+        status: regStatusFilter,
+        search: regSearchQuery,
+        sortField: regSortField,
+        sortOrder: regSortOrder,
+        page: '1',
+        limit: '5000',
+      })
+      const res = await fetch(`/api/platform/registrations?${params.toString()}`)
+      const json = await res.json().catch(() => null)
+      if (!res.ok || !json) {
+        throw new Error(json?.error || 'Gagal mengunduh data registrasi untuk ekspor')
+      }
+      exportItems = json.items || []
+    }
+
+    setProgress(70, 'Memformat kolom Excel / CSV...')
+    const rows = exportItems.map((item, idx) => ({
+      No: idx + 1,
+      Nama: item.name,
+      Email: item.email,
+      'Tipe Akun': item.accountType === 'owner' ? 'Customer / Owner' : 'Staf Cabang',
+      'Unit Bisnis': item.businessNames?.length ? item.businessNames.join(', ') : '-',
+      'Jumlah Toko': item.businessCount,
+      Status: REG_STATUS_META[item.status]?.label || item.status,
+      'Email Terkonfirmasi': item.isEmailConfirmed ? 'Ya' : 'Belum',
+      'Waktu Register': formatDateTimeID(item.registeredAt),
+      'Terakhir Aktif': item.lastActiveAt ? formatDateTimeID(item.lastActiveAt) : 'Belum tercatat',
+      'Sumber Aktivitas Terakhir': item.lastActiveSource || '-',
+      'Terakhir Login': item.lastSignInAt ? formatDateTimeID(item.lastSignInAt) : '-',
+      'Total Order': item.ordersCount,
+      'Total GMV (IDR)': item.gmv,
+    }))
+
+    return [
+      {
+        sheetName: 'Register Customer Baru',
+        rows,
+      },
+    ]
+  }
 
   // Computed simulation
   const simMrr = simTargetTenants * simAvgPrice
@@ -192,13 +449,15 @@ export default function PlatformAdminDashboard() {
       width="full"
       actions={
         <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-end">
-          {/* Timeframe pill tabs */}
           <div className="grid flex-1 grid-cols-4 rounded-xl border border-[var(--su-border)] bg-[var(--su-surface)] p-1 shadow-sm sm:inline-flex sm:flex-initial">
             {(['7', '30', '90', 'all'] as const).map(tf => (
               <button
                 key={tf}
                 type="button"
-                onClick={() => setTimeframe(tf)}
+                onClick={() => {
+                  setTimeframe(tf)
+                  setRegPage(1)
+                }}
                 className={`rounded-lg px-2.5 py-1.5 text-center text-xs font-bold whitespace-nowrap transition-all sm:px-3 ${
                   timeframe === tf
                     ? 'bg-[#1C1C1A] text-white shadow-sm'
@@ -212,24 +471,456 @@ export default function PlatformAdminDashboard() {
 
           <button
             type="button"
-            onClick={() => fetchMetrics(timeframe)}
-            disabled={loading}
+            onClick={() => {
+              if (activeTab === 'registrations') {
+                fetchRegistrations()
+              } else {
+                fetchMetrics(timeframe)
+              }
+            }}
+            disabled={activeTab === 'registrations' ? regLoading : loading}
             className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[var(--su-border)] bg-[var(--su-card)] px-3.5 py-2 text-xs font-bold text-[var(--su-text)] shadow-sm transition hover:border-[var(--su-accent)] disabled:opacity-60"
             title="Muat Ulang Data"
           >
-            <span className={`size-3.5 ${loading ? 'animate-spin' : ''}`}>🔄</span>
-            <span>{loading ? 'Memuat...' : 'Refresh'}</span>
+            <span className={`size-3.5 ${(activeTab === 'registrations' ? regLoading : loading) ? 'animate-spin' : ''}`}>🔄</span>
+            <span>{(activeTab === 'registrations' ? regLoading : loading) ? 'Memuat...' : 'Refresh'}</span>
           </button>
         </div>
       }
     >
       <div className="w-full max-w-full min-w-0 space-y-6">
-        {/* Error notification if any */}
-        {errorMsg && (
-          <div className="rounded-xl border border-red-300 bg-red-50 p-4 text-xs font-semibold text-red-800">
-            ⚠️ {errorMsg}
+        {/* ── TAB NAVIGATION ──────────────────────────────────────────────── */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--su-border)] pb-3">
+          <div className="inline-flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--su-border)] bg-[var(--su-surface)] p-1 shadow-sm">
+            <button
+              type="button"
+              onClick={() => setActiveTab('registrations')}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-bold transition-all ${
+                activeTab === 'registrations'
+                  ? 'bg-[#1C1C1A] text-white shadow-sm'
+                  : 'text-[var(--su-text-muted)] hover:text-[var(--su-text)]'
+              }`}
+            >
+              <span>🆕</span>
+              <span>Register Customer Baru</span>
+              {regData?.summary && (
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                    activeTab === 'registrations'
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'bg-slate-200 text-slate-700'
+                  }`}
+                >
+                  {formatNumber(regData.summary.totalRegistered)}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('overview')}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-bold transition-all ${
+                activeTab === 'overview'
+                  ? 'bg-[#1C1C1A] text-white shadow-sm'
+                  : 'text-[var(--su-text-muted)] hover:text-[var(--su-text)]'
+              }`}
+            >
+              <span>📊</span>
+              <span>Ringkasan & SaaS Analytics</span>
+            </button>
+          </div>
+
+          <div className="text-[11px] font-medium text-[var(--su-text-muted)]">
+            {activeTab === 'registrations'
+              ? 'Memantau seluruh akun pendaftar, status aktivasi toko, dan aktivitas terakhir.'
+              : 'Metrik makro GMV, MAU, MRR, dan Power Tenants lintas platform.'}
+          </div>
+        </div>
+
+        {/* ── TAB 1 (DEFAULT): REGISTER CUSTOMER BARU ─────────────────────── */}
+        {activeTab === 'registrations' && (
+          <div className="w-full max-w-full min-w-0 space-y-5">
+            {regErrorMsg && (
+              <div className="rounded-xl border border-red-300 bg-red-50 p-4 text-xs font-semibold text-red-800">
+                ⚠️ {regErrorMsg}
+              </div>
+            )}
+
+            {/* Funnel Status KPI Cards (clickable as quick filter) */}
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6 min-w-0">
+              {(
+                [
+                  {
+                    key: 'all',
+                    label: 'Total Register',
+                    count: regData?.summary?.totalRegistered ?? 0,
+                    sub: timeframe === 'all' ? 'Semua Waktu' : `${timeframe} Hari Terakhir`,
+                    accent: 'border-slate-200 bg-white text-slate-900',
+                    activeRing: 'ring-2 ring-slate-900 border-slate-900',
+                  },
+                  {
+                    key: 'active',
+                    label: 'Aktif (≤30h)',
+                    count: regData?.summary?.active ?? 0,
+                    sub: 'Punya order & aktif',
+                    accent: 'border-emerald-200 bg-emerald-50/40 text-emerald-700',
+                    activeRing: 'ring-2 ring-emerald-600 border-emerald-600',
+                  },
+                  {
+                    key: 'setup',
+                    label: 'Setup (0 Order)',
+                    count: regData?.summary?.setup ?? 0,
+                    sub: 'Ada toko, belum order',
+                    accent: 'border-blue-200 bg-blue-50/40 text-blue-700',
+                    activeRing: 'ring-2 ring-blue-600 border-blue-600',
+                  },
+                  {
+                    key: 'no_business',
+                    label: 'Belum Buat Toko',
+                    count: regData?.summary?.noBusiness ?? 0,
+                    sub: 'Drop-off onboarding',
+                    accent: 'border-amber-200 bg-amber-50/40 text-amber-700',
+                    activeRing: 'ring-2 ring-amber-600 border-amber-600',
+                  },
+                  {
+                    key: 'unverified',
+                    label: 'Belum Verifikasi',
+                    count: regData?.summary?.unverified ?? 0,
+                    sub: 'Email belum klik link',
+                    accent: 'border-rose-200 bg-rose-50/40 text-rose-700',
+                    activeRing: 'ring-2 ring-rose-600 border-rose-600',
+                  },
+                  {
+                    key: 'dormant',
+                    label: 'Dorman (>30h)',
+                    count: regData?.summary?.dormant ?? 0,
+                    sub: 'Tidak aktif > 30 hari',
+                    accent: 'border-slate-200 bg-slate-50 text-slate-600',
+                    activeRing: 'ring-2 ring-slate-600 border-slate-600',
+                  },
+                ] as const
+              ).map(card => {
+                const isSelected = regStatusFilter === card.key
+                return (
+                  <button
+                    key={card.key}
+                    type="button"
+                    onClick={() => {
+                      setRegStatusFilter(card.key)
+                      setRegPage(1)
+                    }}
+                    className={`min-w-0 overflow-hidden rounded-2xl border p-3.5 text-left shadow-sm transition hover:shadow-md ${card.accent} ${
+                      isSelected ? card.activeRing : ''
+                    }`}
+                  >
+                    <div className="truncate text-[10px] font-extrabold uppercase tracking-wider text-[var(--su-text-muted)]">
+                      {card.label}
+                    </div>
+                    <div className="mt-1.5 truncate text-xl font-black tabular-nums sm:text-2xl">
+                      {formatNumber(card.count)}
+                    </div>
+                    <div className="mt-1 truncate text-[10px] font-medium text-[var(--su-text-muted)]">
+                      {card.sub}
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+
+            {/* Table Card with Filters, Sortable Headers, Pagination & Export */}
+            <div className="min-w-0 overflow-hidden rounded-2xl border border-[var(--su-border)] bg-[var(--su-card)] p-5 shadow-sm">
+              {/* Toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--su-border)]/70 pb-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* Account Type Filter (Default: Pendaftar Utama / Owner) */}
+                  <div className="inline-flex rounded-xl border border-[var(--su-border)] bg-[var(--su-surface)] p-1">
+                    {(
+                      [
+                        { key: 'owner', label: 'Pendaftar Utama', count: regData?.summary?.ownerCount },
+                        {
+                          key: 'all',
+                          label: 'Semua Akun',
+                          count:
+                            regData?.summary !== undefined
+                              ? (regData.summary.ownerCount || 0) + (regData.summary.staffCount || 0)
+                              : undefined,
+                        },
+                        { key: 'staff', label: 'Staf Cabang', count: regData?.summary?.staffCount },
+                      ] as const
+                    ).map(opt => (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => {
+                          setRegAccountType(opt.key)
+                          setRegPage(1)
+                        }}
+                        className={`rounded-lg px-2.5 py-1.5 text-xs font-bold whitespace-nowrap transition ${
+                          regAccountType === opt.key
+                            ? 'bg-[#1C1C1A] text-white shadow-sm'
+                            : 'text-[var(--su-text-muted)] hover:text-[var(--su-text)]'
+                        }`}
+                      >
+                        {opt.label}
+                        {opt.count !== undefined ? ` (${formatNumber(opt.count)})` : ''}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Status Filter Dropdown */}
+                  <select
+                    value={regStatusFilter}
+                    onChange={e => {
+                      setRegStatusFilter(e.target.value as 'all' | RegistrationStatus)
+                      setRegPage(1)
+                    }}
+                    className="rounded-xl border border-[var(--su-border)] bg-[var(--su-bg)] px-3 py-2 text-xs font-bold text-[var(--su-text)] outline-none focus:border-[var(--su-accent)]"
+                  >
+                    <option value="all">Semua Status</option>
+                    <option value="active">Aktif (≤30h)</option>
+                    <option value="setup">Setup (0 Order)</option>
+                    <option value="no_business">Belum Buat Toko</option>
+                    <option value="unverified">Belum Verifikasi</option>
+                    <option value="dormant">Dorman (&gt;30h)</option>
+                  </select>
+                </div>
+
+                <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+                  <input
+                    type="text"
+                    placeholder="Cari nama, email, atau nama toko..."
+                    value={regSearchInput}
+                    onChange={e => setRegSearchInput(e.target.value)}
+                    className="w-full min-w-[200px] flex-1 rounded-xl border border-[var(--su-border)] bg-[var(--su-bg)] px-3.5 py-2 text-xs font-medium text-[var(--su-text)] outline-none transition focus:border-[var(--su-accent)] focus:bg-white sm:w-64 sm:flex-initial"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => setIsExportModalOpen(true)}
+                    disabled={regLoading && !regData}
+                    className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    <span>📥</span>
+                    <span>Export Excel / CSV</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Sortable Data Table */}
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full min-w-[880px] text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--su-border)] text-[10px] font-extrabold uppercase tracking-wider text-[var(--su-text-faint)]">
+                      <th className="py-3 pl-2 w-10">#</th>
+                      {(
+                        [
+                          { field: 'name', label: 'Customer / User', align: 'text-left' },
+                          { field: 'business_name', label: 'Toko / Unit Bisnis', align: 'text-left' },
+                          { field: 'status', label: 'Status', align: 'text-left' },
+                          { field: 'registered_at', label: 'Waktu Register', align: 'text-left' },
+                          { field: 'last_active_at', label: 'Terakhir Aktif', align: 'text-left' },
+                          { field: 'gmv', label: 'Order / GMV', align: 'text-right pr-2' },
+                        ] as const
+                      ).map(col => {
+                        const isActive = regSortField === col.field
+                        const sortIcon = isActive ? (regSortOrder === 'asc' ? '▲' : '▼') : '⇅'
+                        return (
+                          <th key={col.field} className={`py-3 ${col.align}`}>
+                            <button
+                              type="button"
+                              onClick={() => handleSortHeader(col.field)}
+                              className={`inline-flex items-center gap-1 uppercase tracking-wider transition hover:text-slate-900 ${
+                                col.align.includes('text-right') ? 'flex-row-reverse' : ''
+                              } ${isActive ? 'text-slate-900 font-black' : ''}`}
+                              title={`Urutkan berdasarkan ${col.label}`}
+                            >
+                              <span>{col.label}</span>
+                              <span className={`text-[10px] ${isActive ? 'text-amber-600' : 'opacity-50'}`}>
+                                {sortIcon}
+                              </span>
+                            </button>
+                          </th>
+                        )
+                      })}
+                    </tr>
+                  </thead>
+
+                  <tbody className="divide-y divide-[var(--su-border)]/60">
+                    {regLoading && !regData ? (
+                      <tr>
+                        <td colSpan={7} className="py-12 text-center text-xs text-[var(--su-text-muted)]">
+                          Memuat data pendaftar customer...
+                        </td>
+                      </tr>
+                    ) : regData?.items && regData.items.length > 0 ? (
+                      regData.items.map((item, idx) => {
+                        const meta = REG_STATUS_META[item.status] || REG_STATUS_META.dormant
+                        const rowNumber = ((regData.pagination?.page || 1) - 1) * (regData.pagination?.limit || 25) + idx + 1
+                        return (
+                          <tr key={item.id} className="transition-colors hover:bg-[var(--su-bg)]/80">
+                            <td className="py-3.5 pl-2 font-bold text-slate-400 tabular-nums">{rowNumber}</td>
+
+                            {/* Customer / User */}
+                            <td className="py-3.5 pr-3">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-bold text-slate-900">{item.name}</span>
+                                <span
+                                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                    item.accountType === 'owner'
+                                      ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                                      : 'bg-slate-100 text-slate-600 border border-slate-200'
+                                  }`}
+                                >
+                                  {item.accountType === 'owner' ? 'Owner' : 'Staf'}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 text-[11px] text-[var(--su-text-muted)]">{item.email || '-'}</div>
+                            </td>
+
+                            {/* Toko / Unit Bisnis */}
+                            <td className="py-3.5 pr-3">
+                              {item.businessCount > 0 && item.primaryBusinessName ? (
+                                <div>
+                                  <div className="font-semibold text-slate-800">{item.primaryBusinessName}</div>
+                                  {item.businessCount > 1 && (
+                                    <div className="mt-0.5 text-[10px] font-semibold text-indigo-600">
+                                      +{item.businessCount - 1} cabang lainnya
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-[11px] italic text-slate-400">Belum ada toko</span>
+                              )}
+                            </td>
+
+                            {/* Status */}
+                            <td className="py-3.5 pr-3">
+                              <span
+                                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-bold whitespace-nowrap ${meta.badgeClass}`}
+                              >
+                                <span className={`size-1.5 rounded-full ${meta.dotClass}`} />
+                                <span>{meta.label}</span>
+                              </span>
+                            </td>
+
+                            {/* Waktu Register */}
+                            <td className="py-3.5 pr-3 whitespace-nowrap">
+                              <div className="font-semibold text-slate-800">{formatDateTimeID(item.registeredAt)}</div>
+                              <div className="mt-0.5 text-[10px] text-[var(--su-text-muted)]">
+                                {formatRelativeTimeID(item.registeredAt)}
+                              </div>
+                            </td>
+
+                            {/* Terakhir Aktif */}
+                            <td className="py-3.5 pr-3 whitespace-nowrap">
+                              {item.lastActiveAt ? (
+                                <div>
+                                  <div className="font-semibold text-slate-800">{formatDateTimeID(item.lastActiveAt)}</div>
+                                  <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[var(--su-text-muted)]">
+                                    <span>{formatRelativeTimeID(item.lastActiveAt)}</span>
+                                    {item.lastActiveSource && (
+                                      <span className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-600">
+                                        via {item.lastActiveSource}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              ) : (
+                                <span className="text-[11px] italic text-slate-400">Belum pernah login</span>
+                              )}
+                            </td>
+
+                            {/* Order / GMV */}
+                            <td className="py-3.5 pr-2 text-right whitespace-nowrap tabular-nums">
+                              <div className="font-black text-slate-900">{formatIDR(item.gmv)}</div>
+                              <div className="mt-0.5 text-[10px] text-[var(--su-text-muted)]">
+                                {formatNumber(item.ordersCount)} pesanan
+                              </div>
+                            </td>
+                          </tr>
+                        )
+                      })
+                    ) : (
+                      <tr>
+                        <td colSpan={7} className="py-10 text-center text-xs text-[var(--su-text-muted)]">
+                          {regSearchQuery || regStatusFilter !== 'all'
+                            ? 'Tidak ada pendaftar yang cocok dengan filter saat ini.'
+                            : 'Belum ada data pendaftaran customer pada periode ini.'}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Pagination Footer */}
+              {regData?.pagination && (
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--su-border)]/70 pt-4 text-xs text-[var(--su-text-muted)]">
+                  <div>
+                    Menampilkan{' '}
+                    <span className="font-bold text-slate-900">
+                      {regData.pagination.total === 0
+                        ? 0
+                        : (regData.pagination.page - 1) * regData.pagination.limit + 1}
+                    </span>
+                    –
+                    <span className="font-bold text-slate-900">
+                      {Math.min(regData.pagination.page * regData.pagination.limit, regData.pagination.total)}
+                    </span>{' '}
+                    dari <span className="font-bold text-slate-900">{formatNumber(regData.pagination.total)}</span> akun
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={regLimit}
+                      onChange={e => {
+                        setRegLimit(Number(e.target.value))
+                        setRegPage(1)
+                      }}
+                      className="rounded-lg border border-[var(--su-border)] bg-[var(--su-bg)] px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+                    >
+                      <option value={25}>25 / halaman</option>
+                      <option value={50}>50 / halaman</option>
+                      <option value={100}>100 / halaman</option>
+                    </select>
+
+                    <button
+                      type="button"
+                      disabled={regData.pagination.page <= 1 || regLoading}
+                      onClick={() => setRegPage(p => Math.max(1, p - 1))}
+                      className="rounded-lg border border-[var(--su-border)] bg-white px-3 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-40"
+                    >
+                      ‹ Sebelumnya
+                    </button>
+
+                    <span className="px-2 text-xs font-bold text-slate-800">
+                      Hal {regData.pagination.page} / {regData.pagination.totalPages}
+                    </span>
+
+                    <button
+                      type="button"
+                      disabled={regData.pagination.page >= regData.pagination.totalPages || regLoading}
+                      onClick={() => setRegPage(p => Math.min(regData.pagination.totalPages, p + 1))}
+                      className="rounded-lg border border-[var(--su-border)] bg-white px-3 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-40"
+                    >
+                      Berikutnya ›
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         )}
+
+        {/* ── TAB 2: RINGKASAN & SAAS ANALYTICS (LAZY LOADED) ─────────────── */}
+        {activeTab === 'overview' && (
+          <div className="w-full max-w-full min-w-0 space-y-6">
+            {/* Error notification if any */}
+            {errorMsg && (
+              <div className="rounded-xl border border-red-300 bg-red-50 p-4 text-xs font-semibold text-red-800">
+                ⚠️ {errorMsg}
+              </div>
+            )}
 
         {/* ── 1. THE BIG 4 HERO KPI CARDS ─────────────────────────────────── */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 min-w-0">
@@ -718,6 +1409,33 @@ export default function PlatformAdminDashboard() {
             </div>
           </div>
         </div>
+          </div>
+        )}
+
+        {/* Universal Export Modal (Desktop + Android APK WebView + Mobile PWA) */}
+        <UniversalExportModal
+          isOpen={isExportModalOpen}
+          onClose={() => setIsExportModalOpen(false)}
+          title="Export Daftar Register Customer"
+          subtitle="Unduh daftar akun pendaftar beserta status aktivasi toko dan aktivitas terakhir (.xlsx / .csv)."
+          defaultFileName={`Register_Customer_ShapeUp_${new Date().toISOString().split('T')[0]}`}
+          defaultScope="filtered"
+          scopeOptions={[
+            {
+              key: 'filtered',
+              label: 'Semua Data Sesuai Filter',
+              description: `Ekspor seluruh ${formatNumber(regData?.pagination?.total || 0)} akun yang cocok dengan filter & periode aktif.`,
+              badge: 'Rekomendasi',
+            },
+            {
+              key: 'page',
+              label: 'Halaman Aktif Saja',
+              description: `Ekspor ${formatNumber(regData?.items?.length || 0)} akun yang tampil di halaman ${regData?.pagination?.page || 1}.`,
+            },
+          ]}
+          onBuildExportData={handleBuildRegistrationExport}
+          footnote="Mendukung unduhan langsung di Desktop Browser, PWA Mobile, maupun Android APK WebView."
+        />
       </div>
     </PageLayout>
   )

@@ -1311,6 +1311,34 @@ Untuk mendukung heterogenitas printer kasir di lapangan (mulai dari printer Blue
   - `POSOrderDetailModal.tsx` dan `POSHub.tsx` (`handleDirectPrintOrder`) mengambil piutang nota lain via `/api/pos/customer-receivables` (otomatis mengecualikan Walk-in/Guest dan nota aktif) dengan guard `isUuid()` agar nota offline (`offline-...`) tidak memicu error UUID PostgreSQL.
   - Di `printerAdapter.ts` (`generateReceiptHtml` & `encodeReceiptToEscPos`), blok **`INFO PIUTANG PELANGGAN`** menampilkan hingga **5 `#order_number` nota lain** beserta nominal sisanya, meringkas sisanya sebagai `+N nota lainnya`, lalu menutup dengan **`TOTAL SISA PIUTANG`** (tetap mematuhi standar *zero-bold / anti-bleed*).
 
+---
+
+## 30. Pembatalan Lokal Nota Gagal Sinkron, Siklus Retur Penuh (*Full Return*), & Tombol Void/Refund Kontekstual
+
+### 30.1 Soft-Cancellation Outbox Lokal untuk Nota Gagal Sinkron (Zero Hard-Delete)
+- **Status `'cancelled'` pada Durable Outbox (`lib/pos/posOutboxDb.ts`):**
+  - `PosOutboxStatus` mencakup `'cancelled'` disertai metadata opsional `cancelledAt` dan `cancelReason` pada `PosOutboxRecord`.
+  - `getOutboxCountsSync` dan `getOutboxMirrorRecordsSync` wajib mengecualikan status `'cancelled'` agar badge jumlah gagal/pending dan banner peringatan di `POSHub`, `POSWorkspace`, serta `OrderHistoryModal` langsung bersih setelah dibatalkan.
+  - `pruneOldSyncedOutboxRecords` hanya menghapus record berstatus `'synced'`, sehingga record lokal berstatus `'cancelled'` tetap tersimpan permanen di IndexedDB dan mirror `localStorage` sebagai jejak audit lokal.
+- **Transisi Terkunci di `lib/pos/posCheckoutService.ts`:**
+  - Fungsi `cancelFailedOutboxOrder(attemptId, businessId, reason?)` **HANYA** boleh mengubah record dengan `cur.status === 'failed'` menjadi `'cancelled'` (dilarang membatalkan `pending`, `syncing`, atau `synced`), menghapus callback sinkronisasi tertunda (`onSyncedCallbacks.delete(attemptId)`), dan memicu `emitOutboxChanged`.
+  - `getOutboxOrders` menyertakan `'cancelled'` untuk ditampilkan di riwayat nota lokal, sementara `flushOfflineOrderQueue` hanya menarik `['pending', 'syncing', 'failed']` agar nota batal lokal tidak pernah dikirim ulang ke `/api/pos/order`.
+- **UI & Filter Riwayat Nota (`OrderHistoryModal.tsx`):**
+  - Baris `outboxStatus === 'failed'` menampilkan tombol **`Batalkan`** di samping **`Coba Ulang`** (desktop & mobile) dengan dialog konfirmasi yang menjelaskan bahwa nota belum masuk server/stok/jurnal dan tetap disimpan berstatus **Dibatalkan (Lokal)**.
+  - Baris `outboxStatus === 'cancelled'` dirender dengan badge `🚫 Dibatalkan (Lokal)`, dikecualikan dari `writeOrderHistoryCache` (`!o.isPendingOfflineSync && !o.outboxStatus`), tidak memanggil `onSelectOrder` (tidak punya UUID server), dan dikecualikan dari tab `Belum Lunas` maupun `Lunas`.
+
+### 30.2 Status Order pada Retur Penuh, Pembalikan HPP `unit_cost`, & Tombol Batal Kontekstual
+- **Pembalikan HPP `unit_cost` untuk Produk `tracked` (`lib/pos/returns/returnsService.ts`):**
+  - `quoteReturnService` wajib mengambil data `products` (`stock_type`, `cost_price`) untuk **seluruh produk pada `returnableLines` MAUPUN `exchangeItems`** (bukan hanya saat ada barang tukar), mengisi `trackedProductIds` untuk setiap produk bertipe `stock_type === 'tracked'`, dan melengkapi `line.unitCost` dari `products.cost_price` bila `line.unitCost <= 0`. Tanpa ini, retur murni (tanpa tukar barang) akan menghasilkan `unitCost = 0` dan melewatkan jurnal pembalik `Dr 102000 Persediaan Barang / Cr 501000 HPP`.
+- **Transisi `status = 'cancelled'` pada Retur Penuh Tanpa Tukar Barang (`executeReturnService`):**
+  - Ketika `quote.isFull && !quote.hasExchange && quote.newGrandTotal <= 0.01`, `executeReturnService` wajib menyetel `status = 'cancelled'` dan `payment_status = 'unpaid'` (bila `amount_paid <= 0.01`) secara konsisten di payload RPC `process_pos_return_v1`, fallback Node utama, maupun fallback kolom standar.
+  - Untuk retur sebagian (`!quote.isFull`) atau tukar barang (`quote.hasExchange`), `orders.status` tetap dipertahankan (`'completed'`).
+- **Tombol `Batalkan (Void)` / `Batalkan & Refund` di `POSOrderDetailModal.tsx` & Guard `return_status === 'full'`:**
+  - Footer `POSOrderDetailModal.tsx` menampilkan tombol kontekstual **`Batalkan (Void)`** (jika `amountPaid <= 0.01`, misal setelah void pembayaran manual) atau **`Batalkan & Refund`** (jika `amountPaid > 0.01`) di samping `↩️ Retur / Tukar Barang` ketika `isCompleted && !isCancelled && currentOrder?.return_status !== 'full'`.
+  - Ketika `status === 'cancelled'` atau `return_status === 'full' && grand_total <= 0.01`, komponen `POSOrderDetailModal.tsx`, `OrderHistoryModal.tsx`, dan `OrderDetailModal.tsx` wajib:
+    1. Menampilkan status `Diretur Penuh` / `Dibatalkan` (bukan `Lunas` / `Selesai` / `Tagihan telah lunas sepenuhnya`).
+    2. Menyembunyikan tombol `Retur / Tukar Barang`, `Ajukan Retur / RMA`, banner pelunasan, dan tombol `Refund` tabel, serta mengecualikan baris tersebut dari tab `Belum Lunas` dan `Lunas`.
+
 
 
 

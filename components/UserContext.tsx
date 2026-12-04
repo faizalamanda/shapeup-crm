@@ -160,6 +160,22 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
       if (contextData.userProfile) {
         setUserProfile(contextData.userProfile)
         loadedUserIdRef.current = userId
+        // Once-per-day non-blocking activity touch (YYYY-MM-DD in localStorage)
+        try {
+          if (typeof window !== 'undefined' && window.localStorage) {
+            const touchKey = `su_last_active_day_${userId}`
+            const todayKey = new Date().toLocaleDateString('en-CA')
+            const savedDay = localStorage.getItem(touchKey)
+            if (savedDay !== todayKey) {
+              localStorage.setItem(touchKey, todayKey)
+              supabase
+                .from('profiles')
+                .update({ last_active_at: new Date().toISOString() })
+                .eq('id', userId)
+                .then(() => {}, () => {})
+            }
+          }
+        } catch {}
       }
 
       setBusinesses(contextData.businesses)
