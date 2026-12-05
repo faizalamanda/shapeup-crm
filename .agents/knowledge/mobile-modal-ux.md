@@ -167,7 +167,7 @@ Pada modal yang menampilkan daftar/tabel data bertransaksi (seperti Riwayat Tran
 
 ## 5. Sub-Modal & Inner Pop-Up Standard (Nested LIFO Invariant)
 
-Dalam modul interaktif seperti Kasir POS atau Checkout, modal sering kali membuka dialog pop-up sekunder di dalamnya (misalnya: keypad pop-up edit nominal *"New amount"*, pop-up *Split Bill*, *Rincian Pesanan*, *Drawer Keranjang Belanja*, atau *Dropdown Pemilih Pelanggan*).
+Dalam modul interaktif seperti Kasir POS atau Checkout, modal sering kali membuka dialog pop-up sekunder di dalamnya (misalnya: keypad pop-up edit nominal *"New amount"*, pop-up *Split Bill*, *Rincian Pesanan*, *Drawer Keranjang Belanja*, *Dropdown Pemilih Pelanggan*, atau dialog konfirmasi hapus draft di `HoldModal.tsx`).
 
 ### Pola Implementasi Sub-Modal
 
@@ -183,6 +183,14 @@ const [isAmountModalOpen, setIsAmountModalOpen] = useState(false)
 useModalBackHandler(isAmountModalOpen, () => setIsAmountModalOpen(false))
 useModalBackHandler(isSplitBillOpen, () => setIsSplitBillOpen(false))
 useModalBackHandler(isReceiptDetailsOpen, () => setIsReceiptDetailsOpen(false))
+
+// Contoh pada HoldModal.tsx (dialog konfirmasi dengan guard saat mutasi async berjalan):
+useModalBackHandler(Boolean(confirmDeleteOrder), () => {
+  if (!deletingId) {
+    setConfirmDeleteOrder(null)
+    setDeleteError(null)
+  }
+})
 ```
 
 ### Invarian LIFO:

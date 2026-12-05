@@ -1666,18 +1666,22 @@ export default function POSWorkspace({
   }
 
   const handleDeleteHoldOrder = async (holdId: string) => {
-    try {
-      setHeldOrders((prev) => prev.filter((h) => h.id !== holdId))
-      if (activeHoldId === holdId) {
-        setActiveHoldId(null)
-      }
-      await fetch('/api/pos/hold', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'delete', hold_id: holdId })
-      })
-    } catch (e) {
-      console.error('Failed to delete held order:', e)
+    const targetBizId = activeBusiness?.id || businessId
+    const res = await fetch('/api/pos/hold', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(targetBizId ? { 'x-business-id': targetBizId } : {})
+      },
+      body: JSON.stringify({ action: 'delete', hold_id: holdId })
+    })
+    const data = await res.json().catch(() => null)
+    if (!res.ok) {
+      throw new Error(data?.error || 'Gagal menghapus transaksi ditahan.')
+    }
+    setHeldOrders((prev) => prev.filter((h) => h.id !== holdId))
+    if (activeHoldId === holdId) {
+      setActiveHoldId(null)
     }
   }
 

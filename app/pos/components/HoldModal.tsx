@@ -1,5 +1,5 @@
 "use client"
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect } from 'react'
 import { formatDisplayDate } from '@/lib/timeUtils'
 import { useModalBackHandler } from '@/hooks/useModalBackHandler'
 
@@ -30,6 +30,22 @@ export default function HoldModal({
 
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
+  const [confirmDeleteOrder, setConfirmDeleteOrder] = useState<any | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+
+  useModalBackHandler(Boolean(confirmDeleteOrder), () => {
+    if (!deletingId) {
+      setConfirmDeleteOrder(null)
+      setDeleteError(null)
+    }
+  })
+
+  useEffect(() => {
+    if (!isOpen) {
+      setConfirmDeleteOrder(null)
+      setDeleteError(null)
+    }
+  }, [isOpen])
 
   const filteredHeldOrders = useMemo(() => {
     if (!searchQuery.trim()) return heldOrders
@@ -45,11 +61,22 @@ export default function HoldModal({
 
   if (!isOpen) return null
 
-  const handleDelete = async (e: React.MouseEvent, id: string) => {
+  const handleRequestDelete = (e: React.MouseEvent, h: any) => {
     e.stopPropagation()
-    setDeletingId(id)
+    setDeleteError(null)
+    setConfirmDeleteOrder(h)
+  }
+
+  const handleConfirmDelete = async () => {
+    if (!confirmDeleteOrder || deletingId) return
+    const targetId = confirmDeleteOrder.id
+    setDeletingId(targetId)
+    setDeleteError(null)
     try {
-      await onDeleteHold(id)
+      await onDeleteHold(targetId)
+      setConfirmDeleteOrder(null)
+    } catch (err: any) {
+      setDeleteError(err?.message || 'Gagal menghapus draft transaksi. Silakan coba lagi.')
     } finally {
       setDeletingId(null)
     }
@@ -220,12 +247,16 @@ export default function HoldModal({
                           🖨️
                         </button>
                       )}
+                      {(onPrintKitchenTicket || onPrintHoldOrder) && (
+                        <span className="w-px h-6 bg-gray-200 mx-1" aria-hidden="true" />
+                      )}
                       <button
                         type="button"
-                        onClick={(e) => handleDelete(e, h.id)}
+                        onClick={(e) => handleRequestDelete(e, h)}
                         disabled={deletingId === h.id}
                         title="Hapus Draft"
-                        className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition cursor-pointer disabled:opacity-50"
+                        aria-label="Hapus Draft"
+                        className="min-w-[36px] min-h-[36px] flex items-center justify-center p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition cursor-pointer disabled:opacity-50"
                       >
                         🗑️
                       </button>
@@ -255,6 +286,93 @@ export default function HoldModal({
           </button>
         </div>
       </div>
+
+      {/* Nested Confirmation Dialog */}
+      {confirmDeleteOrder && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 backdrop-blur-[1px] p-4"
+          onClick={() => {
+            if (!deletingId) {
+              setConfirmDeleteOrder(null)
+              setDeleteError(null)
+            }
+          }}
+        >
+          <div
+            className="w-full max-w-sm bg-white rounded-2xl shadow-2xl border border-gray-100 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-full bg-red-50 border border-red-100 flex items-center justify-center text-lg shrink-0">
+                  🗑️
+                </div>
+                <div>
+                  <h4 className="font-bold text-gray-900 text-base">Hapus Transaksi Ditahan?</h4>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    Draft transaksi ini akan dihapus permanen dan tidak dapat dikembalikan.
+                  </p>
+                </div>
+              </div>
+
+              <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3 space-y-1.5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-mono text-[10px] bg-white text-slate-700 font-bold px-1.5 py-0.5 rounded border border-slate-200">
+                    #HLD-{(confirmDeleteOrder.id || '').slice(0, 6).toUpperCase()}
+                  </span>
+                  <span className="font-bold text-gray-900 text-sm truncate">
+                    {confirmDeleteOrder.customer_name || 'Walk-in'}
+                  </span>
+                  <span className="text-[10px] bg-indigo-100 text-indigo-700 font-semibold px-2 py-0.5 rounded-full">
+                    {confirmDeleteOrder.total_items || (confirmDeleteOrder.cart_json ? confirmDeleteOrder.cart_json.length : 0)} Item
+                  </span>
+                </div>
+                {confirmDeleteOrder.note && (
+                  <div className="text-xs text-gray-500 italic truncate">
+                    "{confirmDeleteOrder.note}"
+                  </div>
+                )}
+                <div className="flex items-center justify-between pt-1 border-t border-slate-200/60">
+                  <span className="text-[11px] text-gray-400">
+                    Ditahan: {formatDisplayDate(confirmDeleteOrder.created_at, 'time', timezone)}
+                  </span>
+                  <span className="text-sm font-extrabold text-indigo-950">
+                    Rp {Number(confirmDeleteOrder.grand_total || 0).toLocaleString('id-ID')}
+                  </span>
+                </div>
+              </div>
+
+              {deleteError && (
+                <div className="bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl px-3 py-2">
+                  {deleteError}
+                </div>
+              )}
+
+              <div className="flex items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={Boolean(deletingId)}
+                  onClick={() => {
+                    setConfirmDeleteOrder(null)
+                    setDeleteError(null)
+                  }}
+                  className="min-h-[44px] flex-1 px-4 py-2 border border-gray-300 hover:bg-gray-50 text-gray-700 font-semibold rounded-xl text-xs transition cursor-pointer disabled:opacity-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(deletingId)}
+                  onClick={handleConfirmDelete}
+                  className="min-h-[44px] flex-1 px-4 py-2 bg-red-600 hover:bg-red-700 text-white font-semibold rounded-xl text-xs transition cursor-pointer disabled:opacity-60"
+                >
+                  {deletingId ? 'Menghapus...' : 'Ya, Hapus Draft'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

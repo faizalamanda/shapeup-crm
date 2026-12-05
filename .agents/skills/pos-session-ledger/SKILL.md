@@ -1339,6 +1339,22 @@ Untuk mendukung heterogenitas printer kasir di lapangan (mulai dari printer Blue
     1. Menampilkan status `Diretur Penuh` / `Dibatalkan` (bukan `Lunas` / `Selesai` / `Tagihan telah lunas sepenuhnya`).
     2. Menyembunyikan tombol `Retur / Tukar Barang`, `Ajukan Retur / RMA`, banner pelunasan, dan tombol `Refund` tabel, serta mengecualikan baris tersebut dari tab `Belum Lunas` dan `Lunas`.
 
+---
+
+## 31. Konfirmasi Hapus Transaksi Ditahan (Hold POS) Anti-Salah Sentuh
+
+- **Zero 1-Tap Hard Delete (`app/pos/components/HoldModal.tsx`):**
+  - Tombol hapus (`🗑️`) pada daftar *Transaksi Ditahan* **DILARANG** langsung mengeksekusi penghapusan permanen ke `pos_held_orders`.
+  - Klik `🗑️` wajib membuka dialog konfirmasi in-app (`confirmDeleteOrder`) yang menampilkan ringkasan draft (`#HLD-...`, nama pelanggan, jumlah item, catatan bila ada, jam ditahan via `formatDisplayDate`, dan total nilai `Rp ...`) serta tombol sentuh `min-h-[44px]` (**Batal** dan **Ya, Hapus Draft**).
+- **Pemisah Visual Anti *Fat-Finger*:**
+  - Tombol cetak (`🍳` / `🖨️`) dan tombol hapus (`🗑️`) wajib dipisahkan secara visual dengan pembatas vertikal (`w-px h-6 bg-gray-200 mx-1`) dan area sentuh minimum `36x36px` (`min-w-[36px] min-h-[36px]`) untuk mencegah salah tekan di layar sentuh tablet.
+- **Kepatuhan `mobile-modal-ux` (Nested LIFO & Unconditional Hooks):**
+  - Dialog konfirmasi bersarang wajib mendaftarkan `useModalBackHandler(Boolean(confirmDeleteOrder), ...)` secara terpisah (diblokir saat mutasi `deletingId` sedang berjalan) sehingga tombol Back perangkat hanya menutup konfirmasi tanpa menutup modal daftar *Transaksi Ditahan*.
+  - Seluruh hooks (`useModalBackHandler`, `useState`, `useEffect`, `useMemo`) wajib dideklarasikan sebelum `if (!isOpen) return null`, disertai pembersihan state `confirmDeleteOrder` & `deleteError` saat `!isOpen`.
+- **Server-Validated Delete (`app/pos/components/POSWorkspace.tsx`):**
+  - `handleDeleteHoldOrder` wajib mengirim header `x-business-id` (jika tersedia), memverifikasi `res.ok` pada `POST /api/pos/hold` (`action: 'delete'`), melempar error ke UI dialog konfirmasi bila gagal, dan hanya menghapus item dari state `heldOrders` / `activeHoldId` setelah server mengonfirmasi penghapusan berhasil.
+
+
 
 
 
