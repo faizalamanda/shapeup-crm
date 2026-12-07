@@ -8,6 +8,14 @@ import { useUserContext } from '@/components/UserContext'
 import { useAccounts, Account } from '@/hooks/useAccounts'
 import { useSuppliers } from '@/hooks/useSuppliers'
 import { invalidateSuppliersCache } from '@/lib/services/supplierService'
+import { PurchaseTaxControls } from '@/components/PurchaseTaxControls'
+import {
+  BusinessTaxRate,
+  calculatePurchaseTaxes,
+  extractPurchaseTaxSummary,
+  TaxMode
+} from '@/lib/taxEngine'
+import { invalidateAccountingReportCache } from '@/app/accounting/utils'
 
 const STANDARD_CATEGORIES = [
   { key: 'marketing', name: 'Pemasaran & Promosi', code: '503100', icon: '📢', desc: 'Biaya iklan, sosmed, brosur, promo' },
@@ -68,6 +76,10 @@ export default function EditExpensePage() {
   const [formDescription, setFormDescription] = useState('')
   const [formVendorName, setFormVendorName] = useState('')
   const [formAttachmentUrl, setFormAttachmentUrl] = useState('')
+  const [availableTaxes, setAvailableTaxes] = useState<BusinessTaxRate[]>([])
+  const [formTaxIds, setFormTaxIds] = useState<string[]>([])
+  const [formTaxMode, setFormTaxMode] = useState<TaxMode>('exclusive')
+  const [formTaxCreditable, setFormTaxCreditable] = useState<boolean>(true)
 
   // Payment Terms States
   const [paymentStatus, setPaymentStatus] = useState<'paid' | 'unpaid' | 'partial'>('paid')
@@ -101,6 +113,33 @@ export default function EditExpensePage() {
     setMounted(true)
   }, [])
 
+  // Fetch business tax rates
+  useEffect(() => {
+    if (!activeBizId) return
+    let cancelled = false
+    fetch(`/api/taxes?business_id=${encodeURIComponent(activeBizId)}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(json => {
+        if (!cancelled && json?.taxes && Array.isArray(json.taxes)) {
+          setAvailableTaxes(json.taxes)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [activeBizId])
+
+  const expenseTaxCalc = useMemo(() => {
+    return calculatePurchaseTaxes({
+      baseAmount: parseFloat(formAmount) || 0,
+      availableTaxes,
+      selectedTaxIds: formTaxIds,
+      taxMode: formTaxMode,
+      taxCreditable: formTaxCreditable
+    })
+  }, [formAmount, availableTaxes, formTaxIds, formTaxMode, formTaxCreditable])
+
   // Close dropdowns on click outside
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -133,9 +172,10 @@ export default function EditExpensePage() {
         }
         if (cancelled) return
 
+        const taxSum = extractPurchaseTaxSummary(expData)
         setFormCategoryAccountId(expData.category_account_id || '')
         setFormPaymentAccountId(expData.payment_account_id || '')
-        setFormAmount(expData.amount?.toString() || '')
+        setFormAmount((expData.subtotal ?? expData.amount)?.toString() || '')
         setFormDate(expData.date || '')
         setFormDescription(expData.description || '')
         setFormVendorName(expData.vendor_name || '')
@@ -144,6 +184,9 @@ export default function EditExpensePage() {
         setPaymentStatus(expData.payment_status || 'paid')
         setDueDate(expData.due_date || '')
         setAmountPaid(expData.amount_paid?.toString() || '')
+        setFormTaxIds(taxSum.taxLines.map(l => l.tax_id).filter((id): id is string => Boolean(id)))
+        setFormTaxMode(taxSum.isInclusive ? 'inclusive' : 'exclusive')
+        setFormTaxCreditable(taxSum.isCreditable)
         setHasPayments(expData.payment_status === 'paid' || (expData.expense_payments && expData.expense_payments.length > 0))
       } catch (err: any) {
         if (!cancelled) {
@@ -343,12 +386,19 @@ export default function EditExpensePage() {
       return
     }
 
-    let numAmountPaid = numAmount
+    if (formTaxIds.length > 0 && expenseTaxCalc.rawGrandTotalBeforeClamp < 0) {
+      alert('Total potongan pajak tidak boleh melebihi total tagihan pengeluaran!')
+      return
+    }
+
+    const effectiveTotal = formTaxIds.length > 0 ? expenseTaxCalc.grandTotal : numAmount
+
+    let numAmountPaid = effectiveTotal
     if (paymentStatus === 'unpaid') {
       numAmountPaid = 0
     } else if (paymentStatus === 'partial') {
       const dp = parseFloat(amountPaid)
-      if (isNaN(dp) || dp <= 0 || dp >= numAmount) {
+      if (isNaN(dp) || dp <= 0 || dp >= effectiveTotal) {
         alert('Nominal DP harus bernilai lebih dari 0 dan kurang dari total nominal pengeluaran!')
         return
       }
@@ -371,7 +421,10 @@ export default function EditExpensePage() {
           attachment_url: formAttachmentUrl || null,
           payment_status: paymentStatus,
           due_date: paymentStatus !== 'paid' ? dueDate : null,
-          amount_paid: numAmountPaid
+          amount_paid: numAmountPaid,
+          tax_ids: formTaxIds,
+          tax_mode: formTaxMode,
+          tax_creditable: formTaxCreditable
         })
       })
 
@@ -379,6 +432,8 @@ export default function EditExpensePage() {
       if (!res.ok) {
         throw new Error(updatedData?.error || `Gagal memperbarui pengeluaran (Status: ${res.status})`)
       }
+
+      if (activeBizId) invalidateAccountingReportCache(activeBizId)
 
       // Optimistic cache update for instant read speed on /expenses
       if (activeBizId && updatedData) {
@@ -717,6 +772,23 @@ export default function EditExpensePage() {
               onChange={e => setFormAmount(e.target.value)}
             />
           </div>
+
+          {activeBizId && (
+            <PurchaseTaxControls
+              businessId={activeBizId}
+              availableTaxes={availableTaxes}
+              selectedTaxIds={formTaxIds}
+              taxMode={formTaxMode}
+              taxCreditable={formTaxCreditable}
+              taxCalc={expenseTaxCalc}
+              contextLabel="Pengeluaran"
+              disabled={hasPayments}
+              onChangeSelectedTaxIds={setFormTaxIds}
+              onChangeTaxMode={setFormTaxMode}
+              onChangeTaxCreditable={setFormTaxCreditable}
+              onTaxCreated={newTax => setAvailableTaxes(prev => [...prev, newTax])}
+            />
+          )}
 
           {/* Row 4: Status Pembayaran (Termin) */}
           <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 space-y-4">

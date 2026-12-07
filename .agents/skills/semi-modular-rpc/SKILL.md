@@ -85,5 +85,5 @@ await pushWebhookToAccurate(data);
 Dengan mematuhi pola ini, ShapeUp CRM mendapatkan **Performa In-Memory (Anti-Timeout)**, **Keamanan Transaksi (ACID)**, dan **Kemudahan Maintenance (Modular)** secara bersamaan.
 
 ## Implementasi Aktif di Codebase
-- **Purchases (`app/api/purchases/route.ts`):** `create_purchase_transaction_v1`
-- **Expenses (`lib/expenseLedger.ts` → `app/api/expenses/route.ts`):** `create_expense_transaction_v1` & `update_expense_transaction_v1` (menyatukan validasi/jurnal di `prepareExpenseLedgerData()` lalu mengeksekusi `transactions` + `journal_lines` + `expenses` + `expense_payments` dalam 1 RPC ACID dengan `FOR UPDATE` row lock saat edit).
+- **Purchases (`lib/purchaseLedger.ts` → `app/api/purchases/route.ts`):** `create_purchase_transaction_v1`, `update_purchase_transaction_v1`, & `delete_purchase_transaction_v1` (`preparePurchaseLedgerData()` mengisolasi WAC HPP dari PPN Masukan PKP `105100`, menghitung PPh potong `201200`, dan menyusun baris jurnal seimbang sebelum eksekusi ACID; diperbarui di `20261207090000_purchase_and_expense_tax_support.sql`).
+- **Expenses (`lib/expenseLedger.ts` → `app/api/expenses/route.ts`):** `create_expense_transaction_v1` & `update_expense_transaction_v1` (menyatukan validasi, pajak opsional `105100`/`201200`, & jurnal di `prepareExpenseLedgerData()` lalu mengeksekusi `transactions` + `journal_lines` + `expenses` + `expense_payments` dalam 1 RPC ACID dengan `FOR UPDATE` row lock saat edit).

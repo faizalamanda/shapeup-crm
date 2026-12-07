@@ -2,6 +2,7 @@
 import { useState, useEffect, useMemo } from 'react'
 import { supabase } from '@/lib/supabase'
 import { FullScreenModal } from '@/components/ui/FullScreenModal'
+import { extractPurchaseTaxSummary } from '@/lib/taxEngine'
 
 type Account = {
   id: string
@@ -34,6 +35,10 @@ type Purchase = {
   payment_status: 'unpaid' | 'partial' | 'paid'
   items_json: PurchaseItem[]
   attachment_url: string | null
+  tax_mode?: string | null
+  tax_creditable?: boolean | null
+  tax_total?: number | null
+  tax_lines?: any[] | null
   created_at?: string
   suppliers?: { id: string; name: string } | null
 }
@@ -204,6 +209,7 @@ export function PurchaseDetailModal({ purchase, accounts, onClose, onEdit }: Pur
 
   const items = Array.isArray(purchase.items_json) ? purchase.items_json : []
   const outstandingAmount = Math.max(0, purchase.grand_total - purchase.amount_paid)
+  const taxSummary = extractPurchaseTaxSummary(purchase)
 
   const modalFooter = (
     <div className="flex justify-end gap-2 w-full">
@@ -583,6 +589,24 @@ export function PurchaseDetailModal({ purchase, accounts, onClose, onEdit }: Pur
               <span>Biaya Lainnya</span>
               <span className="text-slate-700">{formatIDR(purchase.other_fees)}</span>
             </div>
+            {taxSummary.hasTax && taxSummary.taxLines.map((tl, i) => (
+              <div
+                key={`${tl.tax_id || tl.name}-${i}`}
+                className={`flex justify-between items-center text-[10px] font-bold uppercase ${
+                  tl.tax_type === 'withholding_tax' ? 'text-amber-600' : 'text-blue-600'
+                }`}
+              >
+                <span>
+                  {tl.name} ({tl.rate}%)
+                  {tl.tax_type === 'sales_tax' ? (tl.is_creditable ? ' • PKP' : ' • Non-PKP') : ' • Potong'}
+                </span>
+                <span>
+                  {tl.tax_type === 'withholding_tax'
+                    ? `-${formatIDR(tl.tax_amount)}`
+                    : (tl.is_inclusive ? `Inkl. ${formatIDR(tl.tax_amount)}` : `+${formatIDR(tl.tax_amount)}`)}
+                </span>
+              </div>
+            ))}
             <div className="flex justify-between items-center text-[10px] font-bold uppercase text-slate-400 border-t border-slate-100 pt-2 mt-2">
               <span>Total Tagihan</span>
               <span className="text-slate-850 font-black">{formatIDR(purchase.grand_total)}</span>

@@ -1,12 +1,20 @@
 import { SupabaseClient } from '@supabase/supabase-js'
 import { getAdminSupabase } from '@/lib/supabaseServer'
+import {
+  BusinessTaxRate,
+  calculatePurchaseTaxes,
+  PurchaseTaxLineSnapshot,
+  TaxMode,
+  validateBalancedJournalLines
+} from '@/lib/taxEngine'
+import { getOrSeedBusinessTaxes } from '@/lib/taxServerHelper'
 import { formatTransactionDate } from '@/lib/timeUtils'
 import { isUuid } from '@/lib/utils'
 
 const expenseAccountCache: Record<string, Record<string, string>> = {}
 
 /**
- * Ensures default expense and inventory adjustment accounts are created for a business.
+ * Ensures default expense, CAPEX, inventory, payable, and tax accounts are created for a business.
  * Returns a mapping of account codes to their UUIDs.
  */
 export async function ensureExpenseAccounts(
@@ -14,27 +22,29 @@ export async function ensureExpenseAccounts(
   supabase: SupabaseClient
 ): Promise<Record<string, string>> {
   let accountMap = expenseAccountCache[businessId]
-  if (accountMap) {
+  if (accountMap && accountMap['105100'] && accountMap['201200']) {
     return accountMap
   }
 
   const defaultAccounts = [
-    { code: '201000', name: 'Hutang Usaha', type: 'LIABILITY', business_id: businessId },
-    { code: '201100', name: 'Hutang Gaji & Upah', type: 'LIABILITY', business_id: businessId },
-    { code: '502000', name: 'Penyesuaian Persediaan', type: 'EXPENSE', business_id: businessId },
-    { code: '503000', name: 'Beban Operasional', type: 'EXPENSE', business_id: businessId },
-    { code: '102000', name: 'Persediaan Barang', type: 'ASSET', business_id: businessId },
-    { code: '503100', name: 'Beban Pemasaran & Promosi', type: 'EXPENSE', business_id: businessId },
-    { code: '503200', name: 'Beban Utilitas (Listrik/Air/Internet)', type: 'EXPENSE', business_id: businessId },
-    { code: '503300', name: 'Beban Gaji & Upah', type: 'EXPENSE', business_id: businessId },
-    { code: '503400', name: 'Beban Perlengkapan Kantor / ATK', type: 'EXPENSE', business_id: businessId },
-    { code: '503500', name: 'Beban Transportasi & Perjalanan Dinas', type: 'EXPENSE', business_id: businessId },
-    { code: '503600', name: 'Beban Sewa Tempat', type: 'EXPENSE', business_id: businessId },
-    { code: '503700', name: 'Beban Pemeliharaan & Perbaikan', type: 'EXPENSE', business_id: businessId },
-    { code: '503800', name: 'Beban Pajak & Perizinan', type: 'EXPENSE', business_id: businessId },
-    { code: '503900', name: 'Beban Konsumsi & Hiburan', type: 'EXPENSE', business_id: businessId },
-    { code: '504000', name: 'Beban Bunga & Administrasi Bank', type: 'EXPENSE', business_id: businessId },
-    { code: '120000', name: 'Peralatan & Inventaris Kantor', type: 'ASSET', business_id: businessId }
+    { code: '105100', name: 'Pajak Dibayar di Muka (PPN Masukan / PPh 23)', type: 'ASSET', sub_type: 'current_assets', business_id: businessId },
+    { code: '201000', name: 'Hutang Usaha', type: 'LIABILITY', sub_type: 'payable', business_id: businessId },
+    { code: '201100', name: 'Hutang Gaji & Upah', type: 'LIABILITY', sub_type: 'payable', business_id: businessId },
+    { code: '201200', name: 'Hutang Pajak (PPN/PPh)', type: 'LIABILITY', sub_type: 'current_liabilities', business_id: businessId },
+    { code: '502000', name: 'Penyesuaian Persediaan', type: 'EXPENSE', sub_type: 'expense', business_id: businessId },
+    { code: '503000', name: 'Beban Operasional', type: 'EXPENSE', sub_type: 'expense', business_id: businessId },
+    { code: '102000', name: 'Persediaan Barang', type: 'ASSET', sub_type: 'current_assets', business_id: businessId },
+    { code: '503100', name: 'Beban Pemasaran & Promosi', type: 'EXPENSE', sub_type: 'expense', business_id: businessId },
+    { code: '503200', name: 'Beban Utilitas (Listrik/Air/Internet)', type: 'EXPENSE', sub_type: 'expense', business_id: businessId },
+    { code: '503300', name: 'Beban Gaji & Upah', type: 'EXPENSE', sub_type: 'expense', business_id: businessId },
+    { code: '503400', name: 'Beban Perlengkapan Kantor / ATK', type: 'EXPENSE', sub_type: 'expense', business_id: businessId },
+    { code: '503500', name: 'Beban Transportasi & Perjalanan Dinas', type: 'EXPENSE', sub_type: 'expense', business_id: businessId },
+    { code: '503600', name: 'Beban Sewa Tempat', type: 'EXPENSE', sub_type: 'expense', business_id: businessId },
+    { code: '503700', name: 'Beban Pemeliharaan & Perbaikan', type: 'EXPENSE', sub_type: 'expense', business_id: businessId },
+    { code: '503800', name: 'Beban Pajak & Perizinan', type: 'EXPENSE', sub_type: 'expense', business_id: businessId },
+    { code: '503900', name: 'Beban Konsumsi & Hiburan', type: 'EXPENSE', sub_type: 'expense', business_id: businessId },
+    { code: '504000', name: 'Beban Bunga & Administrasi Bank', type: 'EXPENSE', sub_type: 'interest', business_id: businessId },
+    { code: '120000', name: 'Peralatan & Inventaris Kantor', type: 'ASSET', sub_type: 'fixed_assets', business_id: businessId }
   ]
 
   // Fetch existing accounts for this business
@@ -50,12 +60,7 @@ export async function ensureExpenseAccounts(
   const existingCodes = existingAccounts ? existingAccounts.map(a => a.code) : []
   const accountsToCreate = defaultAccounts.filter(a => !existingCodes.includes(a.code))
 
-  const targetCodes = [
-    '201000', '201100', '502000', '503000', '102000',
-    '503100', '503200', '503300', '503400',
-    '503500', '503600', '503700', '503800',
-    '503900', '504000', '120000'
-  ]
+  const targetCodes = defaultAccounts.map(a => a.code)
 
   if (accountsToCreate.length > 0) {
     let { error: insAccErr } = await supabase.from('accounts').insert(accountsToCreate)
@@ -133,6 +138,9 @@ export type ExpenseLedgerInput = {
   payment_status?: unknown
   due_date?: unknown
   amount_paid?: unknown
+  tax_ids?: unknown
+  tax_mode?: unknown
+  tax_creditable?: unknown
 }
 
 export type ExpenseJournalLine = {
@@ -147,6 +155,11 @@ export type PreparedExpenseLedger = {
   payment_account_id: string
   payment_method_account_id: string | null
   amount: number
+  subtotal: number
+  tax_mode: TaxMode
+  tax_creditable: boolean
+  tax_total: number
+  tax_lines: PurchaseTaxLineSnapshot[]
   date: string
   tx_date: string
   tx_description: string
@@ -161,7 +174,7 @@ export type PreparedExpenseLedger = {
 }
 
 /**
- * Centralized validation, COA resolution, and balancing journal line builder
+ * Centralized validation, COA resolution, optional input/withholding tax math, and balancing journal line builder
  * for expense creation, editing, and bulk import.
  */
 export async function prepareExpenseLedgerData(
@@ -181,8 +194,8 @@ export async function prepareExpenseLedgerData(
     return { ok: false, error: 'Missing required fields', status: 400 }
   }
 
-  const numAmount = parseFloat(String(input.amount))
-  if (isNaN(numAmount) || numAmount < 0) {
+  const rawInputAmount = parseFloat(String(input.amount))
+  if (isNaN(rawInputAmount) || rawInputAmount < 0) {
     return { ok: false, error: 'Invalid amount', status: 400 }
   }
 
@@ -194,23 +207,88 @@ export async function prepareExpenseLedgerData(
     return { ok: false, error: 'Missing payment account for paid/partial expense', status: 400 }
   }
 
+  const selectedTaxIds = Array.isArray(input.tax_ids)
+    ? Array.from(new Set(input.tax_ids.filter((id): id is string => isUuid(id))))
+    : []
+  const taxMode: TaxMode = input.tax_mode === 'inclusive' ? 'inclusive' : 'exclusive'
+  const taxCreditable = input.tax_creditable !== false
+
+  let costDebitAmount = rawInputAmount
+  let netPayableAmount = rawInputAmount
+  let subtotalAmount = Math.round(rawInputAmount)
+  let creditableVatAmount = 0
+  let withholdingAmount = 0
+  let netTaxTotal = 0
+  let stampedTaxLines: PurchaseTaxLineSnapshot[] = []
+  let resolvedAccountMap: Record<string, string> | null = null
+
+  if (selectedTaxIds.length > 0) {
+    const [accountMap, availableTaxes] = await Promise.all([
+      ensureExpenseAccounts(businessId, supabase),
+      getOrSeedBusinessTaxes(businessId, supabase)
+    ])
+    resolvedAccountMap = accountMap
+
+    const taxCalc = calculatePurchaseTaxes({
+      baseAmount: rawInputAmount,
+      availableTaxes,
+      selectedTaxIds,
+      taxMode,
+      taxCreditable
+    })
+
+    if (taxCalc.rawGrandTotalBeforeClamp < 0) {
+      return {
+        ok: false,
+        error: 'Total potongan pajak tidak boleh melebihi total tagihan pengeluaran.',
+        status: 400
+      }
+    }
+
+    const accPrepaidTax = accountMap['105100']
+    const accTaxPayable = accountMap['201200']
+
+    if (taxCalc.creditableInputVatTotal > 0 && !accPrepaidTax) {
+      return { ok: false, error: 'Akun Pajak Dibayar di Muka (105100) belum tersedia.', status: 500 }
+    }
+    if (taxCalc.withholdingTaxTotal > 0 && !accTaxPayable) {
+      return { ok: false, error: 'Akun Hutang Pajak (201200) belum tersedia.', status: 500 }
+    }
+
+    costDebitAmount = taxCalc.costBaseTotal
+    netPayableAmount = taxCalc.grandTotal
+    subtotalAmount = taxCalc.grossBase
+    creditableVatAmount = taxCalc.creditableInputVatTotal
+    withholdingAmount = taxCalc.withholdingTaxTotal
+    netTaxTotal = taxCalc.netTaxTotal
+    stampedTaxLines = taxCalc.taxLines.map(line => ({
+      ...line,
+      account_id:
+        line.tax_type === 'withholding_tax'
+          ? (accTaxPayable || null)
+          : (line.is_creditable ? (accPrepaidTax || null) : null)
+    }))
+  }
+
   const numAmountPaid =
     status === 'paid'
-      ? numAmount
+      ? netPayableAmount
       : status === 'unpaid'
         ? 0
-        : parseFloat(String(input.amount_paid ?? 0))
+        : (selectedTaxIds.length > 0
+            ? Math.round(parseFloat(String(input.amount_paid ?? 0)))
+            : parseFloat(String(input.amount_paid ?? 0)))
 
-  if (isNaN(numAmountPaid) || numAmountPaid < 0 || numAmountPaid > numAmount) {
+  if (isNaN(numAmountPaid) || numAmountPaid < 0 || numAmountPaid > netPayableAmount) {
     return { ok: false, error: 'Invalid amount paid', status: 400 }
   }
 
-  const numOutstanding = numAmount - numAmountPaid
+  const numOutstanding = netPayableAmount - numAmountPaid
 
   // Only resolve Hutang Usaha (201000) when there is an outstanding/unpaid balance
-  let hutangAccountId = preloadedHutangAccountId
+  let hutangAccountId = preloadedHutangAccountId || resolvedAccountMap?.['201000']
   if ((numOutstanding > 0 || status === 'unpaid') && !hutangAccountId) {
-    const accountMap = await ensureExpenseAccounts(businessId, supabase)
+    const accountMap = resolvedAccountMap || (await ensureExpenseAccounts(businessId, supabase))
     hutangAccountId = accountMap['201000']
   }
 
@@ -227,13 +305,30 @@ export async function prepareExpenseLedgerData(
     ? input.due_date.trim()
     : null
 
-  const journalLines: ExpenseJournalLine[] = [
-    {
+  const journalLines: ExpenseJournalLine[] = []
+  if (costDebitAmount > 0 || selectedTaxIds.length === 0) {
+    journalLines.push({
       account_id: categoryAccountId,
-      debit: numAmount,
+      debit: costDebitAmount,
       credit: 0
-    }
-  ]
+    })
+  }
+
+  if (creditableVatAmount > 0 && resolvedAccountMap?.['105100']) {
+    journalLines.push({
+      account_id: resolvedAccountMap['105100'],
+      debit: creditableVatAmount,
+      credit: 0
+    })
+  }
+
+  if (withholdingAmount > 0 && resolvedAccountMap?.['201200']) {
+    journalLines.push({
+      account_id: resolvedAccountMap['201200'],
+      debit: 0,
+      credit: withholdingAmount
+    })
+  }
 
   if (numAmountPaid > 0 && paymentAccountId) {
     journalLines.push({
@@ -251,6 +346,17 @@ export async function prepareExpenseLedgerData(
     })
   }
 
+  if (selectedTaxIds.length > 0) {
+    const check = validateBalancedJournalLines(journalLines)
+    if (!check.balanced) {
+      return {
+        ok: false,
+        error: `Jurnal pengeluaran tidak seimbang (selisih Rp ${check.diff})`,
+        status: 500
+      }
+    }
+  }
+
   return {
     ok: true,
     data: {
@@ -258,7 +364,12 @@ export async function prepareExpenseLedgerData(
       category_account_id: categoryAccountId,
       payment_account_id: status !== 'unpaid' && paymentAccountId ? paymentAccountId : (hutangAccountId as string),
       payment_method_account_id: paymentAccountId,
-      amount: numAmount,
+      amount: netPayableAmount,
+      subtotal: subtotalAmount,
+      tax_mode: taxMode,
+      tax_creditable: taxCreditable,
+      tax_total: netTaxTotal,
+      tax_lines: stampedTaxLines,
       date: dateStr,
       tx_date: formatTransactionDate(dateStr),
       tx_description: `Pengeluaran: ${descriptionStr || 'Operasional'}`,

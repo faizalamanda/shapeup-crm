@@ -381,3 +381,249 @@ export function validateBalancedJournalLines(
   }
 }
 
+export interface PurchaseTaxLineSnapshot extends InvoiceTaxLineSnapshot {
+  is_creditable: boolean
+}
+
+export interface PurchaseTaxCalculationResult {
+  grossBase: number
+  dppAmount: number
+  inputVatTotal: number
+  creditableInputVatTotal: number
+  capitalizedInputVatTotal: number
+  withholdingTaxTotal: number
+  netTaxTotal: number
+  otherFees: number
+  costBaseTotal: number
+  rawGrandTotalBeforeClamp: number
+  grandTotal: number
+  isInclusive: boolean
+  isCreditable: boolean
+  taxLines: PurchaseTaxLineSnapshot[]
+}
+
+/**
+ * Pure Purchase / Vendor Bill Tax Calculator (Zero DB / React dependencies).
+ * Direction vs Sales Invoice:
+ * - sales_tax (e.g. PPN 11%): Input VAT -> Dr 105100 if isCreditable (PKP), or capitalized into Cost/Inventory (102000 / 503xxx) if !isCreditable (Non-PKP).
+ * - withholding_tax (e.g. PPh 23 2% / PPh 4(2) 10%): We withhold from vendor -> Cr 201200 Hutang Pajak, reducing net payable to vendor.
+ */
+export function calculatePurchaseTaxes(params: {
+  baseAmount: number
+  availableTaxes: BusinessTaxRate[]
+  selectedTaxIds?: string[]
+  taxMode?: TaxMode
+  taxCreditable?: boolean
+  otherFees?: number
+}): PurchaseTaxCalculationResult {
+  const {
+    baseAmount,
+    availableTaxes,
+    selectedTaxIds = [],
+    taxMode = 'exclusive',
+    taxCreditable = true,
+    otherFees = 0
+  } = params
+
+  const grossBase = Math.max(0, Math.round(Number(baseAmount) || 0))
+  const cleanOtherFees = Math.max(0, Math.round(Number(otherFees) || 0))
+  const isInclusive = taxMode === 'inclusive'
+  const isCreditable = taxCreditable !== false
+
+  const taxById = new Map<string, BusinessTaxRate>()
+  for (const t of availableTaxes || []) {
+    if (t && t.id) taxById.set(t.id, t)
+  }
+
+  const uniqueIds = Array.from(new Set((selectedTaxIds || []).filter(Boolean)))
+  const appliedTaxes = uniqueIds
+    .map(id => taxById.get(id))
+    .filter((t): t is BusinessTaxRate => Boolean(t && Number(t.rate) >= 0))
+
+  const salesTaxes = appliedTaxes.filter(t => t.tax_type === 'sales_tax')
+  const withholdingTaxes = appliedTaxes.filter(t => t.tax_type === 'withholding_tax')
+
+  const taxLines: PurchaseTaxLineSnapshot[] = []
+  let dppAmount = grossBase
+
+  if (isInclusive && salesTaxes.length > 0 && grossBase > 0) {
+    const totalSalesRate = salesTaxes.reduce((sum, t) => sum + (Number(t.rate) || 0), 0)
+    if (totalSalesRate > 0) {
+      dppAmount = Math.round(grossBase / (1 + totalSalesRate / 100))
+      const totalIncTax = Math.max(0, grossBase - dppAmount)
+
+      const allocations = salesTaxes.map(t => ({
+        tax: t,
+        amount: Math.round((totalIncTax * (Number(t.rate) || 0)) / totalSalesRate)
+      }))
+      const allocatedSum = allocations.reduce((s, a) => s + a.amount, 0)
+      const remainder = totalIncTax - allocatedSum
+      if (remainder !== 0 && allocations.length > 0) {
+        let targetIdx = 0
+        for (let i = 1; i < allocations.length; i++) {
+          if (Number(allocations[i].tax.rate) > Number(allocations[targetIdx].tax.rate)) {
+            targetIdx = i
+          }
+        }
+        allocations[targetIdx].amount += remainder
+      }
+
+      for (const alloc of allocations) {
+        taxLines.push({
+          tax_id: alloc.tax.id || null,
+          name: alloc.tax.name,
+          short_code: alloc.tax.short_code || alloc.tax.name,
+          rate: Number(alloc.tax.rate) || 0,
+          tax_type: 'sales_tax',
+          is_inclusive: true,
+          is_creditable: isCreditable,
+          taxable_amount: dppAmount,
+          tax_amount: alloc.amount,
+          // Account ID resolved explicitly on server to avoid copying sales-side 201200/105100 direction
+          account_id: null
+        })
+      }
+    }
+  } else if (salesTaxes.length > 0 && grossBase > 0) {
+    for (const tax of salesTaxes) {
+      const taxAmt = Math.round((dppAmount * (Number(tax.rate) || 0)) / 100)
+      taxLines.push({
+        tax_id: tax.id || null,
+        name: tax.name,
+        short_code: tax.short_code || tax.name,
+        rate: Number(tax.rate) || 0,
+        tax_type: 'sales_tax',
+        is_inclusive: false,
+        is_creditable: isCreditable,
+        taxable_amount: dppAmount,
+        tax_amount: taxAmt,
+        account_id: null
+      })
+    }
+  }
+
+  for (const wTax of withholdingTaxes) {
+    const wAmt = grossBase > 0 ? Math.round((dppAmount * (Number(wTax.rate) || 0)) / 100) : 0
+    taxLines.push({
+      tax_id: wTax.id || null,
+      name: wTax.name,
+      short_code: wTax.short_code || wTax.name,
+      rate: Number(wTax.rate) || 0,
+      tax_type: 'withholding_tax',
+      is_inclusive: false,
+      is_creditable: false,
+      taxable_amount: dppAmount,
+      tax_amount: wAmt,
+      account_id: null
+    })
+  }
+
+  const inputVatTotal = taxLines
+    .filter(l => l.tax_type === 'sales_tax')
+    .reduce((sum, l) => sum + l.tax_amount, 0)
+  const withholdingTaxTotal = taxLines
+    .filter(l => l.tax_type === 'withholding_tax')
+    .reduce((sum, l) => sum + l.tax_amount, 0)
+
+  const creditableInputVatTotal = isCreditable ? inputVatTotal : 0
+  const capitalizedInputVatTotal = isCreditable ? 0 : inputVatTotal
+  const netTaxTotal = inputVatTotal - withholdingTaxTotal
+  const costBaseTotal = dppAmount + capitalizedInputVatTotal + cleanOtherFees
+  const rawGrandTotalBeforeClamp = dppAmount + cleanOtherFees + inputVatTotal - withholdingTaxTotal
+  const grandTotal = Math.max(0, Math.round(rawGrandTotalBeforeClamp))
+
+  return {
+    grossBase,
+    dppAmount,
+    inputVatTotal,
+    creditableInputVatTotal,
+    capitalizedInputVatTotal,
+    withholdingTaxTotal,
+    netTaxTotal,
+    otherFees: cleanOtherFees,
+    costBaseTotal,
+    rawGrandTotalBeforeClamp: Math.round(rawGrandTotalBeforeClamp),
+    grandTotal,
+    isInclusive,
+    isCreditable,
+    taxLines
+  }
+}
+
+export interface ExtractedPurchaseTaxSummary {
+  taxLines: PurchaseTaxLineSnapshot[]
+  inputVatTotal: number
+  creditableInputVatTotal: number
+  capitalizedInputVatTotal: number
+  withholdingTaxTotal: number
+  netTaxTotal: number
+  isInclusive: boolean
+  isCreditable: boolean
+  hasTax: boolean
+}
+
+/**
+ * Safely extracts tax metadata from a purchases or expenses row (graceful fallback on legacy rows).
+ */
+export function extractPurchaseTaxSummary(record: any): ExtractedPurchaseTaxSummary {
+  const isCreditable = record?.tax_creditable !== false
+  const isInclusive = record?.tax_mode === 'inclusive'
+  const rawLines = Array.isArray(record?.tax_lines) ? record.tax_lines : []
+
+  const taxLines: PurchaseTaxLineSnapshot[] = rawLines
+    .filter((l: any) => l && (l.tax_amount !== undefined || l.total !== undefined))
+    .map((l: any) => {
+      const taxType: TaxType = l.tax_type === 'withholding_tax' ? 'withholding_tax' : 'sales_tax'
+      const rawAmount = l.tax_amount !== undefined ? l.tax_amount : l.total
+      return {
+        tax_id: l.tax_id || null,
+        name: String(l.name || l.label || l.rate_code || 'Pajak'),
+        short_code: String(l.short_code || l.rate_code || l.label || l.name || 'TAX'),
+        rate: Number(l.rate ?? l.rate_percent ?? 0) || 0,
+        tax_type: taxType,
+        is_inclusive: Boolean(l.is_inclusive ?? isInclusive),
+        is_creditable: taxType === 'sales_tax' ? (l.is_creditable !== undefined ? Boolean(l.is_creditable) : isCreditable) : false,
+        taxable_amount: Math.round(Number(l.taxable_amount || 0) || 0),
+        tax_amount: Math.round(Number(rawAmount || 0) || 0),
+        account_id: l.account_id || null
+      }
+    })
+
+  if (taxLines.length > 0) {
+    const inputVatTotal = taxLines
+      .filter(l => l.tax_type === 'sales_tax')
+      .reduce((sum, l) => sum + l.tax_amount, 0)
+    const creditableInputVatTotal = taxLines
+      .filter(l => l.tax_type === 'sales_tax' && l.is_creditable)
+      .reduce((sum, l) => sum + l.tax_amount, 0)
+    const capitalizedInputVatTotal = inputVatTotal - creditableInputVatTotal
+    const withholdingTaxTotal = taxLines
+      .filter(l => l.tax_type === 'withholding_tax')
+      .reduce((sum, l) => sum + l.tax_amount, 0)
+
+    return {
+      taxLines,
+      inputVatTotal,
+      creditableInputVatTotal,
+      capitalizedInputVatTotal,
+      withholdingTaxTotal,
+      netTaxTotal: inputVatTotal - withholdingTaxTotal,
+      isInclusive,
+      isCreditable,
+      hasTax: inputVatTotal > 0 || withholdingTaxTotal > 0 || taxLines.length > 0
+    }
+  }
+
+  return {
+    taxLines: [],
+    inputVatTotal: 0,
+    creditableInputVatTotal: 0,
+    capitalizedInputVatTotal: 0,
+    withholdingTaxTotal: 0,
+    netTaxTotal: 0,
+    isInclusive,
+    isCreditable,
+    hasTax: false
+  }
+}
+

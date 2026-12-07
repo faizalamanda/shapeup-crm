@@ -8,21 +8,27 @@ Sebelumnya, pembuatan dan pembaruan pengeluaran di `app/api/expenses/route.ts` d
 
 ## Standar Arsitektur Terkini
 
-### 1. Single Source of Truth di `lib/expenseLedger.ts`
-Seluruh endpoint pengeluaran (`POST /api/expenses`, `PUT /api/expenses`, `POST /api/expenses/bulk`) wajib menggunakan modul `lib/expenseLedger.ts`:
+### 1. Single Source of Truth di `lib/expenseLedger.ts` & `lib/purchaseLedger.ts`
+Seluruh endpoint pengeluaran (`POST /api/expenses`, `PUT /api/expenses`, `POST /api/expenses/bulk`) wajib menggunakan modul `lib/expenseLedger.ts`, dan seluruh endpoint pembelian (`POST /api/purchases`, `PUT /api/purchases`) wajib menggunakan `lib/purchaseLedger.ts`:
+- `ensureExpenseAccounts()`: menyediakan akun standar termasuk `105100` (`current_assets`) dan `201200` (`current_liabilities`).
 - `prepareExpenseLedgerData(input, businessId, supabase, preloadedHutangAccountId?)`:
   - Sanitasi UUID (`isUuid()`).
   - Validasi nominal, status (`paid` | `unpaid` | `partial`), dan `amount_paid`.
+  - Mendukung pajak opsional (`tax_ids`, `tax_mode`, `tax_creditable`) melalui `calculatePurchaseTaxes()` (PPN Masukan `Dr 105100` PKP atau dikapitalisasi ke biaya untuk Non-PKP, serta PPh Potong Vendor `Cr 201200` yang mengurangi net tagihan `expenses.amount`) dan memvalidasi keseimbangan jurnal (`validateBalancedJournalLines()`). Ketika `tax_ids` kosong, 0 query tambahan ke `business_taxes`.
   - Format tanggal transaksi via `formatTransactionDate(date)`.
   - Resolusi akun Hutang Usaha (`201000`) via `ensureExpenseAccounts()` **hanya jika** `numOutstanding > 0` atau `status === 'unpaid'`.
-  - Penyusunan array `journal_lines` (Debit kategori, Credit akun bayar jika `amount_paid > 0`, Credit `201000` jika `outstanding_amount > 0`).
+  - Penyusunan array `journal_lines` (Debit kategori + opsional Debit `105100`, Credit opsional `201200`, Credit akun bayar jika `amount_paid > 0`, Credit `201000` jika `outstanding_amount > 0`).
+- `preparePurchaseLedgerData(input, businessId, supabase)` (`lib/purchaseLedger.ts`):
+  - Mengisolasi basis WAC HPP (`102000` Persediaan & `stock_moves.net_cost`) dari PPN Masukan yang dapat dikreditkan (`105100`), sementara mengkapitalisasi PPN ke HPP/Biaya untuk Non-PKP (`tax_creditable = false`), dengan alokasi pembulatan 1 rupiah sehingga subledger stok sama persis dengan Buku Besar `102000`.
 - `createExpenseWithLedger(businessId, input, supabaseAdmin)` → memanggil RPC `create_expense_transaction_v1`.
 - `updateExpenseWithLedger(businessId, expenseId, input, supabaseAdmin)` → memanggil RPC `update_expense_transaction_v1`.
 
-### 2. PostgreSQL Semi-Modular ACID RPC (`20261117103500_expense_transaction_rpc.sql`)
-- **`create_expense_transaction_v1(payload jsonb)`** & **`update_expense_transaction_v1(payload jsonb)`**:
+### 2. PostgreSQL Semi-Modular ACID RPC (`20261117103500` & `20261207090000`)
+- **`create_expense_transaction_v1(payload jsonb)`**, **`update_expense_transaction_v1(payload jsonb)`**, **`create_purchase_transaction_v1(payload jsonb)`**, & **`update_purchase_transaction_v1(payload jsonb)`**:
   - `SECURITY DEFINER` + `SET search_path = public` + Tenant Ownership/Staff Guard (`AGENTS.md` §14).
-  - `update_expense_transaction_v1` mengunci baris `expenses` dengan `FOR UPDATE`, menolak status `paid` (`EXPENSE_ALREADY_PAID`) atau yang sudah memiliki cicilan di `expense_payments` (`EXPENSE_HAS_PAYMENTS`), lalu memperbarui `transactions`, membangun ulang `journal_lines`, dan memperbarui `expenses` dalam 1 blok transaksi ACID.
+  - Menyimpan kolom pajak opsional (`subtotal`, `tax_mode`, `tax_creditable`, `tax_total`, `tax_lines`) dengan `COALESCE` fallback agar pemanggil lama tetap kompatibel 100%.
+  - `update_expense_transaction_v1` mengunci baris `expenses` dengan `FOR UPDATE`, menolak status `paid` (`EXPENSE_ALREADY_PAID`) atau yang sudah memiliki cicilan di `expense_payments` (`EXPENSE_HAS_PAYMENTS`), memperbarui `transactions` & `expenses`, membangun ulang `journal_lines`, serta menyisipkan baris `expense_payments` awal jika berubah dari `unpaid` menjadi `paid`/`partial`.
+  - `get_cash_flow_summary` menggunakan `LEFT JOIN LATERAL (... LIMIT 1)` pada `ops_suppliers_q` agar pembelian berpajak multi-debit tidak terhitung ganda, serta menggabungkan `expense_payments` CAPEX di `inv_outflows_q`.
 
 ### 3. API Route & Frontend Standards
 - `app/api/expenses/route.ts` dan `app/api/expenses/bulk/route.ts` wajib menggunakan `getApiContext({ req, requestedBusinessId })`, `try...catch` saat `req.json()`, dan `isUuid()` untuk parameter ID.

@@ -130,13 +130,32 @@ Dokumen ini mendefinisikan standar arsitektur **Tahap 1 (Pondasi Pajak & EBITDA)
 
 ---
 
-## 8. Roadmap Tahap 4 — Ekspansi Ekosistem & Integrasi
+## 8. Implementasi Tahap 4A — Pajak Pembelian & Tagihan Vendor (`/purchases` & `/expenses`)
+
+1. **Migrasi Database & Perbaikan Arus Kas ([20261207090000_purchase_and_expense_tax_support.sql](file:///home/faiz-jazuli/shapeup-crm/supabase/migrations/20261207090000_purchase_and_expense_tax_support.sql)):**
+   - Menambahkan kolom opsional *backward-compatible* ke `public.purchases` (`tax_mode`, `tax_creditable`, `tax_total`, `tax_lines`) dan `public.expenses` (`subtotal`, `tax_mode`, `tax_creditable`, `tax_total`, `tax_lines`) dengan default aman (`exclusive`, `true`, `0`, `'[]'::jsonb`).
+   - Memperbarui Semi-Modular ACID RPC (`create_purchase_transaction_v1`, `update_purchase_transaction_v1`, `create_expense_transaction_v1`, `update_expense_transaction_v1`) beserta paritas insert log `expense_payments` saat edit `unpaid` $\rightarrow$ `paid`/`partial`.
+   - Memperbaiki `get_cash_flow_summary`: `ops_suppliers_q` memakai `LEFT JOIN LATERAL (... LIMIT 1)` (mencegah duplikasi baris saat pembelian memiliki multi-debit `102000` + `105100`), dan `inv_outflows_q` menyertakan pembayaran aset tetap CAPEX dari `expense_payments`.
+2. **Pure Engine & Modular Purchase/Expense Ledger:**
+   - [lib/taxEngine.ts](file:///home/faiz-jazuli/shapeup-crm/lib/taxEngine.ts): `calculatePurchaseTaxes()` & `extractPurchaseTaxSummary()` dengan pembulatan IDR nol-desimal dan pemisah `costBaseTotal` (dasar HPP/beban) vs `creditableInputVatTotal` (`105100`) vs `withholdingTaxTotal` (`201200`) vs `grandTotal` (net payable ke pemasok).
+   - **Modul Baru [lib/purchaseLedger.ts](file:///home/faiz-jazuli/shapeup-crm/lib/purchaseLedger.ts):** `preparePurchaseLedgerData()` mengonsolidasikan `POST`/`PUT` [app/api/purchases/route.ts](file:///home/faiz-jazuli/shapeup-crm/app/api/purchases/route.ts) — menjamin **WAC HPP & `102000` Persediaan bebas PPN Masukan saat `tax_creditable = true` (PKP)** dan **mengkapitalisasi PPN ke HPP/beban saat `tax_creditable = false` (Non-PKP)**, dengan alokasi selisih 1 rupiah agar `SUM(stock_moves net_cost) === Debit 102000`.
+   - [lib/expenseLedger.ts](file:///home/faiz-jazuli/shapeup-crm/lib/expenseLedger.ts): `ensureExpenseAccounts()` kini otomatis menyediakan `105100` (`current_assets`) & `201200` (`current_liabilities`); `prepareExpenseLedgerData()` mendukung compound journal PPN Masukan & PPh Potong Vendor sambil menjaga 0 query ekstra untuk transaksi tanpa pajak (UMKM/Non-PKP).
+3. **Hardening Lintas Modul (Jurnal, Neraca, Sync, & Laporan):**
+   - [app/accounting/transactions/page.tsx](file:///home/faiz-jazuli/shapeup-crm/app/accounting/transactions/page.tsx): Perbaikan jurnal manual cepat untuk `pph23`/`pph42` pada pengeluaran (`Cr 201200` + pengurangan Kas) dan konsistensi pembulatan inklusif IDR.
+   - [app/accounting/balance-sheet/page.tsx](file:///home/faiz-jazuli/shapeup-crm/app/accounting/balance-sheet/page.tsx): Perluasan fallback `sub_type IS NULL` agar kode `104*`/`105*` selalu diklasifikasikan sebagai **Aset Lancar**.
+   - [lib/expenseSync.ts](file:///home/faiz-jazuli/shapeup-crm/lib/expenseSync.ts): Pengecualian eksplisit `104*` dan `105*` dalam deteksi kredit kas pada `syncExpenseStatus()`.
+   - [app/reports/product-performance/page.tsx](file:///home/faiz-jazuli/shapeup-crm/app/reports/product-performance/page.tsx): Fallback histori HPP pembelian mengecualikan PPN kredit via `extractPurchaseTaxSummary()` + fallback kueri kompatibel kolom lama.
+4. **Komponen & UI Progressive Disclosure:**
+   - [components/PurchaseTaxControls.tsx](file:///home/faiz-jazuli/shapeup-crm/components/PurchaseTaxControls.tsx) terpasang di [app/purchases/page.tsx](file:///home/faiz-jazuli/shapeup-crm/app/purchases/page.tsx), [app/expenses/new/page.tsx](file:///home/faiz-jazuli/shapeup-crm/app/expenses/new/page.tsx), [app/expenses/edit/[id]/page.tsx](file:///home/faiz-jazuli/shapeup-crm/app/expenses/edit/%5Bid%5D/page.tsx), serta detail modal di [PurchaseDetailModal.tsx](file:///home/faiz-jazuli/shapeup-crm/app/purchases/components/PurchaseDetailModal.tsx) & [ExpenseDetailModal.tsx](file:///home/faiz-jazuli/shapeup-crm/app/expenses/components/ExpenseDetailModal.tsx). Transaksi UMKM tanpa PPN bekerja dengan 0 klik tambahan.
+
+---
+
+## 9. Roadmap Tahap 4 (Lanjutan) — Ekosistem & Integrasi
 
 > [!IMPORTANT]
-> **Pengingat Wajib untuk Sesi Berikutnya (Tahap 4 — Belum Diimplementasikan):**
-> Tahap 1–3 sudah selesai dan aktif. Saat melanjutkan ke Tahap 4 (atau menyentuh modul terkait), ingatkan pengguna cakupan berikut:
+> **Pengingat Wajib untuk Sesi Berikutnya (Sisa Tahap 4 — Belum Diimplementasikan):**
+> Tahap 1–3 dan Tahap 4A (Pembelian & Pengeluaran/Vendor Bills) sudah selesai. Saat melanjutkan ke sisa Tahap 4, ingatkan pengguna cakupan berikut:
 > 1. **Integrasi WooCommerce & Accurate Online:** Ekstraksi pajak WooCommerce (`woo.total_tax`, `woo.tax_lines`, `woo.prices_include_tax`) di [app/api/webhook/woo/process-queue/route.ts](file:///home/faiz-jazuli/shapeup-crm/app/api/webhook/woo/process-queue/route.ts) dan Accurate Online (`tax1Amount..tax4Amount`, `inclusiveTax`) di [lib/integrations/accurate/syncService.ts](file:///home/faiz-jazuli/shapeup-crm/lib/integrations/accurate/syncService.ts) dengan pengaman *opt-in* agar data historis tidak terganggu.
 > 2. **Kasir POS & Struk Thermal:** Integrasi tarif pajak bisnis (`PB1 10%`, *Service Charge*) ke checkout POS dan cetak struk thermal.
-> 3. **Pembelian (`purchases`):** Dukungan **PPN Masukan** pada modul Pembelian (`purchases` → `105100 Pajak Dibayar di Muka`) agar otomatis terakumulasi untuk *netting* di `/accounting/taxes`.
-> 4. **Retur & RMA (`process_rma_transition_v1`):** Penyesuaian proporsi PPN pada Nota Kredit / RMA atas invoice berpajak.
+> 3. **Retur & RMA (`process_rma_transition_v1`):** Penyesuaian proporsi PPN pada Nota Kredit / RMA atas invoice berpajak.
 

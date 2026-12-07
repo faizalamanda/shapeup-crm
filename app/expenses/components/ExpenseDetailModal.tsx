@@ -3,6 +3,7 @@ import { useState, useEffect, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import { supabase } from '@/lib/supabase'
 import { useModalBackHandler } from '@/hooks/useModalBackHandler'
+import { extractPurchaseTaxSummary } from '@/lib/taxEngine'
 
 type Account = {
   id: string
@@ -26,6 +27,11 @@ type Expense = {
   due_date: string | null
   amount_paid: number
   outstanding_amount: number
+  subtotal?: number | null
+  tax_mode?: string | null
+  tax_creditable?: boolean | null
+  tax_total?: number | null
+  tax_lines?: any[] | null
   category_account?: { id: string; code: string; name: string } | null
   payment_account?: { id: string; code: string; name: string } | null
 }
@@ -158,6 +164,7 @@ export function ExpenseDetailModal({ expense, accounts, onClose }: ExpenseDetail
   }, [payments, expense])
 
   if (!expense || !mounted) return null
+  const taxSummary = extractPurchaseTaxSummary(expense)
 
   return createPortal(
     <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-[99] flex justify-center items-center p-4">
@@ -182,11 +189,14 @@ export function ExpenseDetailModal({ expense, accounts, onClose }: ExpenseDetail
             <button 
               onClick={() => {
                 localStorage.setItem('duplicateExpenseData', JSON.stringify({
-                  amount: expense.amount,
+                  amount: expense.subtotal ?? expense.amount,
                   category_account_id: expense.category_account_id,
                   description: expense.description,
                   vendor_name: expense.vendor_name,
-                  payment_account_id: expense.payment_account_id
+                  payment_account_id: expense.payment_account_id,
+                  tax_mode: taxSummary.isInclusive ? 'inclusive' : 'exclusive',
+                  tax_creditable: taxSummary.isCreditable,
+                  tax_ids: taxSummary.taxLines.map(l => l.tax_id).filter(Boolean)
                 }));
                 window.location.href = '/expenses/new';
               }}
@@ -456,6 +466,30 @@ export function ExpenseDetailModal({ expense, accounts, onClose }: ExpenseDetail
 
             {/* TOTALS */}
             <div className="pt-6 border-t border-slate-200 space-y-3">
+              {taxSummary.hasTax && (
+                <>
+                  <div className="flex justify-between items-center text-[10px] font-bold uppercase text-slate-400">
+                    <span>DPP (Sebelum Pajak)</span>
+                    <span className="text-slate-700">{formatIDR(taxSummary.taxLines[0]?.taxable_amount ?? expense.subtotal ?? expense.amount)}</span>
+                  </div>
+                  {taxSummary.taxLines.map((tl, idx) => (
+                    <div
+                      key={`${tl.tax_id || tl.name}-${idx}`}
+                      className={`flex justify-between items-center text-[10px] font-bold uppercase ${
+                        tl.tax_type === 'withholding_tax' ? 'text-amber-600' : 'text-blue-600'
+                      }`}
+                    >
+                      <span>
+                        {tl.name} ({tl.rate}%)
+                        {tl.tax_type === 'sales_tax' ? (tl.is_creditable ? ' • PKP' : ' • Non-PKP') : ' • Potong'}
+                      </span>
+                      <span>
+                        {tl.tax_type === 'withholding_tax' ? `-${formatIDR(tl.tax_amount)}` : `+${formatIDR(tl.tax_amount)}`}
+                      </span>
+                    </div>
+                  ))}
+                </>
+              )}
               <div className="flex justify-between items-center text-[10px] font-bold uppercase text-slate-400">
                 <span>Total Pengeluaran</span>
                 <span className="text-slate-700">{formatIDR(expense.amount)}</span>

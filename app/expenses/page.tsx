@@ -7,6 +7,7 @@ import { ExpenseDetailModal } from './components/ExpenseDetailModal'
 import { Pagination } from '../components/Pagination'
 import { useUserContext } from '@/components/UserContext'
 import { useModalBackHandler } from '@/hooks/useModalBackHandler'
+import { invalidateAccountingReportCache } from '../accounting/utils'
 
 const STANDARD_CATEGORIES = [
   { key: 'marketing', name: 'Pemasaran & Promosi', code: '503100', icon: '📢', desc: 'Biaya iklan, sosmed, brosur, promo' },
@@ -185,13 +186,11 @@ export default function ExpensesPage() {
   const fetchExpensesData = useCallback(async (businessId: string) => {
     setBgUpdating(true)
     try {
-      // 1. Fetch Expense Records
+      // 1. Fetch Expense Records (select * keeps tax columns resilient across pre/post migration)
       const { data: expData, error: expErr } = await supabase
         .from('expenses')
         .select(`
-          id, business_id, transaction_id, category_account_id, payment_account_id,
-          amount, date, description, vendor_name, attachment_url, created_at,
-          payment_status, due_date, amount_paid, outstanding_amount,
+          *,
           category_account:accounts!category_account_id(id, code, name),
           payment_account:accounts!payment_account_id(id, code, name),
           expense_payments(id)
@@ -499,6 +498,7 @@ export default function ExpensesPage() {
       setIsBulkPayModalOpen(false)
       setSelectedIds([])
       if (activeBizId) {
+        invalidateAccountingReportCache(activeBizId)
         await fetchExpensesData(activeBizId)
       }
     } catch (err: any) {
@@ -556,6 +556,7 @@ export default function ExpensesPage() {
 
       setIsPayModalOpen(false)
       if (activeBizId) {
+        invalidateAccountingReportCache(activeBizId)
         await fetchExpensesData(activeBizId)
       }
     } catch (err: any) {
@@ -591,6 +592,7 @@ export default function ExpensesPage() {
       }
 
       if (activeBizId) {
+        invalidateAccountingReportCache(activeBizId)
         await fetchExpensesData(activeBizId)
       }
     } catch (err: any) {

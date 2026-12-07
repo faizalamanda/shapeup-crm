@@ -809,22 +809,23 @@ export default function TransactionsPage() {
       return { lines: [], totalDebit: 0, totalCredit: 0, netVal: 0, taxVal: 0 }
     }
 
-    let netVal = rawVal
+    const roundedRaw = Math.round(rawVal)
+    let netVal = roundedRaw
     let taxVal = 0
 
-    // Indonesian Tax calculations (PSAK) — only for income & expense
+    // Indonesian Tax calculations (PSAK) — integer IDR with strict sum consistency
     if (catType === 'income' || catType === 'expense') {
       if (catTaxType === 'ppn11') {
         if (catTaxMode === 'inclusive') {
-          netVal = rawVal / 1.11
-          taxVal = rawVal - netVal
+          netVal = Math.round(roundedRaw / 1.11)
+          taxVal = Math.max(0, roundedRaw - netVal)
         } else {
-          taxVal = rawVal * 0.11
+          taxVal = Math.round(roundedRaw * 0.11)
         }
       } else if (catTaxType === 'pph23') {
-        taxVal = rawVal * 0.02
+        taxVal = Math.round(roundedRaw * 0.02)
       } else if (catTaxType === 'pph42') {
-        taxVal = rawVal * 0.10
+        taxVal = Math.round(roundedRaw * 0.10)
       }
     }
 
@@ -838,35 +839,72 @@ export default function TransactionsPage() {
     const lines: JournalLine[] = []
 
     if (catType === 'expense') {
-      lines.push({
-        account_id: catCategoryAccount,
-        debit: Math.round(netVal),
-        credit: 0,
-        line_desc: `Beban ${catMemo ? '- ' + catMemo : ''}`
-      })
+      const isWithholdingTax = catTaxType === 'pph23' || catTaxType === 'pph42'
 
-      if (taxVal > 0 && ppnMasukanAcc) {
+      if (isWithholdingTax) {
+        const appliedWithholding = taxVal > 0 && ppnKeluaranAcc ? taxVal : 0
+        const netCashOut = Math.max(0, roundedRaw - appliedWithholding)
+
         lines.push({
-          account_id: ppnMasukanAcc.id,
-          debit: Math.round(taxVal),
+          account_id: catCategoryAccount,
+          debit: roundedRaw,
           credit: 0,
-          line_desc: 'PPN Masukan (11%)'
+          line_desc: `Beban ${catMemo ? '- ' + catMemo : ''}`
+        })
+
+        if (appliedWithholding > 0 && ppnKeluaranAcc) {
+          lines.push({
+            account_id: ppnKeluaranAcc.id,
+            debit: 0,
+            credit: appliedWithholding,
+            line_desc: catTaxType === 'pph23' ? 'Hutang Pajak PPh 23 (2%)' : 'Hutang Pajak PPh 4(2) (10%)'
+          })
+        }
+
+        if (netCashOut > 0) {
+          lines.push({
+            account_id: catPayAccount,
+            debit: 0,
+            credit: netCashOut,
+            line_desc: 'Pembayaran Kas/Bank'
+          })
+        }
+      } else {
+        const appliedVat = taxVal > 0 && ppnMasukanAcc ? taxVal : 0
+        const expenseDebit = catTaxMode === 'inclusive' ? (roundedRaw - appliedVat) : roundedRaw
+        const totalCashOut = catTaxMode === 'exclusive' ? roundedRaw + appliedVat : roundedRaw
+
+        lines.push({
+          account_id: catCategoryAccount,
+          debit: expenseDebit,
+          credit: 0,
+          line_desc: `Beban ${catMemo ? '- ' + catMemo : ''}`
+        })
+
+        if (appliedVat > 0 && ppnMasukanAcc) {
+          lines.push({
+            account_id: ppnMasukanAcc.id,
+            debit: appliedVat,
+            credit: 0,
+            line_desc: 'PPN Masukan (11%)'
+          })
+        }
+
+        lines.push({
+          account_id: catPayAccount,
+          debit: 0,
+          credit: totalCashOut,
+          line_desc: 'Pembayaran Kas/Bank'
         })
       }
-
-      const totalCashOut = catTaxMode === 'exclusive' ? rawVal + taxVal : rawVal
-      lines.push({
-        account_id: catPayAccount,
-        debit: 0,
-        credit: Math.round(totalCashOut),
-        line_desc: 'Pembayaran Kas/Bank'
-      })
     } else if (catType === 'income') {
-      const totalCashIn = catTaxMode === 'exclusive' ? rawVal + taxVal : rawVal
+      const appliedVat = catTaxType === 'ppn11' && taxVal > 0 && ppnKeluaranAcc ? taxVal : 0
+      const incomeCredit = catTaxMode === 'inclusive' ? (roundedRaw - appliedVat) : roundedRaw
+      const totalCashIn = catTaxMode === 'exclusive' ? roundedRaw + appliedVat : roundedRaw
 
       lines.push({
         account_id: catPayAccount,
-        debit: Math.round(totalCashIn),
+        debit: totalCashIn,
         credit: 0,
         line_desc: 'Penerimaan Kas/Bank'
       })
@@ -874,15 +912,15 @@ export default function TransactionsPage() {
       lines.push({
         account_id: catCategoryAccount,
         debit: 0,
-        credit: Math.round(netVal),
+        credit: incomeCredit,
         line_desc: `Pendapatan ${catMemo ? '- ' + catMemo : ''}`
       })
 
-      if (taxVal > 0 && ppnKeluaranAcc) {
+      if (appliedVat > 0 && ppnKeluaranAcc) {
         lines.push({
           account_id: ppnKeluaranAcc.id,
           debit: 0,
-          credit: Math.round(taxVal),
+          credit: appliedVat,
           line_desc: 'PPN Keluaran (11%)'
         })
       }

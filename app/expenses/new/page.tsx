@@ -8,6 +8,9 @@ import { useUserContext } from '@/components/UserContext'
 import { useAccounts, Account } from '@/hooks/useAccounts'
 import { useSuppliers, Supplier } from '@/hooks/useSuppliers'
 import { invalidateSuppliersCache } from '@/lib/services/supplierService'
+import { PurchaseTaxControls } from '@/components/PurchaseTaxControls'
+import { BusinessTaxRate, calculatePurchaseTaxes, TaxMode } from '@/lib/taxEngine'
+import { invalidateAccountingReportCache } from '@/app/accounting/utils'
 
 const STANDARD_CATEGORIES = [
   { key: 'marketing', name: 'Pemasaran & Promosi', code: '503100', icon: '📢', desc: 'Biaya iklan, sosmed, brosur, promo' },
@@ -68,6 +71,10 @@ export default function NewExpensePage() {
   const [formDescription, setFormDescription] = useState('')
   const [formVendorName, setFormVendorName] = useState('')
   const [formAttachmentUrl, setFormAttachmentUrl] = useState('')
+  const [availableTaxes, setAvailableTaxes] = useState<BusinessTaxRate[]>([])
+  const [formTaxIds, setFormTaxIds] = useState<string[]>([])
+  const [formTaxMode, setFormTaxMode] = useState<TaxMode>('exclusive')
+  const [formTaxCreditable, setFormTaxCreditable] = useState<boolean>(true)
 
   // Payment Terms States
   const [paymentStatus, setPaymentStatus] = useState<'paid' | 'unpaid' | 'partial'>('paid')
@@ -117,6 +124,9 @@ export default function NewExpensePage() {
           setVendorSearch(data.vendor_name)
         }
         if (data.payment_account_id) setFormPaymentAccountId(data.payment_account_id)
+        if (Array.isArray(data.tax_ids)) setFormTaxIds(data.tax_ids.filter(Boolean))
+        if (data.tax_mode === 'inclusive' || data.tax_mode === 'exclusive') setFormTaxMode(data.tax_mode)
+        if (typeof data.tax_creditable === 'boolean') setFormTaxCreditable(data.tax_creditable)
         // Date intentionally not copied (defaults to today)
         // Attachment intentionally not copied
       } catch (e) {
@@ -125,6 +135,33 @@ export default function NewExpensePage() {
       localStorage.removeItem('duplicateExpenseData')
     }
   }, [])
+
+  // Fetch business tax rates
+  useEffect(() => {
+    if (!activeBizId) return
+    let cancelled = false
+    fetch(`/api/taxes?business_id=${encodeURIComponent(activeBizId)}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(json => {
+        if (!cancelled && json?.taxes && Array.isArray(json.taxes)) {
+          setAvailableTaxes(json.taxes)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [activeBizId])
+
+  const expenseTaxCalc = useMemo(() => {
+    return calculatePurchaseTaxes({
+      baseAmount: parseFloat(formAmount) || 0,
+      availableTaxes,
+      selectedTaxIds: formTaxIds,
+      taxMode: formTaxMode,
+      taxCreditable: formTaxCreditable
+    })
+  }, [formAmount, availableTaxes, formTaxIds, formTaxMode, formTaxCreditable])
 
   // Close dropdowns when clicking outside
   useEffect(() => {
@@ -324,12 +361,19 @@ export default function NewExpensePage() {
       return
     }
 
-    let numAmountPaid = numAmount
+    if (formTaxIds.length > 0 && expenseTaxCalc.rawGrandTotalBeforeClamp < 0) {
+      alert('Total potongan pajak tidak boleh melebihi total tagihan pengeluaran!')
+      return
+    }
+
+    const effectiveTotal = formTaxIds.length > 0 ? expenseTaxCalc.grandTotal : numAmount
+
+    let numAmountPaid = effectiveTotal
     if (paymentStatus === 'unpaid') {
       numAmountPaid = 0
     } else if (paymentStatus === 'partial') {
       const dp = parseFloat(amountPaid)
-      if (isNaN(dp) || dp <= 0 || dp >= numAmount) {
+      if (isNaN(dp) || dp <= 0 || dp >= effectiveTotal) {
         alert('Nominal DP harus bernilai lebih dari 0 dan kurang dari total nominal pengeluaran!')
         return
       }
@@ -342,6 +386,7 @@ export default function NewExpensePage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          business_id: activeBizId || undefined,
           category_account_id: formCategoryAccountId,
           payment_account_id: formPaymentAccountId || null,
           amount: numAmount,
@@ -351,7 +396,10 @@ export default function NewExpensePage() {
           attachment_url: formAttachmentUrl || null,
           payment_status: paymentStatus,
           due_date: paymentStatus !== 'paid' ? dueDate : null,
-          amount_paid: numAmountPaid
+          amount_paid: numAmountPaid,
+          tax_ids: formTaxIds,
+          tax_mode: formTaxMode,
+          tax_creditable: formTaxCreditable
         })
       })
 
@@ -361,6 +409,7 @@ export default function NewExpensePage() {
       }
 
       const createdData = await res.json()
+      if (activeBizId) invalidateAccountingReportCache(activeBizId)
 
       // Optimistic cache update for instant read speed on the table
       if (activeBizId) {
@@ -386,7 +435,7 @@ export default function NewExpensePage() {
         }
       }
 
-      setCreatedExpenseAmount(numAmount)
+      setCreatedExpenseAmount(effectiveTotal)
       setShowSuccessModal(true)
     } catch (err: any) {
       console.error(err)
@@ -686,6 +735,22 @@ export default function NewExpensePage() {
               onChange={e => setFormAmount(e.target.value)}
             />
           </div>
+
+          {activeBizId && (
+            <PurchaseTaxControls
+              businessId={activeBizId}
+              availableTaxes={availableTaxes}
+              selectedTaxIds={formTaxIds}
+              taxMode={formTaxMode}
+              taxCreditable={formTaxCreditable}
+              taxCalc={expenseTaxCalc}
+              contextLabel="Pengeluaran"
+              onChangeSelectedTaxIds={setFormTaxIds}
+              onChangeTaxMode={setFormTaxMode}
+              onChangeTaxCreditable={setFormTaxCreditable}
+              onTaxCreated={newTax => setAvailableTaxes(prev => [...prev, newTax])}
+            />
+          )}
 
           {/* Row 4: Status Pembayaran (Termin) */}
           <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 space-y-4">
@@ -1015,6 +1080,9 @@ export default function NewExpensePage() {
                   setVendorSearch('')
                   setFormAttachmentUrl('')
                   setAmountPaid('')
+                  setFormTaxIds([])
+                  setFormTaxMode('exclusive')
+                  setFormTaxCreditable(true)
                   // reset default date
                   setFormDate(new Date().toISOString().split('T')[0])
                   setShowSuccessModal(false)

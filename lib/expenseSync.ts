@@ -157,8 +157,15 @@ export async function syncExpenseStatus(
         jlData.forEach((jl: any) => {
           const accCode = jl.accounts?.code || ''
           const accType = jl.accounts?.type || ''
-          // If credit line is to a Cash/Bank asset account (code starting with 101 or Asset), it's a payment
-          if (accCode.startsWith('101') || (accType === 'ASSET' && !accCode.startsWith('102') && !accCode.startsWith('120'))) {
+          // If credit line is to a Cash/Bank asset account (code starting with 101 or Asset excluding inventory/capex/prepaid tax), it's a payment
+          if (
+            accCode.startsWith('101') ||
+            (accType === 'ASSET' &&
+              !accCode.startsWith('102') &&
+              !accCode.startsWith('104') &&
+              !accCode.startsWith('105') &&
+              !accCode.startsWith('120'))
+          ) {
             const current = mainTxPaidMap.get(jl.transaction_id) || 0
             mainTxPaidMap.set(jl.transaction_id, current + parseFloat(jl.credit || 0))
           }

@@ -1,17 +1,17 @@
 import { getApiContext } from '@/lib/apiContext'
-import { recordStockMovements, StockMoveInput } from '@/lib/stockLedger'
-import { NextResponse } from 'next/server'
-import { ensureExpenseAccounts } from '@/lib/expenseLedger'
-import { postJournalTransaction } from '@/lib/journalHelper'
+import { preparePurchaseLedgerData } from '@/lib/purchaseLedger'
 import { invalidateHppCache } from '@/lib/recipeHelper'
+import { isUuid } from '@/lib/utils'
+import { NextResponse } from 'next/server'
 
 export async function GET(req: Request) {
-  const ctx = await getApiContext()
+  const url = new URL(req.url)
+  const reqBizId = url.searchParams.get('business_id') || undefined
+  const ctx = await getApiContext({ req, requestedBusinessId: reqBizId })
   if (ctx.error) return ctx.error
   const { businessId, supabase } = ctx
 
   try {
-    const url = new URL(req.url)
     const id = url.searchParams.get('id')
     const all = url.searchParams.get('all') === 'true'
     const pageParam = url.searchParams.get('page')
@@ -19,6 +19,9 @@ export async function GET(req: Request) {
     const search = url.searchParams.get('search') || ''
 
     if (id) {
+      if (!isUuid(id)) {
+        return NextResponse.json({ error: 'Invalid purchase ID' }, { status: 400 })
+      }
       const { data: purchase, error: fetchErr } = await supabase
         .from('purchases')
         .select(`
@@ -52,19 +55,23 @@ export async function GET(req: Request) {
       return NextResponse.json(purchases)
     }
 
-    // Default pagination: 25 items per page
-    const page = Math.max(1, parseInt(pageParam || '1', 10))
-    const limit = Math.max(1, parseInt(limitParam || '25', 10))
+    // Default pagination: 25 items per page (Vercel Safe Number Parsing)
+    const rawPage = parseInt(pageParam || '1', 10)
+    const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1
+    const rawLimit = parseInt(limitParam || '25', 10)
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(500, rawLimit) : 25
     const from = (page - 1) * limit
     const to = from + limit - 1
 
+    const sanitizedSearch = search.trim().replace(/[,()]/g, ' ').trim()
+
     let supplierIds: string[] = []
-    if (search.trim()) {
+    if (sanitizedSearch) {
       const { data: matchedSuppliers } = await supabase
         .from('suppliers')
         .select('id')
         .eq('business_id', businessId)
-        .ilike('name', `%${search.trim()}%`)
+        .ilike('name', `%${sanitizedSearch}%`)
       if (matchedSuppliers && matchedSuppliers.length > 0) {
         supplierIds = matchedSuppliers.map(s => s.id)
       }
@@ -78,12 +85,11 @@ export async function GET(req: Request) {
       `, { count: 'exact' })
       .eq('business_id', businessId)
 
-    if (search.trim()) {
-      const trimmed = search.trim()
+    if (sanitizedSearch) {
       if (supplierIds.length > 0) {
-        query = query.or(`purchase_number.ilike.%${trimmed}%,supplier_id.in.(${supplierIds.join(',')})`)
+        query = query.or(`purchase_number.ilike.%${sanitizedSearch}%,supplier_id.in.(${supplierIds.join(',')})`)
       } else {
-        query = query.ilike('purchase_number', `%${trimmed}%`)
+        query = query.ilike('purchase_number', `%${sanitizedSearch}%`)
       }
     }
 
@@ -109,127 +115,26 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const ctx = await getApiContext()
+  const body = await req.json().catch(() => null)
+  if (!body || typeof body !== 'object') {
+    return NextResponse.json({ error: 'Payload JSON tidak valid atau kosong' }, { status: 400 })
+  }
+
+  const reqBizId = typeof body.business_id === 'string' ? body.business_id : undefined
+  const ctx = await getApiContext({ req, requestedBusinessId: reqBizId })
   if (ctx.error) return ctx.error
   const { businessId, supabase } = ctx
 
   try {
-    const body = await req.json()
-    const {
-      supplier_id,
-      purchase_number,
-      date,
-      due_date,
-      items, // array: { product_id?: string, name: string, quantity: number, price: number, is_physical: boolean }
-      discount_amount = 0,
-      other_fees = 0,
-      amount_paid = 0,
-      payment_method_account_id,
-      attachment_url
-    } = body
-
-    if (!purchase_number || !date || !items || !Array.isArray(items) || items.length === 0) {
-      return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
-    }
-
-    // Resolve Account Mapping (cached)
-    const accountMap = await ensureExpenseAccounts(businessId, supabase)
-    const accHutang = accountMap['201000'] // Hutang Usaha
-    const accPersediaan = accountMap['102000'] // Persediaan Barang
-    const accBeban = accountMap['503000'] // Beban Operasional
-
-    if (!accHutang || !accPersediaan || !accBeban) {
-      return NextResponse.json({ error: 'Required accounting accounts could not be resolved' }, { status: 500 })
-    }
-
-    // Calculate totals
-    let physicalSubtotal = 0
-    let serviceSubtotal = 0
-    items.forEach((item: any) => {
-      const itemPrice = parseFloat(item.price) || 0
-      const itemQty = parseFloat(item.quantity) || 0
-      if (item.is_physical) {
-        physicalSubtotal += itemPrice * itemQty
-      } else {
-        serviceSubtotal += itemPrice * itemQty
-      }
-    })
-
-    const subtotal = physicalSubtotal + serviceSubtotal
-    const discount = parseFloat(discount_amount) || 0
-    const fees = parseFloat(other_fees) || 0
-    const grandTotal = subtotal - discount + fees
-
-    const paidAmt = parseFloat(amount_paid) || 0
-    if (paidAmt > 0 && !payment_method_account_id) {
-      return NextResponse.json({ error: 'Payment method is required for initial payment' }, { status: 400 })
-    }
-
-    const paymentStatus = paidAmt === 0 ? 'unpaid' : (paidAmt >= grandTotal ? 'paid' : 'partial')
-
-    // Allocation ratio to distribute discounts and fees proportionally
-    const ratio = subtotal > 0 ? (grandTotal / subtotal) : 1
-    const netPhysicalDebit = physicalSubtotal * ratio
-    const netServiceDebit = serviceSubtotal * ratio
-
-    const journalLines: any[] = []
-    if (netPhysicalDebit > 0) {
-      journalLines.push({ account_id: accPersediaan, debit: netPhysicalDebit, credit: 0 })
-    }
-    if (netServiceDebit > 0) {
-      journalLines.push({ account_id: accBeban, debit: netServiceDebit, credit: 0 })
-    }
-    journalLines.push({ account_id: accHutang, debit: 0, credit: grandTotal })
-
-    const physicalItems = items.filter((item: any) => item.is_physical && item.product_id)
-    const aggregatedPhysical = new Map<string, { totalQty: number; totalNetCost: number }>()
-    for (const item of physicalItems) {
-      const pId = item.product_id
-      const qty = parseFloat(item.quantity) || 0
-      const netPrice = (parseFloat(item.price) || 0) * ratio
-      const existing = aggregatedPhysical.get(pId) || { totalQty: 0, totalNetCost: 0 }
-      aggregatedPhysical.set(pId, {
-        totalQty: existing.totalQty + qty,
-        totalNetCost: existing.totalNetCost + (qty * netPrice)
-      })
-    }
-
-    const moveTimestamp = (date && date.length === 10 && date === new Date().toISOString().split('T')[0])
-      ? new Date().toISOString()
-      : (date && date.includes('T') ? date : (date ? `${date}T16:59:59.000Z` : new Date().toISOString()))
-
-    const payJournalLines = paidAmt > 0 ? [
-      { account_id: accHutang, debit: paidAmt, credit: 0 },
-      { account_id: payment_method_account_id, debit: 0, credit: paidAmt }
-    ] : []
-
-    const payload = {
-      business_id: businessId,
-      supplier_id: supplier_id || null,
-      purchase_number,
-      date,
-      due_date: due_date || null,
-      subtotal,
-      discount_amount: discount,
-      other_fees: fees,
-      grand_total: grandTotal,
-      amount_paid: paidAmt,
-      payment_status: paymentStatus,
-      items_json: items,
-      attachment_url,
-      journal_lines: journalLines,
-      physical_items_aggregated: Array.from(aggregatedPhysical.entries()).map(([productId, agg]) => ({
-        product_id: productId,
-        qty: agg.totalQty,
-        net_cost: agg.totalNetCost
-      })),
-      payment_journal_lines: payJournalLines,
-      payment_method_account_id,
-      move_timestamp: moveTimestamp
+    const prepared = await preparePurchaseLedgerData(body, businessId, supabase)
+    if (!prepared.ok) {
+      return NextResponse.json({ error: prepared.error }, { status: prepared.status })
     }
 
     // Eksekusi Single-Transaction RPC (Zero Tolerance ACID Compliance)
-    const { data: rpcRes, error: rpcErr } = await supabase.rpc('create_purchase_transaction_v1', { payload })
+    const { data: rpcRes, error: rpcErr } = await supabase.rpc('create_purchase_transaction_v1', {
+      payload: prepared.data
+    })
 
     if (rpcErr) {
       console.error(`[Purchases API] RPC Error: ${rpcErr.message}`)
@@ -238,7 +143,6 @@ export async function POST(req: Request) {
 
     invalidateHppCache()
 
-    // Fetch the newly created purchase for the response
     const { data: purchase } = await supabase
       .from('purchases')
       .select('*, suppliers(id, name)')
@@ -252,17 +156,22 @@ export async function POST(req: Request) {
 }
 
 export async function PUT(req: Request) {
-  const ctx = await getApiContext()
+  const body = await req.json().catch(() => null)
+  if (!body || typeof body !== 'object') {
+    return NextResponse.json({ error: 'Payload JSON tidak valid atau kosong' }, { status: 400 })
+  }
+
+  const reqBizId = typeof body.business_id === 'string' ? body.business_id : undefined
+  const ctx = await getApiContext({ req, requestedBusinessId: reqBizId })
   if (ctx.error) return ctx.error
   const { businessId, supabase } = ctx
 
   try {
     const url = new URL(req.url)
-    const body = await req.json()
     const id = url.searchParams.get('id') || body.id
 
-    if (!id) {
-      return NextResponse.json({ error: 'Missing purchase ID' }, { status: 400 })
+    if (!id || !isUuid(id)) {
+      return NextResponse.json({ error: 'Missing or invalid purchase ID' }, { status: 400 })
     }
 
     // 1. Fetch existing purchase
@@ -291,125 +200,18 @@ export async function PUT(req: Request) {
       return NextResponse.json({ error: 'Pembelian tidak dapat diubah karena sudah memiliki riwayat pembayaran.' }, { status: 400 })
     }
 
-    const {
-      supplier_id,
-      purchase_number,
-      date,
-      due_date,
-      items,
-      discount_amount = 0,
-      other_fees = 0,
-      amount_paid = 0,
-      payment_method_account_id,
-      attachment_url
-    } = body
-
-    if (!purchase_number || !date || !items || !Array.isArray(items) || items.length === 0) {
-      return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
-    }
-
-    // Resolve Account Mapping (cached)
-    const accountMap = await ensureExpenseAccounts(businessId, supabase)
-    const accHutang = accountMap['201000']
-    const accPersediaan = accountMap['102000']
-    const accBeban = accountMap['503000']
-
-    if (!accHutang || !accPersediaan || !accBeban) {
-      return NextResponse.json({ error: 'Required accounting accounts could not be resolved' }, { status: 500 })
-    }
-
-    // 2. Delete old stock moves (PostgreSQL trigger trg_sync_product_stock_from_moves
-    // will automatically revert products.stock_quantity upon deletion).
-    // Note: Actually, the RPC update_purchase_transaction_v1 handles this natively inside the transaction.
-    // We don't need to manually delete it here anymore.
-
-    // 3. Calculate new totals
-    let physicalSubtotal = 0
-    let serviceSubtotal = 0
-    items.forEach((item: any) => {
-      const itemPrice = parseFloat(item.price) || 0
-      const itemQty = parseFloat(item.quantity) || 0
-      if (item.is_physical) {
-        physicalSubtotal += itemPrice * itemQty
-      } else {
-        serviceSubtotal += itemPrice * itemQty
-      }
-    })
-
-    const subtotal = physicalSubtotal + serviceSubtotal
-    const discount = parseFloat(discount_amount) || 0
-    const fees = parseFloat(other_fees) || 0
-    const grandTotal = subtotal - discount + fees
-
-    const paidAmt = parseFloat(amount_paid) || 0
-    if (paidAmt > 0 && !payment_method_account_id) {
-      return NextResponse.json({ error: 'Payment method is required for initial payment' }, { status: 400 })
-    }
-
-    const paymentStatus = paidAmt === 0 ? 'unpaid' : (paidAmt >= grandTotal ? 'paid' : 'partial')
-    const ratio = subtotal > 0 ? (grandTotal / subtotal) : 1
-    const netPhysicalDebit = physicalSubtotal * ratio
-    const netServiceDebit = serviceSubtotal * ratio
-
-    const journalLines: any[] = []
-    if (netPhysicalDebit > 0) {
-      journalLines.push({ account_id: accPersediaan, debit: netPhysicalDebit, credit: 0 })
-    }
-    if (netServiceDebit > 0) {
-      journalLines.push({ account_id: accBeban, debit: netServiceDebit, credit: 0 })
-    }
-    journalLines.push({ account_id: accHutang, debit: 0, credit: grandTotal })
-
-    const newPhysicalItems = items.filter((i: any) => i.is_physical && i.product_id)
-    const aggregatedNewPhysical = new Map<string, { totalQty: number; totalNetCost: number }>()
-    for (const item of newPhysicalItems) {
-      const pId = item.product_id
-      const qty = parseFloat(item.quantity) || 0
-      const netPrice = (parseFloat(item.price) || 0) * ratio
-      const existing = aggregatedNewPhysical.get(pId) || { totalQty: 0, totalNetCost: 0 }
-      aggregatedNewPhysical.set(pId, {
-        totalQty: existing.totalQty + qty,
-        totalNetCost: existing.totalNetCost + (qty * netPrice)
-      })
-    }
-
-    const moveTimestamp = (date && date.length === 10 && date === new Date().toISOString().split('T')[0])
-      ? new Date().toISOString()
-      : (date && date.includes('T') ? date : (date ? `${date}T16:59:59.000Z` : new Date().toISOString()))
-
-    const payJournalLines = paidAmt > 0 ? [
-      { account_id: accHutang, debit: paidAmt, credit: 0 },
-      { account_id: payment_method_account_id, debit: 0, credit: paidAmt }
-    ] : []
-
-    const payload = {
-      business_id: businessId,
-      id: id,
-      supplier_id: supplier_id || null,
-      purchase_number,
-      date,
-      due_date: due_date || null,
-      subtotal,
-      discount_amount: discount,
-      other_fees: fees,
-      grand_total: grandTotal,
-      amount_paid: paidAmt,
-      payment_status: paymentStatus,
-      items_json: items,
-      attachment_url,
-      journal_lines: journalLines,
-      physical_items_aggregated: Array.from(aggregatedNewPhysical.entries()).map(([productId, agg]) => ({
-        product_id: productId,
-        qty: agg.totalQty,
-        net_cost: agg.totalNetCost
-      })),
-      payment_journal_lines: payJournalLines,
-      payment_method_account_id,
-      move_timestamp: moveTimestamp
+    const prepared = await preparePurchaseLedgerData(body, businessId, supabase)
+    if (!prepared.ok) {
+      return NextResponse.json({ error: prepared.error }, { status: prepared.status })
     }
 
     // Eksekusi Single-Transaction RPC (Zero Tolerance ACID Compliance)
-    const { data: rpcRes, error: rpcErr } = await supabase.rpc('update_purchase_transaction_v1', { payload })
+    const { error: rpcErr } = await supabase.rpc('update_purchase_transaction_v1', {
+      payload: {
+        ...prepared.data,
+        id
+      }
+    })
 
     if (rpcErr) {
       console.error(`[Purchases API Edit] RPC Error: ${rpcErr.message}`)
@@ -431,22 +233,23 @@ export async function PUT(req: Request) {
 }
 
 export async function DELETE(req: Request) {
-  const ctx = await getApiContext()
+  const url = new URL(req.url)
+  const reqBizId = url.searchParams.get('business_id') || undefined
+  const ctx = await getApiContext({ req, requestedBusinessId: reqBizId })
   if (ctx.error) return ctx.error
   const { businessId, supabase } = ctx
 
   try {
-    const url = new URL(req.url)
     const id = url.searchParams.get('id')
 
-    if (!id) {
-      return NextResponse.json({ error: 'Missing purchase ID' }, { status: 400 })
+    if (!id || !isUuid(id)) {
+      return NextResponse.json({ error: 'Missing or invalid purchase ID' }, { status: 400 })
     }
 
     // Eksekusi Single-Transaction RPC untuk DELETE (Zero Tolerance ACID)
-    const { error: rpcErr } = await supabase.rpc('delete_purchase_transaction_v1', { 
-      p_business_id: businessId, 
-      p_purchase_id: id 
+    const { error: rpcErr } = await supabase.rpc('delete_purchase_transaction_v1', {
+      p_business_id: businessId,
+      p_purchase_id: id
     })
 
     if (rpcErr) {

@@ -639,8 +639,12 @@ API Route (POS/Invoice/Webhook/etc.)
   ├── lib/apiContext.ts          → Auth + Business ID
   ├── lib/guestCustomer.ts       → Guest customer (POS only)
   ├── lib/paymentLedger.ts       → Subsequent installments & payment voids (murni kas & piutang)
+  ├── lib/purchaseLedger.ts      → Purchase create/edit preparation (taxes, WAC HPP, stock_moves, AP)
+  ├── lib/expenseLedger.ts       → Expense/Bill create/edit/bulk preparation (taxes, AP, Semi-Modular RPC)
   └── lib/orderLedger.ts         → Main order orchestrator (WooCommerce, POS, Invoice, ERP)
         ├── lib/accountHelper.ts    → COA accounts
+        ├── lib/taxEngine.ts        → Pure IDR tax math (Invoice & Purchase/Bill)
+        ├── lib/taxServerHelper.ts  → Business tax cache & preset seeding
         ├── lib/inventoryHelper.ts  → Stock + product matching
         │     └── lib/recipeHelper.ts → HPP batch (cached)
         ├── lib/hppHelper.ts        → HPP journal lines

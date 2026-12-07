@@ -208,12 +208,17 @@ $$\text{Sisa Piutang (Outstanding)} = \text{Grand Total} - \sum(\text{order\_pay
    - Antarmuka form Invoice menggunakan komponen terpadu [InvoiceTaxControls.tsx](file:///home/faiz-jazuli/shapeup-crm/components/InvoiceTaxControls.tsx) dan one-time initialization guard (`taxInitializedForBizRef`) agar refresh profil tidak menimpa pilihan pajak pengguna.
 4. **Klasifikasi COA & Dampak ke Laporan Keuangan:**
    - Pajak Penjualan (*pass-through* seperti PPN/PB1) masuk ke Kewajiban `201200` (`current_liabilities`), Pajak Potong B2B (PPh 23) masuk ke Aset `105100` (`Pajak Dibayar di Muka`), dan Pajak Penghasilan usaha masuk ke `506000` (`sub_type: 'income_tax'`) di bawah **EBT** pada Laporan Laba Rugi Multi-Step (`Laba Kotor → EBITDA → EBIT → EBT → Laba Bersih`).
-   - Untuk dokumentasi arsitektur lengkap Tahap 1–4, baca [invoice-tax-and-ebitda-ledger.md](../../knowledge/invoice-tax-and-ebitda-ledger.md).
+   - Untuk dokumentasi arsitektur lengkap Tahap 1–4A, baca [invoice-tax-and-ebitda-ledger.md](../../knowledge/invoice-tax-and-ebitda-ledger.md).
+5. **Pajak Pembelian & Vendor Bill (`lib/purchaseLedger.ts` & `lib/expenseLedger.ts`):**
+   - Kalkulasi sisi pembelian/pengeluaran menggunakan `calculatePurchaseTaxes()` & `extractPurchaseTaxSummary()` di [lib/taxEngine.ts](file:///home/faiz-jazuli/shapeup-crm/lib/taxEngine.ts) beserta komponen UI [PurchaseTaxControls.tsx](file:///home/faiz-jazuli/shapeup-crm/components/PurchaseTaxControls.tsx) (*progressive disclosure* — 0 klik ekstra bagi UMKM non-PPN).
+   - **PKP (`tax_creditable = true`):** PPN Masukan di-Debit ke `105100` agar otomatis bisa dikompensasi di `/accounting/taxes` tanpa menggelembungkan Persediaan (`102000`), Beban (`503xxx`), maupun WAC HPP (`stock_moves.net_cost`).
+   - **Non-PKP (`tax_creditable = false`):** PPN Masukan dikapitalisasi ke biaya/persediaan (`102000`/`503xxx` & WAC HPP) tanpa menyentuh `105100`.
+   - **PPh Potong Vendor (`withholding_tax`):** Dikreditkan ke `201200 Hutang Pajak` dan mengurangi net tagihan vendor (`grand_total` / `expenses.amount`).
+   - **Migrasi:** [20261207090000_purchase_and_expense_tax_support.sql](file:///home/faiz-jazuli/shapeup-crm/supabase/migrations/20261207090000_purchase_and_expense_tax_support.sql) memperbarui RPC pembelian/pengeluaran + memperbaiki `get_cash_flow_summary` (`LATERAL LIMIT 1` untuk multi-debit pembelian & CAPEX `expense_payments`).
 
 > [!IMPORTANT]
-> **Pengingat Wajib Roadmap Tahap 4 (Pajak Ekosistem & Integrasi):**
-> Setiap kali user bekerja pada modul **Invoice, Pajak, Kasir POS, Pembelian (`purchases`), Retur/RMA, atau Integrasi (WooCommerce/Accurate)**, ingatkan user bahwa **Tahap 4** masih menunggu untuk diimplementasikan:
+> **Pengingat Wajib Roadmap Sisa Tahap 4 (Pajak Ekosistem & Integrasi):**
+> Tahap 1–3 dan Tahap 4A (Pembelian & Pengeluaran/Vendor Bills) sudah selesai. Setiap kali user bekerja pada modul **Kasir POS, Retur/RMA, atau Integrasi (WooCommerce/Accurate)**, ingatkan user bahwa bagian **Tahap 4** berikut masih menunggu untuk diimplementasikan:
 > 1. **Integrasi WooCommerce & Accurate Online:** ekstraksi `woo.total_tax` + `woo.tax_lines` + `woo.prices_include_tax` dan Accurate `tax1Amount..tax4Amount` + `inclusiveTax` dengan toggle *opt-in* agar transaksi lama tidak berubah.
 > 2. **Kasir POS & Struk Thermal:** dukungan tarif pajak bisnis (mis. `PB1 10%`, *Service Charge*).
-> 3. **Pembelian (`purchases`):** pencatatan **PPN Masukan** ke `105100 Pajak Dibayar di Muka` agar otomatis bisa di-*netting* di `/accounting/taxes`.
-> 4. **Retur & RMA (`process_rma_transition_v1`):** penyesuaian proporsi PPN pada Nota Kredit atas invoice berpajak.
+> 3. **Retur & RMA (`process_rma_transition_v1`):** penyesuaian proporsi PPN pada Nota Kredit atas invoice berpajak.

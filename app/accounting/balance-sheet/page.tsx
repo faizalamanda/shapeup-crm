@@ -157,11 +157,15 @@ export default function BalanceSheetPage() {
           acc.code.startsWith('1100') ||
           acc.code.startsWith('102') ||
           acc.code.startsWith('103') ||
+          acc.code.startsWith('104') ||
+          acc.code.startsWith('105') ||
           acc.name.toLowerCase().includes('kas') ||
           acc.name.toLowerCase().includes('bank') ||
           acc.name.toLowerCase().includes('qris') ||
           acc.name.toLowerCase().includes('piutang') ||
-          acc.name.toLowerCase().includes('persediaan')
+          acc.name.toLowerCase().includes('persediaan') ||
+          acc.name.toLowerCase().includes('pajak') ||
+          acc.name.toLowerCase().includes('dibayar di muka')
         );
 
         if (isCurrentAsset) {

@@ -10,6 +10,14 @@ import QuickAddSupplierModal from '@/components/QuickAddSupplierModal'
 import { Pagination } from '../components/Pagination'
 import { useModalBackHandler } from '@/hooks/useModalBackHandler'
 import { useUserContext } from '@/components/UserContext'
+import { PurchaseTaxControls } from '@/components/PurchaseTaxControls'
+import {
+  BusinessTaxRate,
+  calculatePurchaseTaxes,
+  extractPurchaseTaxSummary,
+  TaxMode
+} from '@/lib/taxEngine'
+import { invalidateAccountingReportCache } from '../accounting/utils'
 
 type Supplier = {
   id: string
@@ -75,6 +83,10 @@ type Purchase = {
   payment_status: 'unpaid' | 'partial' | 'paid'
   items_json: PurchaseItem[]
   attachment_url: string | null
+  tax_mode?: TaxMode | null
+  tax_creditable?: boolean | null
+  tax_total?: number | null
+  tax_lines?: any[] | null
   created_at: string
   suppliers?: { id: string; name: string } | null
   payments?: PurchasePayment[]
@@ -138,6 +150,10 @@ export default function PurchasesPage() {
   const [formAmountPaid, setFormAmountPaid] = useState('0')
   const [formPaymentAccountId, setFormPaymentAccountId] = useState('')
   const [formAttachmentUrl, setFormAttachmentUrl] = useState('')
+  const [availableTaxes, setAvailableTaxes] = useState<BusinessTaxRate[]>([])
+  const [formTaxIds, setFormTaxIds] = useState<string[]>([])
+  const [formTaxMode, setFormTaxMode] = useState<TaxMode>('exclusive')
+  const [formTaxCreditable, setFormTaxCreditable] = useState<boolean>(true)
 
   // Form Payment State
   const [payAmount, setPayAmount] = useState('')
@@ -194,10 +210,10 @@ export default function PurchasesPage() {
     }
   }, [])
 
-  // Fetch Suppliers, Products (Chunked > 1,000 rows), and Accounts once in parallel
+  // Fetch Suppliers, Products (Chunked > 1,000 rows), Accounts, and Taxes once in parallel
   const fetchLookups = useCallback(async (businessId: string) => {
     try {
-      const [supRes, prodData, accRes] = await Promise.all([
+      const [supRes, prodData, accRes, taxRes] = await Promise.all([
         fetch('/api/suppliers'),
         fetchAllBusinessProducts<Product>(supabase, businessId, {
           selectWithVariants: 'id, name, sku, price, cost_price, type, stock_quantity, stock_type, product_variants(id, name, sku, price, cost_price, stock_quantity)',
@@ -208,7 +224,10 @@ export default function PurchasesPage() {
           .from('accounts')
           .select('id, code, name, type')
           .eq('business_id', businessId)
-          .order('code', { ascending: true })
+          .order('code', { ascending: true }),
+        fetch(`/api/taxes?business_id=${encodeURIComponent(businessId)}`)
+          .then(r => (r.ok ? r.json() : null))
+          .catch(() => null)
       ])
 
       if (supRes.ok) {
@@ -220,6 +239,9 @@ export default function PurchasesPage() {
       }
       if (accRes.data) {
         setAccounts(accRes.data)
+      }
+      if (taxRes?.taxes && Array.isArray(taxRes.taxes)) {
+        setAvailableTaxes(taxRes.taxes)
       }
     } catch (err) {
       console.error('Error fetching lookups:', err)
@@ -292,16 +314,25 @@ export default function PurchasesPage() {
   // Server-side filtered purchases list
   const filteredPurchases = purchases
 
-  // Calculate Subtotal dynamically in Creation form
+  // Calculate Subtotal & Taxes dynamically in Creation form
   const createSubtotal = useMemo(() => {
     return formItems.reduce((sum, item) => sum + (item.quantity * item.price), 0)
   }, [formItems])
 
-  const createGrandTotal = useMemo(() => {
+  const purchaseTaxCalc = useMemo(() => {
     const disc = parseFloat(formDiscount) || 0
     const fee = parseFloat(formFees) || 0
-    return Math.max(0, createSubtotal - disc + fee)
-  }, [createSubtotal, formDiscount, formFees])
+    return calculatePurchaseTaxes({
+      baseAmount: Math.max(0, createSubtotal - disc),
+      availableTaxes,
+      selectedTaxIds: formTaxIds,
+      taxMode: formTaxMode,
+      taxCreditable: formTaxCreditable,
+      otherFees: fee
+    })
+  }, [createSubtotal, formDiscount, formFees, availableTaxes, formTaxIds, formTaxMode, formTaxCreditable])
+
+  const createGrandTotal = purchaseTaxCalc.grandTotal
 
   // Handle adding items to creation form
   const addItemRow = () => {
@@ -447,12 +478,16 @@ export default function PurchasesPage() {
     setFormAmountPaid('0')
     setFormPaymentAccountId('')
     setFormAttachmentUrl('')
+    setFormTaxIds([])
+    setFormTaxMode('exclusive')
+    setFormTaxCreditable(true)
     setUploadProgress('')
     setIsCreateOpen(true)
   }
 
   // Open Edit Modal
   const openEditModal = (purchase: Purchase) => {
+    const taxSum = extractPurchaseTaxSummary(purchase)
     setEditingPurchase(purchase)
     setFormSupplierId(purchase.supplier_id || '')
     setFormPurchaseNumber(purchase.purchase_number)
@@ -464,6 +499,9 @@ export default function PurchasesPage() {
     setFormAmountPaid((purchase.amount_paid || 0).toString())
     setFormPaymentAccountId('')
     setFormAttachmentUrl(purchase.attachment_url || '')
+    setFormTaxIds(taxSum.taxLines.map(l => l.tax_id).filter((id): id is string => Boolean(id)))
+    setFormTaxMode(taxSum.isInclusive ? 'inclusive' : 'exclusive')
+    setFormTaxCreditable(taxSum.isCreditable)
     setUploadProgress('')
     setIsCreateOpen(true)
   }
@@ -486,15 +524,25 @@ export default function PurchasesPage() {
     }
 
 
+    if (purchaseTaxCalc.rawGrandTotalBeforeClamp < 0) {
+      alert('Total potongan pajak tidak boleh melebihi total tagihan pembelian!')
+      return
+    }
+
     const paidAmt = parseFloat(formAmountPaid) || 0
     if (paidAmt > 0 && !formPaymentAccountId) {
       alert('Pilih Kas/Bank untuk uang muka/pembayaran awal!')
+      return
+    }
+    if (paidAmt > createGrandTotal) {
+      alert('Uang muka tidak boleh melebihi total tagihan!')
       return
     }
 
     setCreateLoading(true)
     try {
       const payload = {
+        business_id: activeBizId || undefined,
         supplier_id: formSupplierId || null,
         purchase_number: formPurchaseNumber.trim(),
         date: formDate,
@@ -511,7 +559,10 @@ export default function PurchasesPage() {
         other_fees: parseFloat(formFees) || 0,
         amount_paid: paidAmt,
         payment_method_account_id: formPaymentAccountId || null,
-        attachment_url: formAttachmentUrl || null
+        attachment_url: formAttachmentUrl || null,
+        tax_ids: formTaxIds,
+        tax_mode: formTaxMode,
+        tax_creditable: formTaxCreditable
       }
 
       const url = editingPurchase ? `/api/purchases?id=${editingPurchase.id}` : '/api/purchases'
@@ -528,6 +579,7 @@ export default function PurchasesPage() {
         throw new Error(errData.error || 'Gagal menyimpan pembelian')
       }
 
+      if (activeBizId) invalidateAccountingReportCache(activeBizId)
       setIsCreateOpen(false)
       setEditingPurchase(null)
       refreshData()
@@ -553,6 +605,7 @@ export default function PurchasesPage() {
         throw new Error(errData.error || 'Gagal menghapus pembelian')
       }
 
+      if (activeBizId) invalidateAccountingReportCache(activeBizId)
       refreshData()
     } catch (err: any) {
       alert(err.message)
@@ -616,6 +669,7 @@ export default function PurchasesPage() {
         throw new Error(errData.error || 'Gagal mencatat pembayaran')
       }
 
+      if (activeBizId) invalidateAccountingReportCache(activeBizId)
       setIsPayOpen(false)
       refreshData()
     } catch (err: any) {
@@ -962,6 +1016,23 @@ export default function PurchasesPage() {
                 ))}
               </div>
 
+              {/* Tax Controls (Optional Progressive Disclosure) */}
+              {activeBizId && (
+                <PurchaseTaxControls
+                  businessId={activeBizId}
+                  availableTaxes={availableTaxes}
+                  selectedTaxIds={formTaxIds}
+                  taxMode={formTaxMode}
+                  taxCreditable={formTaxCreditable}
+                  taxCalc={purchaseTaxCalc}
+                  contextLabel="Pembelian"
+                  onChangeSelectedTaxIds={setFormTaxIds}
+                  onChangeTaxMode={setFormTaxMode}
+                  onChangeTaxCreditable={setFormTaxCreditable}
+                  onTaxCreated={newTax => setAvailableTaxes(prev => [...prev, newTax])}
+                />
+              )}
+
               {/* Discount, Fees, and Initial Payment */}
               <div className="grid grid-cols-2 gap-4 border-t border-gray-100 pt-3">
                 <div className="space-y-3">
@@ -999,6 +1070,21 @@ export default function PurchasesPage() {
                         <span>-{formatPrice(parseFloat(formDiscount))}</span>
                       </div>
                     )}
+                    {purchaseTaxCalc.taxLines.map((tl, idx) => (
+                      <div
+                        key={`${tl.tax_id || tl.name}-${idx}`}
+                        className={`flex justify-between text-xs font-bold uppercase ${
+                          tl.tax_type === 'withholding_tax' ? 'text-amber-600' : 'text-blue-600'
+                        }`}
+                      >
+                        <span>{tl.short_code || tl.name}:</span>
+                        <span>
+                          {tl.tax_type === 'withholding_tax'
+                            ? `-${formatPrice(tl.tax_amount)}`
+                            : (tl.is_inclusive ? `(Inkl.) ${formatPrice(tl.tax_amount)}` : `+${formatPrice(tl.tax_amount)}`)}
+                        </span>
+                      </div>
+                    ))}
                     {parseFloat(formFees) > 0 && (
                       <div className="flex justify-between text-xs text-blue-500 font-bold uppercase">
                         <span>Biaya Tambahan:</span>

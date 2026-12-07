@@ -9,6 +9,7 @@ import { useUserContext } from '@/components/UserContext'
 import { usePageBackNavigation } from '@/hooks/usePageBackNavigation'
 import { fetchAllSupabaseRows, fetchAllBusinessProducts } from '@/lib/chunkedQueryHelper'
 import { calculateProductsHppBatch, ProductHppResult } from '@/lib/recipeHelper'
+import { extractPurchaseTaxSummary } from '@/lib/taxEngine'
 import { TemporalDateFilter, TemporalFilterValue } from '@/components/ui/TemporalDateFilter'
 import {
   getLocalDateRangeLimits,
@@ -68,6 +69,10 @@ type RawPurchaseRow = {
   discount_amount: number | string | null
   other_fees: number | string | null
   grand_total: number | string | null
+  tax_mode?: string | null
+  tax_creditable?: boolean | null
+  tax_total?: number | string | null
+  tax_lines?: any
   items_json: any
 }
 
@@ -490,13 +495,26 @@ async function fetchPurchasesFallbackLazy(businessId: string): Promise<RawPurcha
   }
 
   try {
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from('purchases')
-      .select('id, purchase_number, date, subtotal, discount_amount, other_fees, grand_total, items_json')
+      .select('id, purchase_number, date, subtotal, discount_amount, other_fees, grand_total, tax_mode, tax_creditable, tax_total, tax_lines, items_json')
       .eq('business_id', businessId)
       .order('date', { ascending: false })
       .order('id', { ascending: true })
       .range(0, 499)
+
+    if (error) {
+      // Backward-compatible fallback if tax columns are not yet present in DB
+      const legacyRes = await supabase
+        .from('purchases')
+        .select('id, purchase_number, date, subtotal, discount_amount, other_fees, grand_total, items_json')
+        .eq('business_id', businessId)
+        .order('date', { ascending: false })
+        .order('id', { ascending: true })
+        .range(0, 499)
+      data = legacyRes.data as any
+      error = legacyRes.error
+    }
 
     const rows = !error && Array.isArray(data) ? (data as RawPurchaseRow[]) : []
     purchasesMemoryCache.set(businessId, { rows, timestamp: Date.now() })
@@ -868,7 +886,11 @@ export default function ProductPerformancePage() {
       if (items.length === 0) continue
       const sub = toNum(po.subtotal)
       const grand = toNum(po.grand_total)
-      const ratio = sub > 0 && grand > 0 ? grand / sub : 1
+      const taxSummary = extractPurchaseTaxSummary(po)
+      const effectiveCostTotal = taxSummary.hasTax
+        ? Math.max(0, grand - taxSummary.creditableInputVatTotal + taxSummary.withholdingTaxTotal)
+        : grand
+      const ratio = sub > 0 && effectiveCostTotal > 0 ? effectiveCostTotal / sub : 1
       const poNumber = cleanText(po.purchase_number) || 'Nota Pembelian'
       const poDate = cleanText(po.date).slice(0, 10)
 
