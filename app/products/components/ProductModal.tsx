@@ -1,5 +1,6 @@
 "use client"
 import { useState, useEffect, useMemo, useRef } from 'react'
+import Link from 'next/link'
 import { createPortal } from 'react-dom'
 import { supabase } from '@/lib/supabase'
 import { useModalBackHandler } from '@/hooks/useModalBackHandler'
@@ -935,9 +936,6 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
         type,
         category_id: finalCategoryId,
         stock_type: stockType,
-        stock_quantity: stockType === 'tracked'
-          ? (variantRows.length > 0 ? variantRows.reduce((sum, v) => sum + (Number(v.stock_quantity) || 0), 0) : Number(stockQuantity))
-          : 0,
         min_stock_alert: Number(minStockAlert) || 0,
         unit: effectiveUnit,
         pricing_type: pricingType,
@@ -946,6 +944,12 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
         hpp_type: hppType,
         prevent_below_hpp: globalPriceGuardEnabled ? true : preventBelowHpp,
         updated_at: new Date().toISOString()
+      }
+
+      // On create: initialize stock_quantity = 0; trg_sync_product_stock_from_moves updates it atomically when STOK-AWAL is inserted.
+      // On edit: omit stock_quantity completely so editing product metadata never overwrites ledger stock.
+      if (!product?.id) {
+        productPayload.stock_quantity = 0
       }
 
       let savedProductId = product?.id
@@ -1000,19 +1004,23 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
 
       // Record initial opening stock for standard product if newly created with stock > 0 and no variants
       if (!product?.id && savedProductId && variantRows.length === 0 && stockType === 'tracked' && Number(stockQuantity) > 0) {
-        try {
-          await supabase.from('stock_moves').insert({
-            business_id: businessId,
-            product_id: savedProductId,
-            type: 'receipt',
-            bucket: 'main',
-            qty: Number(stockQuantity),
-            reference: 'STOK-AWAL',
-            description: `Stok awal produk: ${name.trim()}`,
-            status: 'done'
-          })
-        } catch (smErr) {
-          console.warn('Note: initial product stock_moves fallback:', smErr)
+        const { error: smErr } = await supabase.from('stock_moves').insert({
+          business_id: businessId,
+          product_id: savedProductId,
+          reference: 'STOK-AWAL',
+          qty: Number(stockQuantity),
+          unit_cost: Number(finalHpp || 0),
+          type: 'adjustment',
+          status: 'done',
+          bucket: 'main',
+          source_type: 'manual',
+          origin_location_id: null,
+          destination_location_id: null,
+          lot_number: null,
+          created_at: new Date().toISOString()
+        })
+        if (smErr) {
+          throw new Error(`Produk tersimpan, tetapi gagal mencatat stok awal ke kartu stok: ${smErr.message}`)
         }
       }
 
@@ -1095,8 +1103,7 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
                 price: vEffectivePrice,
                 price_tiers: vTiers,
                 wholesale_tiers: normalizeWholesaleTiers(v.wholesale_tiers || []),
-                cost_price: vEffectiveCostPrice,
-                stock_quantity: Number(v.stock_quantity) || 0
+                cost_price: vEffectiveCostPrice
               }
 
               if (v.id) {
@@ -1108,14 +1115,16 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
                   await supabase.from('product_variants').update(fallbackV).eq('id', v.id)
                 }
               } else {
+                // New variant starts at 0; trg_sync_product_stock_from_moves syncs it from STOK-AWAL-VARIAN
+                const insertVPayload = { ...vPayload, stock_quantity: 0 }
                 let { data: newV, error: insVErr } = await supabase
                   .from('product_variants')
-                  .insert(vPayload)
+                  .insert(insertVPayload)
                   .select('id')
                   .single()
 
                 if (insVErr) {
-                  const fallbackV = { ...vPayload }
+                  const fallbackV: Record<string, any> = { ...insertVPayload }
                   delete fallbackV.price_tiers
                   delete fallbackV.wholesale_tiers
                   const retryV = await supabase.from('product_variants').insert(fallbackV).select('id').single()
@@ -1123,26 +1132,34 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
                 }
 
                 if (newV?.id && stockType === 'tracked' && Number(v.stock_quantity) > 0) {
-                  try {
-                    await supabase.from('stock_moves').insert({
-                      business_id: businessId,
-                      product_id: savedProductId,
-                      variant_id: newV.id,
-                      type: 'receipt',
-                      bucket: 'main',
-                      qty: Number(v.stock_quantity),
-                      reference: 'STOK-AWAL-VARIAN',
-                      description: `Stok awal variasi: ${v.name.trim()}`,
-                      status: 'done'
-                    })
-                  } catch (smErr) {
-                    console.warn('Note: initial variant stock_moves fallback:', smErr)
+                  const { error: smErr } = await supabase.from('stock_moves').insert({
+                    business_id: businessId,
+                    product_id: savedProductId,
+                    variant_id: newV.id,
+                    reference: 'STOK-AWAL-VARIAN',
+                    qty: Number(v.stock_quantity),
+                    unit_cost: Number(vEffectiveCostPrice || 0),
+                    type: 'adjustment',
+                    status: 'done',
+                    bucket: 'main',
+                    source_type: 'manual',
+                    origin_location_id: null,
+                    destination_location_id: null,
+                    lot_number: null,
+                    created_at: new Date().toISOString()
+                  })
+                  if (smErr) {
+                    throw Object.assign(
+                      new Error(`Varian "${v.name.trim()}" tersimpan, tetapi gagal mencatat stok awal ke kartu stok: ${smErr.message}`),
+                      { isStockMoveError: true }
+                    )
                   }
                 }
               }
             }
           }
-        } catch (vErr) {
+        } catch (vErr: any) {
+          if (vErr?.isStockMoveError) throw vErr
           console.warn('Note: Variant save fallback:', vErr)
         }
       }
@@ -1621,44 +1638,76 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
                       </div>
 
                       {stockType === 'tracked' && (
-                        <div className="mt-3 p-3 bg-blue-50/50 border border-blue-100 rounded-xl grid grid-cols-1 sm:grid-cols-2 gap-3 animate-in slide-in-from-top-2 duration-150">
-                          <div>
-                            <label className="block text-[10px] font-bold text-blue-800 uppercase tracking-wider mb-1">
-                              {variantRows.length > 0 ? 'Total Stok Varian' : 'Jumlah Stok Fisik *'}
-                            </label>
-                            {variantRows.length > 0 ? (
+                        <div className="mt-3 p-3 bg-blue-50/50 border border-blue-100 rounded-xl space-y-2.5 animate-in slide-in-from-top-2 duration-150">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                              <label className="block text-[10px] font-bold text-blue-800 uppercase tracking-wider mb-1">
+                                {variantRows.length > 0
+                                  ? 'Total Stok Varian (Terkunci)'
+                                  : product?.id
+                                    ? 'Stok Saat Ini (Terkunci)'
+                                    : 'Stok Awal Fisik *'}
+                              </label>
+                              {variantRows.length > 0 ? (
+                                <input
+                                  type="number"
+                                  disabled
+                                  className="w-full p-2 border border-blue-200 rounded-lg text-xs font-bold text-blue-900 bg-blue-100/60 cursor-not-allowed"
+                                  value={variantRows.reduce((sum, v) => sum + (Number(v.stock_quantity) || 0), 0)}
+                                />
+                              ) : product?.id ? (
+                                <input
+                                  type="number"
+                                  disabled
+                                  className={`w-full p-2 border rounded-lg text-xs font-bold cursor-not-allowed ${
+                                    Number(stockQuantity) <= 0
+                                      ? 'border-rose-200 bg-rose-50 text-rose-700'
+                                      : 'border-slate-200 bg-slate-100 text-slate-700'
+                                  }`}
+                                  value={stockQuantity}
+                                  title="Stok hanya dapat diubah melalui Stock Opname atau Pembelian"
+                                />
+                              ) : (
+                                <input
+                                  type="number"
+                                  step="any"
+                                  min="0"
+                                  required
+                                  className="w-full p-2 border border-blue-200 rounded-lg focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 outline-none text-xs font-semibold text-slate-800 bg-white"
+                                  value={stockQuantity === 0 ? '' : stockQuantity}
+                                  onChange={e => setStockQuantity(e.target.value === '' ? 0 : Number(e.target.value))}
+                                  placeholder="0"
+                                />
+                              )}
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-bold text-blue-800 uppercase tracking-wider mb-1">
+                                Batas Peringatan Stok (Alert)
+                              </label>
                               <input
                                 type="number"
-                                disabled
-                                className="w-full p-2 border border-blue-200 rounded-lg text-xs font-bold text-blue-900 bg-blue-100/60 cursor-not-allowed"
-                                value={variantRows.reduce((sum, v) => sum + (Number(v.stock_quantity) || 0), 0)}
-                              />
-                            ) : (
-                              <input
-                                type="number"
-                                step="any"
                                 min="0"
-                                required
                                 className="w-full p-2 border border-blue-200 rounded-lg focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 outline-none text-xs font-semibold text-slate-800 bg-white"
-                                value={stockQuantity === 0 ? '' : stockQuantity}
-                                onChange={e => setStockQuantity(e.target.value === '' ? 0 : Number(e.target.value))}
-                                placeholder="0"
+                                value={minStockAlert === 0 ? '' : minStockAlert}
+                                onChange={e => setMinStockAlert(e.target.value === '' ? 0 : Number(e.target.value))}
+                                placeholder="Contoh: 5"
                               />
-                            )}
+                            </div>
                           </div>
-                          <div>
-                            <label className="block text-[10px] font-bold text-blue-800 uppercase tracking-wider mb-1">
-                              Batas Peringatan Stok (Alert)
-                            </label>
-                            <input
-                              type="number"
-                              min="0"
-                              className="w-full p-2 border border-blue-200 rounded-lg focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 outline-none text-xs font-semibold text-slate-800 bg-white"
-                              value={minStockAlert === 0 ? '' : minStockAlert}
-                              onChange={e => setMinStockAlert(e.target.value === '' ? 0 : Number(e.target.value))}
-                              placeholder="Contoh: 5"
-                            />
-                          </div>
+                          {product?.id && (
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 pt-2 border-t border-blue-100 text-[11px] text-slate-600">
+                              <span>
+                                🔒 Perubahan stok tidak dapat dilakukan di Edit Produk. Gunakan <strong>Stock Opname</strong> atau transaksi <strong>Pembelian</strong>.
+                              </span>
+                              <Link
+                                href="/stock-opname"
+                                onClick={onClose}
+                                className="shrink-0 font-bold text-blue-700 hover:text-blue-900 underline underline-offset-2"
+                              >
+                                Buka Stock Opname →
+                              </Link>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -2289,21 +2338,37 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
                             </div>
 
                             <div className="sm:col-span-2">
-                              <label className="block text-[9px] font-bold text-slate-400 uppercase mb-1">Stok Varian</label>
-                              <input
-                                type="number"
-                                min="0"
-                                className="w-full p-2 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 outline-none focus:border-blue-600"
-                                value={v.stock_quantity}
-                                onChange={e => {
-                                  const val = Number(e.target.value) || 0
-                                  setVariantRows(prev => {
-                                    const copy = [...prev]
-                                    copy[vIdx] = { ...copy[vIdx], stock_quantity: val }
-                                    return copy
-                                  })
-                                }}
-                              />
+                              <label className="block text-[9px] font-bold text-slate-400 uppercase mb-1">
+                                {v.id ? 'Stok (Terkunci)' : 'Stok Awal'}
+                              </label>
+                              {v.id ? (
+                                <input
+                                  type="number"
+                                  disabled
+                                  className={`w-full p-2 border rounded-lg text-xs font-bold cursor-not-allowed ${
+                                    Number(v.stock_quantity) <= 0
+                                      ? 'border-rose-200 bg-rose-50 text-rose-700'
+                                      : 'border-slate-200 bg-slate-100 text-slate-700'
+                                  }`}
+                                  value={v.stock_quantity}
+                                  title="Ubah stok varian melalui Stock Opname atau Pembelian"
+                                />
+                              ) : (
+                                <input
+                                  type="number"
+                                  min="0"
+                                  className="w-full p-2 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 outline-none focus:border-blue-600"
+                                  value={v.stock_quantity}
+                                  onChange={e => {
+                                    const val = Number(e.target.value) || 0
+                                    setVariantRows(prev => {
+                                      const copy = [...prev]
+                                      copy[vIdx] = { ...copy[vIdx], stock_quantity: val }
+                                      return copy
+                                    })
+                                  }}
+                                />
+                              )}
                             </div>
                           </div>
 

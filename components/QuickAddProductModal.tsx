@@ -82,6 +82,10 @@ export default function QuickAddProductModal({
     setErrorMessage('')
 
     try {
+      const isTrackedPhysical = type === 'physical' && trackStock
+      const parsedInitialStock = isTrackedPhysical ? (Number(initialStock) || 0) : 0
+
+      // Initialize stock_quantity = 0; trg_sync_product_stock_from_moves syncs it atomically from STOK-AWAL
       const payload: Record<string, any> = {
         business_id: businessId,
         name: name.trim(),
@@ -89,8 +93,8 @@ export default function QuickAddProductModal({
         price: Number(price) || 0,
         cost_price: Number(costPrice) || 0,
         sku: sku.trim() || null,
-        stock_type: type === 'physical' && trackStock ? 'tracked' : 'available',
-        stock_quantity: type === 'physical' && trackStock ? (Number(initialStock) || 0) : 0
+        stock_type: isTrackedPhysical ? 'tracked' : 'available',
+        stock_quantity: 0
       }
 
       const { data: newProd, error } = await supabase
@@ -100,6 +104,27 @@ export default function QuickAddProductModal({
         .single()
 
       if (error) throw error
+
+      if (newProd?.id && isTrackedPhysical && parsedInitialStock > 0) {
+        const { error: smErr } = await supabase.from('stock_moves').insert({
+          business_id: businessId,
+          product_id: newProd.id,
+          reference: 'STOK-AWAL',
+          qty: parsedInitialStock,
+          unit_cost: Number(costPrice) || 0,
+          type: 'adjustment',
+          status: 'done',
+          bucket: 'main',
+          source_type: 'manual',
+          origin_location_id: null,
+          destination_location_id: null,
+          lot_number: null,
+          created_at: new Date().toISOString()
+        })
+        if (smErr) {
+          throw new Error(`Produk tersimpan, tetapi gagal mencatat stok awal ke kartu stok: ${smErr.message}`)
+        }
+      }
 
       if (newProd) {
         onSuccess(newProd)
