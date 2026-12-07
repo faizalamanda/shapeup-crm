@@ -78,35 +78,37 @@ export async function PATCH(
     const { name, phone, email, category, address_data, metadata } = body || {}
 
     const targetName = name !== undefined ? String(name).trim() : existing.name
-    let targetPhone = existing.phone
+    let targetPhone: string | null = existing.phone || null
 
-    if (phone !== undefined && phone !== null) {
-      const cleanPhone = normalizePhoneCanonical(phone)
-      targetPhone = cleanPhone
+    if (phone !== undefined) {
+      const cleanPhone = phone !== null ? normalizePhoneCanonical(phone) : ''
+      targetPhone = cleanPhone || null
 
-      // Check if phone number is already used by ANOTHER customer in the same business
-      const phoneVariants = buildPhoneSearchVariants(targetPhone)
-      const { data: phoneCheckList, error: phoneErr } = await supabaseAdmin
-        .from('customers')
-        .select('id, name')
-        .eq('business_id', businessId)
-        .in('phone', phoneVariants.length > 0 ? phoneVariants : [targetPhone])
-        .neq('id', id)
-        .limit(1)
+      if (targetPhone) {
+        // Check if phone number is already used by ANOTHER customer in the same business
+        const phoneVariants = buildPhoneSearchVariants(targetPhone)
+        const { data: phoneCheckList, error: phoneErr } = await supabaseAdmin
+          .from('customers')
+          .select('id, name')
+          .eq('business_id', businessId)
+          .in('phone', phoneVariants.length > 0 ? phoneVariants : [targetPhone])
+          .neq('id', id)
+          .limit(1)
 
-      if (phoneErr) throw phoneErr
-      if (phoneCheckList && phoneCheckList.length > 0) {
-        return NextResponse.json(
-          {
-            error: `Nomor HP sudah digunakan oleh customer lain: ${phoneCheckList[0].name}`
-          },
-          { status: 400 }
-        )
+        if (phoneErr) throw phoneErr
+        if (phoneCheckList && phoneCheckList.length > 0) {
+          return NextResponse.json(
+            {
+              error: `Nomor HP sudah digunakan oleh customer lain: ${phoneCheckList[0].name}`
+            },
+            { status: 400 }
+          )
+        }
       }
     }
 
-    if (!targetName || !targetPhone) {
-      return NextResponse.json({ error: 'Nama dan Nomor HP wajib diisi' }, { status: 400 })
+    if (!targetName) {
+      return NextResponse.json({ error: 'Nama pelanggan wajib diisi' }, { status: 400 })
     }
 
     const mergedMetadata =

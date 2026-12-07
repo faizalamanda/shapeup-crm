@@ -586,7 +586,7 @@ export async function resolveOrCreateCustomer(
     .insert({
       business_id: businessId,
       name: cleanName,
-      phone: cleanPhone || '',
+      phone: cleanPhone || null,
       email: email ? String(email).trim() : null,
       category: category || 'General',
       address_data: address_data || null,
