@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx'
-import { DEFAULT_TIMEZONE } from '@/lib/timeUtils'
+import { DEFAULT_TIMEZONE, getBusinessTimezone, resolveOrderTimestamp } from '@/lib/timeUtils'
 import { downloadWorkbook, shareOrDownloadWorkbook } from '@/lib/fileExporter'
 
 export interface OrderExportOptions {
@@ -24,9 +24,11 @@ export function formatExportDateTime(
   const d = typeof dateInput === 'string' ? new Date(dateInput) : dateInput
   if (isNaN(d.getTime())) return { date: '-', time: '-' }
 
+  const tz = getBusinessTimezone(timezone)
+
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: timezone,
+      timeZone: tz,
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -39,7 +41,8 @@ export function formatExportDateTime(
     const year = parts.find(p => p.type === 'year')?.value || '0000'
     const month = parts.find(p => p.type === 'month')?.value || '00'
     const day = parts.find(p => p.type === 'day')?.value || '00'
-    const hour = parts.find(p => p.type === 'hour')?.value || '00'
+    const rawHour = parts.find(p => p.type === 'hour')?.value || '00'
+    const hour = rawHour === '24' ? '00' : rawHour
     const minute = parts.find(p => p.type === 'minute')?.value || '00'
     const second = parts.find(p => p.type === 'second')?.value || '00'
 
@@ -153,7 +156,7 @@ export function buildOrderSummaryRows(orders: any[], timezone: string = DEFAULT_
       o.payment_status === 'paid' ? 'Lunas' :
       o.payment_status === 'partial' ? 'Sebagian / DP' : 'Belum Bayar'
 
-    const { date, time } = formatExportDateTime(o.order_date, timezone)
+    const { date, time } = formatExportDateTime(resolveOrderTimestamp(o), timezone)
 
     // Parse items into separate multi-line SKU and Product Name columns
     const items = normalizeOrderItems(o.items_json)
@@ -232,7 +235,7 @@ export function buildOrderItemRows(orders: any[], timezone: string = DEFAULT_TIM
       o.payment_status === 'paid' ? 'Lunas' :
       o.payment_status === 'partial' ? 'Sebagian / DP' : 'Belum Bayar'
 
-    const { date, time } = formatExportDateTime(o.order_date, timezone)
+    const { date, time } = formatExportDateTime(resolveOrderTimestamp(o), timezone)
     const items = normalizeOrderItems(o.items_json)
 
     if (items.length === 0) {

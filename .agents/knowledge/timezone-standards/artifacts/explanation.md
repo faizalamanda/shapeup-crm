@@ -51,6 +51,10 @@ const { data: profile } = await supabase
 const businessTimezone = profile.businesses?.timezone || 'Asia/Jakarta'
 ```
 
+### Export Files (Excel / CSV) & Null Timezone Guard
+- **NEVER** pass raw `activeBusiness?.timezone` directly into `new Intl.DateTimeFormat(..., { timeZone })` relying only on ES6 default parameters (`timezone = DEFAULT_TIMEZONE`), because `null` or `""` from DB rows bypasses ES6 defaults, throws a `RangeError`, and silently falls back to UTC `toISOString()`. Always normalize first with `getBusinessTimezone(timezone)` from `@/lib/timeUtils`.
+- Always resolve order timestamps with `resolveOrderTimestamp(o)` (`order_date_utc -> order_date -> date -> created_at`) and generate export filename date stamps (`Export_Orders_..._YYYY-MM-DD`) via `formatLocalDateString(new Date(), resolvedTimezone)`.
+
 ## Document Numbering Date Format & Multi-Country Reminder (`localzone`)
 
 1. **Separation of Concerns (Timezone vs. Document Date Ordering):**

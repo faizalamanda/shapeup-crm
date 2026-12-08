@@ -81,3 +81,33 @@ Pada modul Laporan Inventory ([InventoryReportsMain.tsx](file:///home/faiz-jazul
    - `valuation`: Perbandingan penilaian finansial **FIFO, AVCO, LIFO, dan Standard Cost** per SKU.
    - `returns`: Daftar Audit Karantina Retur beserta status verifikasi gudang.
 
+---
+
+## 4. Standar Ekspor Data Pesanan (`/orders`) — Kategori Produk, High-Cardinality Cache & Zona Waktu Bisnis
+
+Pada modul Ekspor Pesanan ([OrderExportModal.tsx](file:///home/faiz-jazuli/shapeup-crm/app/orders/components/OrderExportModal.tsx), [orderExportService.ts](file:///home/faiz-jazuli/shapeup-crm/app/orders/services/orderExportService.ts), dan [app/api/orders/export/route.ts](file:///home/faiz-jazuli/shapeup-crm/app/api/orders/export/route.ts)):
+
+1. **Kolom `Kategori Produk` Sinkron & Sel Kosong:**
+   - **Sheet 1 (*Ringkasan Pesanan*):** Kolom `Kategori Produk` ditempatkan tepat setelah `Nama Produk` dengan format multi-baris (`\n`) yang sejajar 1:1 dengan kolom `SKU Produk` dan `Nama Produk`. Jika seluruh item dalam pesanan tidak memiliki kategori (atau tanpa rincian produk), nilai sel dikosongkan (`""`, **bukan** `"-"` atau `"\n"`).
+   - **Sheet 2 (*Rincian Produk*):** Kolom `Kategori Produk` ditempatkan tepat setelah `Nama Produk` (sebelum `Variasi / Modifiers`) untuk analisis *Pivot Table*, dan bernilai kosong (`""`) apabila produk belum berkategori.
+
+2. **Arsitektur Lookup Kategori Cepat & Anti-Timeout (`app/api/orders/export/route.ts`):**
+   - **Parallel Minimal-Column Fetch (Zero Lateral Join):** Kueri ke `categories`, `products`, dan `product_variants` dijalankan **terpisah & paralel (`Promise.all`)** dengan kolom minimal (`id, name, sku, category_id`) menggunakan `fetchAllSupabaseRows()` + tie-breaker `.order('id', { ascending: true })` (bebas batas `1.000` baris PostgREST dan bebas *8s statement_timeout* akibat lateral join).
+   - **L0 Server Memory Cache (TTL 60 detik) + Single-Flight Deduplication:** Peta lookup (`globalThis.__suOrderExportCatCache`) dijalankan paralel bersama RPC `get_order_list` dan dibagikan antarchunk ekspor berurutan.
+   - **Mode `action: 'enrich_categories'` (`scope === 'page'`):** Menjalankan *targeted `.in()` lookup* untuk item pada halaman aktif, dengan fallback *case-insensitive* otomatis ke full lookup apabila terdapat item legacy tanpa UUID yang belum cocok.
+   - **Anti-Crash Fallback & Kompatibilitas Data Lama:**
+     - `normalizeOrderItems()` mendukung `items_json` berbentuk array JSONB maupun string JSON terserialisasi (`"[...]"`).
+     - `resolveItemCategory()` memprioritaskan `category_name` $\rightarrow$ `category` (string / `{ name }`) $\rightarrow$ `categories` (array) $\rightarrow$ `category_id` $\rightarrow$ `product_id` $\rightarrow$ `id` $\rightarrow$ `variant_id`/`variation_id` $\rightarrow$ `sku` $\rightarrow$ `name` (termasuk strip suffix `" - {variantName}"` & `" - ..."` terakhir) $\rightarrow$ `""`.
+     - Kegagalan lookup dibungkus `try/catch` dan mengembalikan lookup kosong (tidak masuk cache) agar ekspor order tidak pernah gagal total.
+   - **Zero-Drift Multi-Business Context:** Wajib memakai `getApiContext({ req, requestedBusinessId })` disertai `business_id` + header `x-business-id` dari klien, serta chunking 200 ID untuk fallback query `created_by`.
+
+3. **Standar Zona Waktu Bisnis (`orderExportService.ts` & `OrderExportModal.tsx`):**
+   - Zona waktu wajib dinormalisasi melalui `getBusinessTimezone(businessTimezone)` dari `@/lib/timeUtils` agar nilai `null`/`""` tidak lolos ke `Intl.DateTimeFormat` dan diam-diam jatuh ke fallback UTC `toISOString()`.
+   - Pembacaan timestamp transaksi wajib memakai `resolveOrderTimestamp(o)` (`order_date_utc` $\rightarrow$ `order_date` $\rightarrow$ `date` $\rightarrow$ `created_at`) dengan guard tengah malam (`hour === '24' ? '00' : hour`).
+   - Penamaan file ekspor (`Export_Orders_<Bisnis>_YYYY-MM-DD`) wajib memakai tanggal kalender lokal bisnis via `formatLocalDateString(new Date(), resolvedTimezone)`.
+
+4. **Efisiensi CPU SheetJS Community Edition & Modal Guard:**
+   - Dilarang melakukan iterasi sel untuk menulis `cell.s` pada ekspor besar (`xlsx` v0.18.5 Community Edition mengabaikan properti `cell.s`, sehingga loop hanya membebani CPU browser/HP).
+   - `OrderExportModal.tsx` wajib memakai *One-Time Transition Guard* (`prevIsOpenRef`) untuk mereset banner error/sukses saat modal dibuka ulang tanpa mengganggu ekspor aktif.
+
+

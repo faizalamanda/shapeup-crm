@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { FullScreenModal } from '@/components/ui/FullScreenModal'
 import { exportOrdersToFile } from '../services/orderExportService'
-import { DEFAULT_TIMEZONE } from '@/lib/timeUtils'
+import { DEFAULT_TIMEZONE, getBusinessTimezone, formatLocalDateString } from '@/lib/timeUtils'
 import { canUseNativeFileShare } from '@/lib/fileExporter'
 
 interface OrderExportModalProps {
@@ -44,6 +44,7 @@ export function OrderExportModal({
   const [successMsg, setSuccessMsg] = useState<string | null>(null)
   const [supportsNativeShare, setSupportsNativeShare] = useState(false)
   const prevIsOpenRef = useRef(false)
+  const resolvedTimezone = getBusinessTimezone(businessTimezone)
 
   useEffect(() => {
     setSupportsNativeShare(canUseNativeFileShare())
@@ -77,7 +78,7 @@ export function OrderExportModal({
     setProgressPercent(5)
     setProgressText('Menyiapkan parameter ekspor...')
 
-    const dateStamp = new Date().toISOString().slice(0, 10)
+    const dateStamp = formatLocalDateString(new Date(), resolvedTimezone)
     const cleanBizName = (businessName || 'Bisnis').replace(/[^a-zA-Z0-9_-]/g, '_')
     const fileName = `Export_Orders_${cleanBizName}_${dateStamp}`
 
@@ -208,7 +209,7 @@ export function OrderExportModal({
         format,
         layout: format === 'csv' && layout === 'multisheet' ? 'summary' : layout,
         fileName,
-        timezone: businessTimezone,
+        timezone: resolvedTimezone,
         mode,
       })
 
@@ -593,7 +594,7 @@ export function OrderExportModal({
         <div className="p-3 rounded-xl bg-gray-50 border border-gray-200 text-[#6B6B63] text-[11px] flex items-center gap-2">
           <span className="text-sm">🕒</span>
           <span>
-            Waktu transaksi diformat sesuai zona waktu bisnis: <strong>{businessTimezone}</strong>. Semua nominal uang berupa IDR murni tanpa desimal.
+            Waktu transaksi diformat sesuai zona waktu bisnis: <strong>{resolvedTimezone}</strong>. Semua nominal uang berupa IDR murni tanpa desimal.
           </span>
         </div>
 
