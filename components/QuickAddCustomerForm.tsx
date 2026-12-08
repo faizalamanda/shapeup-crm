@@ -35,6 +35,7 @@ export type NewCustomerFormData = {
   name: string
   phone: string
   email: string
+  tax_id?: string
   address: AddressData
   marketplace_profiles?: MarketplaceProfiles
 }
@@ -43,6 +44,7 @@ export const EMPTY_CUSTOMER_FORM: NewCustomerFormData = {
   name: '',
   phone: '',
   email: '',
+  tax_id: '',
   address: EMPTY_ADDRESS,
   marketplace_profiles: {
     shopee: '',
@@ -95,8 +97,8 @@ export function QuickAddCustomerForm({ value, onChange, compact = false, customP
 
   const identityFields = (
     <div className="space-y-4">
-      {/* Nama + Phone + Email */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {/* Nama + Phone + Email + NPWP */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div>
           <label className={labelCls}>Nama Lengkap *</label>
           <input
@@ -128,6 +130,16 @@ export function QuickAddCustomerForm({ value, onChange, compact = false, customP
             onChange={e => set('email', e.target.value)}
             placeholder="email@customer.com"
             className={inputCls}
+          />
+        </div>
+        <div>
+          <label className={labelCls}>NPWP / Tax ID (Opsional)</label>
+          <input
+            type="text"
+            value={value.tax_id || ''}
+            onChange={e => set('tax_id', e.target.value)}
+            placeholder="NPWP 15 digit atau 16 digit (NIK)"
+            className={`${inputCls} font-mono`}
           />
         </div>
       </div>

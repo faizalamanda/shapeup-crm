@@ -21,7 +21,7 @@ Dokumen skill ini menetapkan standar arsitektur dan aturan pengembangan modul **
 > [!IMPORTANT]
 > **Pengingat Wajib Besok / Sesi Berikutnya (Saat Menyentuh Customers, Suppliers, atau Contacts):**
 > Setiap kali user kembali membahas atau ingin melanjutkan modul kontak/pelanggan/pemasok, asisten AI **WAJIB mengingatkan**:
-> 1. **Status Fase 1 (Sudah Aktif):** Migrasi [20261208000000_create_unified_contacts_coexistence.sql](file:///home/faiz-jazuli/shapeup-crm/supabase/migrations/20261208000000_create_unified_contacts_coexistence.sql) sudah diterapkan di database dan lulus verifikasi awal `v_contact_parity_audit` (`0` baris mismatch pada 2026-12-07).
+> 1. **Status Fase 1 (Sudah Aktif):** Migrasi [20261208000000_create_unified_contacts_coexistence.sql](file:///home/faiz-jazuli/shapeup-crm/supabase/migrations/20261208000000_create_unified_contacts_coexistence.sql) sudah diterapkan di database dan lulus verifikasi awal `v_contact_parity_audit` (`0` baris mismatch pada 2026-12-07), serta telah dilengkapi ekstensi **Fase 1.5** melalui [20261208143000_add_tax_id_coexistence_sync.sql](file:///home/faiz-jazuli/shapeup-crm/supabase/migrations/20261208143000_add_tax_id_coexistence_sync.sql) untuk kolom `tax_id` (NPWP) di `customers` & `suppliers` + sinkronisasi 2-arah ke `contacts.tax_id` + audit paritas `tax_id`.
 > 2. **Cek Soak Test 24 Jam Dulu Sebelum Mulai Fase 2:** Jalankan ulang query audit paritas:
 >    ```sql
 >    SELECT * FROM public.v_contact_parity_audit WHERE NOT is_100_percent_synced;
@@ -53,6 +53,11 @@ Dokumen skill ini menetapkan standar arsitektur dan aturan pengembangan modul **
 6. **Multi-Tenant RLS & View Security:**
    - Tabel `public.contacts` wajib memakai RLS union (`owner_id` $\cup$ `business_staff` $\cup$ `active_business_id`).
    - Semua view (termasuk `v_contact_parity_audit`) wajib menyertakan `WITH (security_invoker = true)`.
+7. **Standar Kolom `tax_id` (NPWP) Co-Existence:**
+   - Kolom `tax_id text` ada di ketiga tabel (`contacts`, `customers`, `suppliers`), selalu dinormalisasi dengan `NULLIF(BTRIM(tax_id), '')` (termasuk di `fn_contacts_before_write`), tanpa validasi regex kaku 15 digit agar kompatibel dengan NPWP 15 digit lama maupun NPWP 16 digit/NIK (Coretax DJP).
+   - Saat *late-linking* supplier ↔ customer, gunakan `COALESCE(v_tax_id, v_prev_tax_id, tax_id)` agar NPWP eksisting tidak tertimpa `NULL`; saat edit supplier yang sudah tertaut (`OLD.customer_id = NEW.customer_id`), nilai `v_tax_id` langsung menimpa agar pengguna dapat mengedit/menghapus NPWP.
+   - API `/api/suppliers` wajib menerapkan *undefined-overwrite guard* (hanya memutasi `tax_id` bila `tax_id !== undefined`) dan *dual-cache invalidation* (`invalidateCustomerCache()` + `notifyCustomerDirectoryUpdate()`) jika terkait dengan `customer_id`.
+   - `v_contact_parity_audit` ikut memeriksa kesesuaian `tax_id` di `mis_c` dan `mis_s`.
 
 ---
 

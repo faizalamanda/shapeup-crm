@@ -63,6 +63,16 @@ File migrasi: [20261208000000_create_unified_contacts_coexistence.sql](file:///h
 ### 3.3 Status Audit Awal (2026-12-07)
 - `SELECT * FROM public.v_contact_parity_audit WHERE NOT is_100_percent_synced;` mengembalikan **`Success. No rows returned` (`0` baris mismatch)**.
 
+### 3.4 Ekstensi Fase 1.5: *Native Column Co-Existence* `tax_id` (NPWP) (2026-12-08)
+Agar pengguna dapat langsung menginput dan mencari NPWP sebelum Fase 2 (`/contacts`) selesai tanpa membuat sumber kebenaran ganda:
+- **Migrasi SQL:** [20261208143000_add_tax_id_coexistence_sync.sql](file:///home/faiz-jazuli/shapeup-crm/supabase/migrations/20261208143000_add_tax_id_coexistence_sync.sql) menambahkan `tax_id text` ke `public.customers` dan `public.suppliers`, menjalankan backfill idempoten dari `contacts.tax_id`, menambahkan normalisasi `NULLIF(BTRIM(NEW.tax_id), '')` di `fn_contacts_before_write()`, menyinkronkan `tax_id` secara 2-arah pada `fn_sync_contact_to_legacy`, `fn_sync_customer_to_contact`, dan `fn_sync_supplier_to_contact` (mendukung *late-linking*, edit/hapus pada record tertaut, dan *manual unlink*), serta memperluas `v_contact_parity_audit` untuk ikut memeriksa ketidakcocokan `tax_id`.
+- **Standar Format & Hardening Aplikasi:**
+  - Format `tax_id` disimpan bebas format (di-trim, `NULL` jika kosong) untuk mendukung NPWP 15 digit lama maupun NPWP 16 digit/NIK Coretax DJP.
+  - **Pre-Migration Zero-Downtime Fallback:** `lib/customerHelper.ts` (`isMissingTaxIdColumnError()` + `CUSTOMER_SELECT_COLS_LEGACY`), `app/api/customers/route.ts`, `app/api/customers/[id]/route.ts`, dan `app/api/suppliers/route.ts` memiliki fallback aman bila kolom `tax_id` belum aktif, serta mengembalikan HTTP `503` bila NPWP diisi sebelum migrasi dijalankan.
+  - **Undefined-Overwrite Guard & Dual-Cache Bridge:** `app/api/suppliers/route.ts` hanya memutasi `tax_id` ketika `tax_id !== undefined` (agar caller lama `/expenses/new` dan `/expenses/edit/[id]` tidak menimpa NPWP menjadi `null`), memanggil `invalidateCustomerCache()` di server, dan `app/suppliers/page.tsx` memanggil `invalidateSuppliersCache()` + `notifyCustomerDirectoryUpdate(undefined, 'invalidate', activeBizId)` bila pemasok tertaut ke pelanggan.
+  - **L2 Cache & Modal Guard:** `lib/customerDirectoryStore.ts` menjaga `tax_id` di fallback *ultra-compact* L2, `components/QuickAddSupplierModal.tsx` memakai `prevIsOpenRef` (*One-Time Transition Guard*), dan UI input/pencarian/tampilan NPWP aktif di `/suppliers`, `QuickAddSupplierModal`, `CustomerForm`, serta `CustomerDetail`.
+- **Kesiapan Fase 3:** Karena nama kolom `tax_id` sudah seragam di ketiga tabel, saat Fase 3 mengubah `customers` dan `suppliers` menjadi *Updatable Compatibility Views*, `tax_id` langsung memetakan 1:1 ke `contacts.tax_id` tanpa migrasi ulang.
+
 ---
 
 ## 4. Keputusan Produk yang Disetujui & Blueprint Fase 2

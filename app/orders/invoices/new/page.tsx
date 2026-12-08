@@ -602,6 +602,7 @@ export default function NewInvoicePage() {
         customer_name: isNewCustomer ? newCustForm.name : null,
         customer_phone: isNewCustomer ? (newCustForm.phone || null) : null,
         customer_email: isNewCustomer ? newCustForm.email : null,
+        customer_tax_id: isNewCustomer ? (newCustForm.tax_id?.trim() || null) : null,
         customer_address: isNewCustomer ? newCustForm.address : null,
         marketplace_profiles: isNewCustomer ? (newCustForm.marketplace_profiles || null) : null,
         order_number: invoiceNumber || null,

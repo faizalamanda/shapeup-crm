@@ -204,6 +204,7 @@ export async function PUT(
       customer_name,
       customer_phone,
       customer_email,
+      customer_tax_id,
       customer_address, // AddressData JSONB - from QuickAddCustomerForm
       marketplace_profiles,
       order_date,
@@ -341,6 +342,7 @@ export async function PUT(
             name: customer_name,
             phone: customer_phone || null,
             email: customer_email || null,
+            tax_id: customer_tax_id ? String(customer_tax_id).trim() || null : null,
             address_data: customer_address ?? null,
             marketplace_profiles: marketplace_profiles || null,
             reuseExistingOnPhoneMatch: true

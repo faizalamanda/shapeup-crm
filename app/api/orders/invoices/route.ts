@@ -273,6 +273,7 @@ export async function POST(req: Request) {
       customer_name,
       customer_phone,
       customer_email,
+      customer_tax_id,
       customer_address,     // AddressData JSONB — null if existing customer selected
       marketplace_profiles, // Marketplace profiles JSONB: { shopee: '...', tiktok: '...', ... }
       order_number, // invoice number from user
@@ -330,6 +331,7 @@ export async function POST(req: Request) {
           name: customer_name,
           phone: customer_phone || null,
           email: customer_email || null,
+          tax_id: customer_tax_id ? String(customer_tax_id).trim() || null : null,
           address_data: customer_address ?? null,
           marketplace_profiles: marketplace_profiles || null,
           reuseExistingOnPhoneMatch: true
