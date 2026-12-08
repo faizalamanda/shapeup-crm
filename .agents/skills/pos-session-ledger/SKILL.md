@@ -1374,19 +1374,42 @@ Untuk mendukung heterogenitas printer kasir di lapangan (mulai dari printer Blue
 - **Unifikasi Tampilan di Pusat Retur & RMA (`/products/rma` & `GET /api/rma`):**
   - `GET /api/rma` menggabungkan `rma_requests` dan `pos_returns` (via `normalizePosReturnToRmaRecord` berlabel `channel: 'pos'`, `fulfillment_stage: 'inspected'`, `settlement_stage: 'settled'`), dengan fallback aman untuk `pos_returns` lama yang belum memiliki `settlement_json.requested_method` maupun bila tabel `pos_returns` belum tersedia.
 
+---
 
+## 33. End-to-End Keyboard-First POS `Enter` Flow & Print Iframe Focus Recovery
 
+Untuk mendukung alur kasir *keyboard-first* penuh tanpa sentuh mouse maupun regresi fitur kasir eksisting:
+$$\text{POSWorkspace (Keranjang)} \xrightarrow{\text{Enter / NumpadEnter}} \text{CashPaymentModal (Validate)} \xrightarrow{\text{Enter / NumpadEnter}} \text{PaymentSuccessView (Cetak)} \xrightarrow{\text{Enter / NumpadEnter}} \text{POSWorkspace (Transaksi Baru)}$$
 
+### 33.1 Tahap 1: Keranjang ke Pembayaran (`POSContainer.tsx` & `POSWorkspace.tsx`)
+- **Single Entrypoint `handleOpenPayment()`:** Tombol **Bayar** dan shortcut `Enter` / `NumpadEnter` wajib memanggil fungsi tunggal `handleOpenPayment()` yang menegakkan **Strict Session Gating** (`!activeShift` $\rightarrow$ `ShiftModal`), **`validateCartGuards()`** (Stock Guard + Price Guard HPP), serta `warmUpBluetoothPrinter()`.
+- **Prioritas Mutlak Barcode/SKU & Cooldown `350ms`:**
+  - Pada `searchInputRef`, apabila `searchQuery.trim().length > 0`, tombol `Enter` **wajib** tetap mengeksekusi `handleBarcodeOrSkuSubmit(searchQuery, 'input_enter')` untuk scan SKU exact `0ms` atau pencarian nomor nota (`POS-...`). Pembukaan pembayaran hanya berjalan saat `searchQuery.trim() === ''`.
+  - Pada listener global `window` (`keydown`), burst scanner HID (`activeTab === 'catalog' && buffer.length >= 3 && now - lastKeyTime < 120`) diproses terlebih dahulu.
+  - `lastBarcodeSubmitAtRef` mencatat waktu submit barcode/SKU; `Enter` pembayaran **diblokir selama `350ms`** pasca-scan untuk menahan scanner yang mengirim suffix ganda (`CR+LF`).
+- **Isolasi Modal & Dropdown (`hasExternalModalOpen` + DOM Guard):**
+  - `POSContainer.tsx` wajib meneruskan `hasExternalModalOpen={isOrderHistoryOpen || Boolean(selectedOrderForDetail)}` ke `POSWorkspace.tsx`.
+  - `isAnyModalOpen` mencakup `isCustomerDropdownOpen` dan `Boolean(hasExternalModalOpen)`, ditambah guard DOM `!document.querySelector('[role="dialog"], .su-modal-dialog')` agar shortcut `Enter` tidak pernah menembus modal portal di atas layar.
+- **Keamanan Fokus, Tab Keypad & Anti-Clipping Tablet:**
+  - Nonaktif saat `e.repeat`, modifier (`Ctrl`/`Meta`/`Alt`/`Shift`), `isSearchingServer`, `checkingOut`, fokus pada `<input>`/`<textarea>`/`<select>`/`contentEditable`, atau tab `keypad` dengan nominal `> 0`.
+  - Memanggil `e.preventDefault()` dan `.blur()` elemen tombol aktif (`Hold`, `Kosongkan`, kategori, `+`/`-`) sebelum membuka pembayaran agar tombol tidak ikut terklik ulang.
+  - Tombol **Bayar** dilarang ditambah teks/badge ekstra (`Enter ↵`) demi menjaga standar *anti-clipping* panel keranjang tablet (Bab `pos-workspace-responsive-ux`).
 
+### 33.2 Tahap 2: Pembayaran ke Validasi (`CashPaymentModal.tsx`)
+- **Zero Stale Closure (`handleConfirmRef` & `handleToggleTenderRef`):** Listener `keydown` memanggil `handleConfirmRef.current()` dan `handleToggleTenderRef.current()` yang selalu disinkronkan di setiap render agar shortcut `Enter` dan `Alt+1..9` tidak pernah membaca closure lama.
+- **Guard Re-Entrancy, Key Repeat & Cross-Stage Grace Window (`250ms`):**
+  - `handleConfirm` menolak re-entrancy secara sinkronus via `if (isSubmitting || isSubmittingRef.current) return`.
+  - Listener mengabaikan `e.repeat`, mendukung `e.key === 'Enter' || e.code === 'NumpadEnter'`, memanggil `e.preventDefault()` sebelum pengecekan waktu agar tombol terfokus tidak memicu klik ganda, serta menahan `Enter` / `Space` selama **`250ms`** sejak modal terbuka (`openedAtRef`) agar ketukan `Enter` dari `POSWorkspace` tidak langsung mengonfirmasi pembayaran.
+- **Reset Sub-Modal di `prevIsOpenRef` & Dukungan `Enter` di Kolom `No. Ref`:**
+  - Reset `isSplitBillOpen`, `isReceiptDetailsOpen`, `isAmountModalOpen`, `modalTargetLine`, `openedAtRef`, `isSubmittingRef`, serta `.blur()` input halaman belakang **wajib** dieksekusi hanya di dalam guard transisi pembukaan satu kali (`if (!isTransitionToOpen) return`) agar invarian `prevIsOpenRef` tetap utuh.
+  - Pada input teks di luar modal edit nominal (seperti kolom `No. Ref / Approval`), pengetikan karakter (`0-9`, huruf, `Backspace`, `C`, `Space`) tetap berjalan normal, sedangkan `Enter` (setelah grace `250ms`) langsung mem-blur input dan memvalidasi pembayaran.
 
-
-
-
-
-
-
-
-
-
-
+### 33.3 Tahap 3: Pemulihan Fokus Print Iframe & Kembali ke Workspace (`printerAdapter.ts` & `PaymentSuccessView.tsx`)
+- **Akar Masalah Fokus Print Iframe:** Memanggil `iframe.contentWindow.focus(); iframe.contentWindow.print()` pada `#pos-thermal-print-iframe` (`lib/pos/printerAdapter.ts`) memindahkan fokus keyboard ke `<iframe>` tersembunyi sehingga event `keydown` tidak lagi diterima oleh `window` utama setelah cetak selesai.
+- **Restore Focus di `lib/pos/printerAdapter.ts`:**
+  - `printReceiptViaIframe()` dan `testPrintStationTicket()` wajib menjalankan `restoreParentFocus` (`iframe?.blur(); window.focus()`) melalui event `afterprint` (`{ once: true }`), pemanggilan langsung pasca-`print()`, dan fallback `setTimeout(..., 150)` tanpa menyentuh `generateReceiptHtml()`, ESC/POS, BLE 4KB flow control, maupun Android SPP bridge.
+- **Focus Recovery & Stabilitas `PaymentSuccessView.tsx`:**
+  - `restoreCompletionFocus()` mem-blur elemen `HTMLIFrameElement` yang aktif, memanggil `window.focus()`, dan mengarahkan fokus ke `newSaleBtnRef` (saat `hasPrinted === true`) atau `containerRef` (`tabIndex={-1}`). Dipanggil di `finally` pada `handlePrint()`, saat modal terbuka, dan melalui listener `window` `focus`.
+  - Listener keyboard memakai `onCloseRef`, `hasPrintedRef`, `isVoidingRef`, dan `handlePrintRef`, mendukung `NumpadEnter`, mengabaikan `e.repeat` serta `isVoidingRef || isPrintingRef`, memanggil `e.preventDefault()` di awal cabang `Enter`, dan menerapkan *grace window* `250ms` setelah buka (`openedAtRef`) maupun setelah cetak (`printedAtRef`).
+  - **Invarian Wajib:** Dependency array `useEffect` inisialisasi/auto-print (`[isOpen, receipt, checkoutKey, isSyncingOrderNumber, posMode.enableProductionTickets]`) **dilarang keras diubah** agar `hasPrinted` tidak ter-reset dan auto-print tidak terpicu dua kali; seluruh hook/ref tetap dideklarasikan sebelum early return (`Unconditional Hooks Invariant`).
 

@@ -400,7 +400,7 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
       const keysToRemove: string[] = []
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i)
-        if (key && (key.startsWith('su_dash_orders_') || key.startsWith('su_dash_metrics_') || key.startsWith('su_dash_ts_') || key.startsWith('su_pos_'))) {
+        if (key && (key.startsWith('su_dash_orders_') || key.startsWith('su_dash_metrics_') || key.startsWith('su_dash_ts_') || key.startsWith('su_pos_') || key.startsWith('cache_suppliers_'))) {
           keysToRemove.push(key)
         }
       }
@@ -411,7 +411,7 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
           const sessKeysToRemove: string[] = []
           for (let i = 0; i < sessionStorage.length; i++) {
             const key = sessionStorage.key(i)
-            if (key && (key.startsWith('su_pos_') || key.startsWith('su_dash_'))) {
+            if (key && (key.startsWith('su_pos_') || key.startsWith('su_dash_') || key.startsWith('su_contact_dir_v1_'))) {
               sessKeysToRemove.push(key)
             }
           }

@@ -42,6 +42,13 @@ const Icons = {
       <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
     </svg>
   ),
+  contacts: (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>
+      <circle cx="12" cy="9" r="2.5"/>
+      <path d="M8.5 15a3.5 3.5 0 0 1 7 0"/>
+    </svg>
+  ),
   employees: (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
@@ -189,6 +196,7 @@ const menuItems: MenuItem[] = [
       { name: '⭐ Loyalty Program',  href: '/customers/loyalty' },
     ],
   },
+  { name: 'Kontak (Beta)', href: '/contacts', icon: Icons.contacts },
   {
     name: 'Products', href: '/products', icon: Icons.products,
     children: [

@@ -7,11 +7,35 @@
 
 import { isPlatformSuperadmin } from './platformAuth'
 
+export const CONTACTS_BETA_OWNER_ADMIN_ONLY = true
+
 export interface AccessContext {
   role: string | null
   permissions: string[]
   isWabaActive?: boolean
   email?: string | null
+}
+
+export function canAccessCustomerContacts(context: AccessContext): boolean {
+  const { role, permissions = [] } = context
+  if (!role) return false
+  if (role === 'admin' || permissions.includes('full_access')) return true
+  return (
+    permissions.includes('manage_invoices') ||
+    permissions.includes('view_financials_no_salary')
+  )
+}
+
+export function canAccessVendorContacts(context: AccessContext): boolean {
+  const { role, permissions = [] } = context
+  if (!role) return false
+  if (role === 'admin' || permissions.includes('full_access')) return true
+  return (
+    permissions.includes('manage_purchases') ||
+    permissions.includes('manage_bills') ||
+    permissions.includes('input_journal_expenses') ||
+    permissions.includes('view_financials_no_salary')
+  )
 }
 
 /**
@@ -98,6 +122,14 @@ export function canAccessPath(href: string, context: AccessContext): boolean {
       permissions.includes('manage_invoices') ||
       permissions.includes('view_financials_no_salary')
     )
+  }
+
+  // 9a. Unified Contacts Hub (/contacts) — Canary Beta gate (Owner & Admin first)
+  if (href.startsWith('/contacts')) {
+    if (CONTACTS_BETA_OWNER_ADMIN_ONLY) {
+      return false
+    }
+    return canAccessCustomerContacts(context) || canAccessVendorContacts(context)
   }
 
   // 9b. Pusat Retur & RMA (Accessible by both Warehouse/Product Staff AND Sales/Invoice Staff)

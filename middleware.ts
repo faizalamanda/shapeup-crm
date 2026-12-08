@@ -14,6 +14,7 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith('/settings') ||
     pathname.startsWith('/orders') ||
     pathname.startsWith('/customers') ||
+    pathname.startsWith('/contacts') ||
     pathname.startsWith('/products') ||
     pathname.startsWith('/accounting') ||
     pathname.startsWith('/employees') ||

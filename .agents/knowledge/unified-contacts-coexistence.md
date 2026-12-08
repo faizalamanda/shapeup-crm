@@ -116,6 +116,7 @@ Begitu 4 syarat di atas terpenuhi:
 2. Re-point seluruh Foreign Key (`orders.customer_id`, `customer_points`, `loyalty_transactions`, `waba_conversations`, `kirimdev_conversations`, `purchases.supplier_id`) agar merujuk langsung ke `public.contacts(id)`.
 3. Hapus trigger dual-sync Fase 1, arsipkan/drop tabel fisik `public.customers` & `public.suppliers`, lalu buat **Updatable Compatibility Views** `public.customers` & `public.suppliers` (`WITH (security_invoker = true)`) lengkap dengan `INSTEAD OF INSERT / UPDATE / DELETE` triggers yang langsung membaca dan menulis hanya ke **`public.contacts`**.
 4. Tambahkan `expenses.contact_id` & `purchases.contact_id` (dan satukan `v_all_payments` ke 1 JOIN `contacts`).
+5. **Dukungan B2B PIC & Nomor HP Fleksibel (Pasca-Switchover):** Setelah `customers_business_id_phone_key` tidak lagi mengikat dan `syncService.ts` + `woo/process-queue` memakai resolusi pintar di `contacts`, aktifkan UI hirarki **Perusahaan → PIC (`parent_contact_id`)** agar 1 nomor WA admin/sales tetap dapat dipakai lintas PT atau dipindahkan saat PIC berpindah perusahaan tanpa merusak histori piutang perusahaan.
 
 ---
 
