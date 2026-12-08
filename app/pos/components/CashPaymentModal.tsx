@@ -192,6 +192,10 @@ export default function CashPaymentModal({
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const fallbackNotaRef = useRef<string>(Date.now().toString().slice(-6))
+  const openedAtRef = useRef<number>(0)
+  const isSubmittingRef = useRef<boolean>(false)
+  const handleConfirmRef = useRef<() => void>(() => {})
+  const handleToggleTenderRef = useRef<(tender: POSTender) => void>(() => {})
 
   // Fetch Akun Kas & Bank (Strict multi-tenant scoping: never query without businessId)
   useEffect(() => {
@@ -366,7 +370,27 @@ export default function CashPaymentModal({
     const isTransitionToOpen = isOpen && !prevIsOpenRef.current
     prevIsOpenRef.current = isOpen
 
+    if (!isOpen) {
+      isSubmittingRef.current = false
+    }
+
     if (!isTransitionToOpen) return
+
+    openedAtRef.current = performance.now()
+    isSubmittingRef.current = false
+    setIsSplitBillOpen(false)
+    setIsReceiptDetailsOpen(false)
+    setIsAmountModalOpen(false)
+    setModalTargetLine(null)
+
+    const activeEl = document.activeElement
+    if (
+      activeEl instanceof HTMLInputElement ||
+      activeEl instanceof HTMLTextAreaElement ||
+      activeEl instanceof HTMLSelectElement
+    ) {
+      activeEl.blur()
+    }
 
     setBillMode(defaultMode === 'split' ? 'split_equal' : (defaultMode as any))
     setErrorMsg(null)
@@ -845,9 +869,24 @@ export default function CashPaymentModal({
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (isSplitBillOpen || isReceiptDetailsOpen || isPriorDebtModalOpen) return
-      if (e.target instanceof HTMLInputElement && e.target.type === 'text') return
 
       const key = e.key
+      const isEnter = key === 'Enter' || e.code === 'NumpadEnter'
+      if (isEnter && e.repeat) return
+
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) {
+        if (isEnter && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !isAmountModalOpen) {
+          if (performance.now() - openedAtRef.current < 250) return
+          e.preventDefault()
+          e.target.blur()
+          handleConfirmRef.current()
+        }
+        return
+      }
 
       // Jika modal Odoo "New amount" sedang terbuka
       if (isAmountModalOpen) {
@@ -864,7 +903,7 @@ export default function CashPaymentModal({
           e.preventDefault()
           setIsAmountModalOpen(false)
           setModalTargetLine(null)
-        } else if (key === 'Enter') {
+        } else if (isEnter) {
           e.preventDefault()
           handleConfirmAmountModal()
         }
@@ -876,7 +915,7 @@ export default function CashPaymentModal({
         const tenderIndex = parseInt(key, 10) - 1
         if (tenderOptions[tenderIndex]) {
           e.preventDefault()
-          handleToggleTender(tenderOptions[tenderIndex])
+          handleToggleTenderRef.current(tenderOptions[tenderIndex])
           return
         }
       }
@@ -892,12 +931,17 @@ export default function CashPaymentModal({
       } else if (key === 'Escape') {
         e.preventDefault()
         onClose()
-      } else if (key === 'Enter') {
+      } else if (isEnter) {
         e.preventDefault()
-        handleConfirm()
+        if (performance.now() - openedAtRef.current < 250) return
+        if (e.target instanceof HTMLButtonElement) {
+          e.target.blur()
+        }
+        handleConfirmRef.current()
       } else if (key === ' ' && (e.target === document.body || (e.target as HTMLElement)?.tagName === 'DIV')) {
         e.preventDefault()
-        handleConfirm()
+        if (e.repeat || performance.now() - openedAtRef.current < 250) return
+        handleConfirmRef.current()
       }
     }
 
@@ -922,6 +966,7 @@ export default function CashPaymentModal({
 
   // Konfirmasi Transaksi Selesai
   const handleConfirm = async () => {
+    if (isSubmitting || isSubmittingRef.current) return
     setErrorMsg(null)
 
     if (calculation.totalAllocated <= 0) {
@@ -1001,6 +1046,7 @@ export default function CashPaymentModal({
       ? cartItems.filter((i) => !selectedItemIds.has(i.id)).map((i) => i.id)
       : undefined
 
+    isSubmittingRef.current = true
     setIsSubmitting(true)
     try {
       await onConfirmPayment({
@@ -1027,9 +1073,13 @@ export default function CashPaymentModal({
     } catch (err: any) {
       console.error('[CashPaymentModal] Payment confirm error:', err)
       setErrorMsg(err.message || 'Gagal memproses pembayaran')
+      isSubmittingRef.current = false
       setIsSubmitting(false)
     }
   }
+
+  handleConfirmRef.current = handleConfirm
+  handleToggleTenderRef.current = handleToggleTender
 
   return (
     <FullScreenModal

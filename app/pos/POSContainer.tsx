@@ -77,6 +77,7 @@ export default function POSContainer() {
           onOpenOrderHistory={() => setIsOrderHistoryOpen(true)}
           onOpenOrderDetail={(ord) => setSelectedOrderForDetail(ord)}
           orderRefreshNonce={orderRefreshNonce}
+          hasExternalModalOpen={isOrderHistoryOpen || Boolean(selectedOrderForDetail)}
         />
       ) : (
         <POSHub

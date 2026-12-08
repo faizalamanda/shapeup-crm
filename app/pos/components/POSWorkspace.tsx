@@ -80,7 +80,8 @@ export default function POSWorkspace({
   preloadedSession,
   onOpenOrderHistory,
   onOpenOrderDetail,
-  orderRefreshNonce
+  orderRefreshNonce,
+  hasExternalModalOpen = false
 }: {
   onBackToHub?: (updatedSession?: any) => void
   preloadedSession?: {
@@ -92,6 +93,7 @@ export default function POSWorkspace({
   onOpenOrderHistory?: () => void
   onOpenOrderDetail?: (order: any) => void
   orderRefreshNonce?: number
+  hasExternalModalOpen?: boolean
 } = {}) {
   // Using singleton supabase client from @/lib/supabase
   const { activeBusiness, userProfile: ctxProfile, bizLoading } = useUserContext()
@@ -929,6 +931,22 @@ export default function POSWorkspace({
     return { ok: true }
   }
 
+  const handleOpenPayment = () => {
+    if (cart.length === 0 || checkingOut) return
+    if (!activeShift) {
+      setIsShiftModalOpen(true)
+      return
+    }
+    const check = validateCartGuards()
+    if (!check.ok) {
+      alert(`⚠️ ${check.reason}`)
+      return
+    }
+    // Pre-warm Bluetooth GATT connection while cashier enters payment so print fires in 0ms
+    void warmUpBluetoothPrinter()
+    setIsPaymentModalOpen(true)
+  }
+
   // Product Tap Action
   const handleProductTap = (p: any, preferIncomingProduct = false): boolean => {
     if (p.stock_type === 'unavailable') {
@@ -1203,6 +1221,7 @@ export default function POSWorkspace({
     source: 'input_enter' | 'global_scanner',
     preferIncomingProduct = false
   ) => {
+    lastBarcodeSubmitAtRef.current = performance.now()
     if (product.stock_type === 'unavailable') {
       playPosBeep('error')
       showScanToast('error', `Produk "${product.name}" sedang tidak tersedia`)
@@ -1279,9 +1298,12 @@ export default function POSWorkspace({
     if (source === 'input_enter') searchInputRef.current?.focus()
   }
 
+  const lastBarcodeSubmitAtRef = useRef<number>(0)
+
   const handleBarcodeOrSkuSubmit = (rawCode: string, source: 'input_enter' | 'global_scanner') => {
     const trimmed = String(rawCode || '').trim()
     if (!trimmed) return
+    lastBarcodeSubmitAtRef.current = performance.now()
 
     const match = findExactSkuMatch(products, trimmed)
 
@@ -1366,7 +1388,9 @@ export default function POSWorkspace({
     isAddCustomerOpen ||
     isOrderHistoryOpen ||
     Boolean(selectedOrderForDetail) ||
-    isBtQuickModalOpen
+    isBtQuickModalOpen ||
+    isCustomerDropdownOpen ||
+    Boolean(hasExternalModalOpen)
 
   const isAnyModalOpenRef = useRef(isAnyModalOpen)
   isAnyModalOpenRef.current = isAnyModalOpen
@@ -1374,13 +1398,23 @@ export default function POSWorkspace({
   activeTabRef.current = activeTab
   const barcodeSubmitRef = useRef(handleBarcodeOrSkuSubmit)
   barcodeSubmitRef.current = handleBarcodeOrSkuSubmit
+  const openPaymentRef = useRef(handleOpenPayment)
+  openPaymentRef.current = handleOpenPayment
+  const cartLengthRef = useRef(cart.length)
+  cartLengthRef.current = cart.length
+  const isSearchingServerRef = useRef(isSearchingServer)
+  isSearchingServerRef.current = isSearchingServer
+  const checkingOutRef = useRef(checkingOut)
+  checkingOutRef.current = checkingOut
+  const keypadAmountRef = useRef(keypadAmount)
+  keypadAmountRef.current = keypadAmount
 
   useEffect(() => {
     let buffer = ''
     let lastKeyTime = 0
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isAnyModalOpenRef.current || activeTabRef.current !== 'catalog') {
+      if (isAnyModalOpenRef.current) {
         buffer = ''
         return
       }
@@ -1394,16 +1428,47 @@ export default function POSWorkspace({
       }
 
       const now = performance.now()
-      if (e.key === 'Enter') {
-        if (buffer.length >= 3 && now - lastKeyTime < 120) {
+      const isEnter = e.key === 'Enter' || e.code === 'NumpadEnter'
+      if (isEnter) {
+        const isScannerBurst =
+          activeTabRef.current === 'catalog' && buffer.length >= 3 && now - lastKeyTime < 120
+        if (isScannerBurst) {
           e.preventDefault()
           const scanned = buffer
           buffer = ''
           lastKeyTime = 0
           barcodeSubmitRef.current(scanned, 'global_scanner')
-        } else {
-          buffer = ''
+          return
         }
+
+        buffer = ''
+        lastKeyTime = 0
+
+        const canTriggerPaymentByTab =
+          activeTabRef.current === 'catalog' ||
+          (activeTabRef.current === 'keypad' && Number(keypadAmountRef.current || 0) <= 0)
+
+        if (
+          canTriggerPaymentByTab &&
+          !e.repeat &&
+          !e.shiftKey &&
+          cartLengthRef.current > 0 &&
+          !isSearchingServerRef.current &&
+          !checkingOutRef.current &&
+          now - lastBarcodeSubmitAtRef.current >= 350 &&
+          !document.querySelector('[role="dialog"], .su-modal-dialog')
+        ) {
+          e.preventDefault()
+          if (activeEl && activeEl !== document.body) {
+            activeEl.blur()
+          }
+          openPaymentRef.current()
+        }
+        return
+      }
+
+      if (activeTabRef.current !== 'catalog') {
+        buffer = ''
         return
       }
 
@@ -2325,21 +2390,9 @@ export default function POSWorkspace({
           )}
           <button
             type="button"
-            onClick={() => {
-              if (!activeShift) {
-                setIsShiftModalOpen(true)
-                return
-              }
-              const check = validateCartGuards()
-              if (!check.ok) {
-                alert(`⚠️ ${check.reason}`)
-                return
-              }
-              // Pre-warm Bluetooth GATT connection while cashier enters payment so print fires in 0ms
-              void warmUpBluetoothPrinter()
-              setIsPaymentModalOpen(true)
-            }}
+            onClick={handleOpenPayment}
             disabled={cart.length === 0}
+            title={!activeShift ? 'Buka Shift Dulu' : 'Bayar Pesanan (Tekan Enter)'}
             className={`flex-1 min-w-0 py-2.5 sm:py-3 px-3 sm:px-3.5 font-extrabold rounded-xl text-xs sm:text-sm transition shadow-md active:scale-[0.99] disabled:opacity-40 disabled:bg-slate-300 disabled:text-slate-500 disabled:shadow-none flex items-center justify-between gap-1 text-white cursor-pointer ${
               !activeShift
                 ? 'bg-amber-600 hover:bg-amber-700 shadow-amber-500/20'
@@ -2491,9 +2544,26 @@ export default function POSWorkspace({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault()
+                    const isEnter = e.key === 'Enter' || e.code === 'NumpadEnter'
+                    if (!isEnter) return
+                    e.preventDefault()
+                    if (searchQuery.trim().length > 0) {
                       handleBarcodeOrSkuSubmit(searchQuery, 'input_enter')
+                    } else if (
+                      !e.repeat &&
+                      !e.ctrlKey &&
+                      !e.metaKey &&
+                      !e.altKey &&
+                      !e.shiftKey &&
+                      cart.length > 0 &&
+                      !isAnyModalOpen &&
+                      !isSearchingServer &&
+                      !checkingOut &&
+                      performance.now() - lastBarcodeSubmitAtRef.current >= 350 &&
+                      !document.querySelector('[role="dialog"], .su-modal-dialog')
+                    ) {
+                      searchInputRef.current?.blur()
+                      handleOpenPayment()
                     }
                   }}
                   className="w-full pl-8 pr-7 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-medium focus:bg-white focus:ring-2 focus:ring-indigo-500 outline-none transition"

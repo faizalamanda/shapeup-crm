@@ -85,6 +85,32 @@ export default function PaymentSuccessView({
   const lastInitializedKeyRef = useRef<string | null>(null)
   const autoPrintedReceiptRef = useRef<string | null>(null)
   const autoPrintedKitchenRef = useRef<string | null>(null)
+  const containerRef = useRef<HTMLDivElement>(null)
+  const newSaleBtnRef = useRef<HTMLButtonElement>(null)
+  const prevOpenFocusRef = useRef(false)
+  const openedAtRef = useRef<number>(0)
+  const printedAtRef = useRef<number>(0)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+  const hasPrintedRef = useRef(hasPrinted)
+  hasPrintedRef.current = hasPrinted
+  const isVoidingRef = useRef(isVoiding)
+  isVoidingRef.current = isVoiding
+
+  const restoreCompletionFocus = useCallback((preferNewSaleBtn = false) => {
+    if (typeof window === 'undefined') return
+    const active = document.activeElement
+    if (active instanceof HTMLIFrameElement) {
+      active.blur()
+    }
+    try {
+      window.focus()
+    } catch {
+      // Ignore focus errors on restricted WebViews
+    }
+    const target = preferNewSaleBtn ? (newSaleBtnRef.current || containerRef.current) : containerRef.current
+    target?.focus()
+  }, [])
 
   // 1. Kiosk Armor: Handle Mobile/Browser Back Button without kicking user to /onboarding
   useModalBackHandler(isOpen, onClose)
@@ -148,6 +174,7 @@ export default function PaymentSuccessView({
         const adapter = getPrinterAdapter(effectiveConn)
         const res = await adapter.print(receipt, effectiveSize)
         if (res.success) {
+          printedAtRef.current = performance.now()
           setHasPrinted(true)
           setPrintMessage(res.message || '✓ Struk berhasil dicetak.')
         } else {
@@ -160,9 +187,11 @@ export default function PaymentSuccessView({
       } finally {
         isPrintingRef.current = false
         setIsPrinting(false)
+        requestAnimationFrame(() => restoreCompletionFocus(true))
+        setTimeout(() => restoreCompletionFocus(true), 120)
       }
     },
-    [receipt, connectionType, paperSize, isSyncingOrderNumber]
+    [receipt, connectionType, paperSize, isSyncingOrderNumber, restoreCompletionFocus]
   )
 
   // Latest handlePrint for effects that must NOT re-run when handlePrint identity changes
@@ -359,29 +388,61 @@ export default function PaymentSuccessView({
     }
   }
 
+  // Focus Management: reclaim focus from hidden print iframe so Enter always returns to POSWorkspace
+  useEffect(() => {
+    const isTransitionToOpen = isOpen && !prevOpenFocusRef.current
+    prevOpenFocusRef.current = isOpen
+
+    if (!isOpen) return
+
+    if (isTransitionToOpen) {
+      openedAtRef.current = performance.now()
+      requestAnimationFrame(() => restoreCompletionFocus(false))
+    }
+
+    if (hasPrinted) {
+      requestAnimationFrame(() => restoreCompletionFocus(true))
+    }
+
+    const handleWindowFocus = () => {
+      if (document.activeElement?.tagName === 'IFRAME') {
+        restoreCompletionFocus(hasPrintedRef.current)
+      }
+    }
+
+    window.addEventListener('focus', handleWindowFocus)
+    return () => window.removeEventListener('focus', handleWindowFocus)
+  }, [isOpen, hasPrinted, restoreCompletionFocus])
+
   // Keyboard Shortcuts for Cashier Ergonomics
   useEffect(() => {
     if (!isOpen) return
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      const isEnter = e.key === 'Enter' || e.code === 'NumpadEnter'
       if (e.key === 'Escape') {
         e.preventDefault()
-        onClose()
-      } else if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        onCloseRef.current()
+      } else if (isEnter && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault()
-        if (hasPrinted) {
+        if (e.repeat) return
+        if (isVoidingRef.current || isPrintingRef.current) return
+        if (performance.now() - openedAtRef.current < 250) return
+
+        if (hasPrintedRef.current) {
+          if (performance.now() - printedAtRef.current < 250) return
           // If already printed, Enter proceeds to new sale
-          onClose()
+          onCloseRef.current()
         } else {
           // Enter prints immediately (queues if order number is still syncing)
-          handlePrint()
+          void handlePrintRef.current()
         }
       }
     }
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [isOpen, onClose, hasPrinted, isSyncingOrderNumber, handlePrint])
+  }, [isOpen])
 
   if (!isOpen || !receipt || !mounted) return null
 
@@ -391,7 +452,9 @@ export default function PaymentSuccessView({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[1200] flex flex-col bg-slate-100 text-slate-900 select-none overflow-y-auto no-print font-sans"
+      ref={containerRef}
+      tabIndex={-1}
+      className="fixed inset-0 z-[1200] flex flex-col bg-slate-100 text-slate-900 select-none overflow-y-auto no-print font-sans outline-none"
       style={{
         overscrollBehavior: 'none',
         touchAction: 'pan-y'
@@ -675,6 +738,7 @@ export default function PaymentSuccessView({
 
               {/* Tombol 3: Transaksi Baru (Dominant Green) */}
               <button
+                ref={newSaleBtnRef}
                 type="button"
                 onClick={onClose}
                 className="flex-[1.5] py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-black text-xs sm:text-base shadow-sm transition flex items-center justify-center gap-2 cursor-pointer active:scale-95"

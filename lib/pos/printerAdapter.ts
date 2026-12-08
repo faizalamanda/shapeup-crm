@@ -1173,10 +1173,21 @@ export function printReceiptViaIframe(receipt: ReceiptData, paperSize: PaperSize
 
       // Give browser time to parse CSS and font
       setTimeout(() => {
+        const restoreParentFocus = () => {
+          try {
+            iframe?.blur()
+            window.focus()
+          } catch {
+            // Ignore focus errors on restricted WebViews
+          }
+        }
         try {
           if (iframe && iframe.contentWindow) {
+            iframe.contentWindow.addEventListener('afterprint', restoreParentFocus, { once: true })
             iframe.contentWindow.focus()
             iframe.contentWindow.print()
+            restoreParentFocus()
+            setTimeout(restoreParentFocus, 150)
             resolve({ success: true })
           } else {
             window.print()
@@ -2673,10 +2684,21 @@ export async function testPrintStationTicket(options: {
       iframeDoc.close()
 
       setTimeout(() => {
+        const restoreParentFocus = () => {
+          try {
+            iframe?.blur()
+            window.focus()
+          } catch {
+            // Ignore focus errors on restricted WebViews
+          }
+        }
         try {
           if (iframe && iframe.contentWindow) {
+            iframe.contentWindow.addEventListener('afterprint', restoreParentFocus, { once: true })
             iframe.contentWindow.focus()
             iframe.contentWindow.print()
+            restoreParentFocus()
+            setTimeout(restoreParentFocus, 150)
             resolve({ success: true, message: `Uji cetak stasiun ${options.stationName} dikirim ke printer.` })
           } else {
             resolve({ success: false, message: 'Gagal memicu cetak' })
