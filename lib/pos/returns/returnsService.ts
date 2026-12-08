@@ -31,6 +31,7 @@ import { validatePinFormat, verifyPin } from '@/lib/priceGuard/pinCrypto'
 import { getOrCreateDefaultAccounts } from '@/lib/accountHelper'
 import { postJournalTransaction } from '@/lib/journalHelper'
 import { recordOrderPayment } from '@/lib/paymentLedger'
+import { calculateProductsHppBatch, ProductHppResult } from '@/lib/recipeHelper'
 import { recordStockMovements, StockMoveInput } from '@/lib/stockLedger'
 import { reversePointsForOrder } from '@/plugins/loyalty/helpers/loyaltyApi'
 
@@ -84,6 +85,8 @@ export interface QuoteReturnResult {
   accounts: AccountIds
   cashAccountId: string
   exchangeCost: number
+  exchangeUnitCostMap: Map<string, number>
+  trackedStockProductIds: Set<string>
   tenders: TenderGroup[]
   otherUnpaidOrders: OtherUnpaidOrderSummary[]
   isGuestCustomer: boolean
@@ -179,10 +182,12 @@ export async function quoteReturnService(
   // 3. Compute returnable lines
   const { lines: returnableLines } = computeReturnableLines(order, previousReturns)
 
-  // 4. Validate exchange items, resolve tracked products & fallback unitCost
+  // 4. Validate exchange items, resolve physical/tracked products & accurate unitCost (COGS)
   let exchangeCost = 0
   const validatedExchangeItems: ExchangeItemInput[] = []
-  const trackedProductIds = new Set<string>()
+  const trackedStockProductIds = new Set<string>()
+  const physicalJournalProductIds = new Set<string>()
+  const exchangeUnitCostMap = new Map<string, number>()
 
   const allProductIds = Array.from(
     new Set([
@@ -190,33 +195,93 @@ export async function quoteReturnService(
       ...exchangeItems.map((i) => i.productId).filter((id): id is string => isUuid(id))
     ])
   )
-  const exchangeVariantIds = Array.from(
-    new Set(exchangeItems.map((i) => i.variantId).filter((id): id is string => isUuid(id)))
+  const allVariantIds = Array.from(
+    new Set([
+      ...returnableLines.map((l) => l.variantId).filter((id): id is string => isUuid(id)),
+      ...exchangeItems.map((i) => i.variantId).filter((id): id is string => isUuid(id))
+    ])
   )
 
-  const [productsRes, variantsRes] = await Promise.all([
+  const [productsRes, variantsRes, orderMovesRes, hppMap] = await Promise.all([
     allProductIds.length > 0
-      ? supabase.from('products').select('id, name, stock_type, stock_quantity, cost_price').in('id', allProductIds)
-      : { data: [] },
-    exchangeVariantIds.length > 0
-      ? supabase.from('product_variants').select('id, product_id, name, stock_quantity').in('id', exchangeVariantIds)
-      : { data: [] }
+      ? supabase
+          .from('products')
+          .select('id, name, type, stock_type, hpp_type, stock_quantity, cost_price')
+          .in('id', allProductIds)
+      : Promise.resolve({ data: [] as any[] }),
+    allVariantIds.length > 0
+      ? supabase
+          .from('product_variants')
+          .select('id, product_id, name, stock_quantity, cost_price')
+          .in('id', allVariantIds)
+      : Promise.resolve({ data: [] as any[] }),
+    Promise.resolve(
+      supabase
+        .from('stock_moves')
+        .select('product_id, variant_id, unit_cost')
+        .eq('business_id', businessId)
+        .eq('source_type', 'order')
+        .eq('source_id', orderId)
+        .eq('type', 'delivery')
+    ).catch(() => ({ data: [] as any[] })),
+    allProductIds.length > 0
+      ? calculateProductsHppBatch(allProductIds, supabase).catch(() => new Map<string, ProductHppResult>())
+      : Promise.resolve(new Map<string, ProductHppResult>())
   ])
 
   const pMap = new Map((productsRes.data || []).map((p: any) => [p.id, p]))
   const vMap = new Map((variantsRes.data || []).map((v: any) => [v.id, v]))
+  const orderMoveCostMap = new Map<string, number>()
+  for (const m of orderMovesRes.data || []) {
+    const cost = Number(m.unit_cost || 0)
+    if (cost <= 0 || !m.product_id) continue
+    const exactKey = `${m.product_id}|${m.variant_id || ''}`
+    if (!orderMoveCostMap.has(exactKey)) orderMoveCostMap.set(exactKey, cost)
+    const fallbackKey = `${m.product_id}|`
+    if (!orderMoveCostMap.has(fallbackKey)) orderMoveCostMap.set(fallbackKey, cost)
+  }
 
   for (const [, p] of pMap) {
     if (p.stock_type === 'tracked') {
-      trackedProductIds.add(p.id)
+      trackedStockProductIds.add(p.id)
+    }
+    if ((p.type || 'physical') === 'physical') {
+      physicalJournalProductIds.add(p.id)
     }
   }
 
+  const resolveProductUnitCost = (
+    productId: string | null | undefined,
+    variantId: string | null | undefined,
+    includeOrderMoves: boolean
+  ): number => {
+    if (!productId) return 0
+    if (includeOrderMoves) {
+      const moveCost =
+        orderMoveCostMap.get(`${productId}|${variantId || ''}`) ||
+        orderMoveCostMap.get(`${productId}|`) ||
+        0
+      if (moveCost > 0) return moveCost
+    }
+    if (variantId && vMap.has(variantId)) {
+      const varCost = Number(vMap.get(variantId)?.cost_price || 0)
+      if (varCost > 0) return varCost
+    }
+    const prod = pMap.get(productId)
+    const recipeHpp = hppMap.get(productId)
+    if (recipeHpp && recipeHpp.unitHpp > 0 && (prod?.hpp_type === 'variable' || Number(prod?.cost_price || 0) <= 0)) {
+      return Number(recipeHpp.unitHpp)
+    }
+    const prodCost = Number(prod?.cost_price || 0)
+    if (prodCost > 0) return prodCost
+    return recipeHpp && recipeHpp.unitHpp > 0 ? Number(recipeHpp.unitHpp) : 0
+  }
+
   for (const line of returnableLines) {
-    if (line.unitCost <= 0 && line.productId && pMap.has(line.productId)) {
-      const prodCost = Number(pMap.get(line.productId)?.cost_price || 0)
-      if (prodCost > 0) {
-        line.unitCost = prodCost
+    if (line.unitCost <= 0 && line.productId) {
+      const resolvedCost = resolveProductUnitCost(line.productId, line.variantId, true)
+      if (resolvedCost > 0) {
+        line.unitCost = resolvedCost
       }
     }
   }
@@ -232,7 +297,7 @@ export async function quoteReturnService(
       if (qty <= 0) continue
 
       if (p.stock_type === 'tracked') {
-        trackedProductIds.add(p.id)
+        trackedStockProductIds.add(p.id)
         if (ex.variantId && vMap.has(ex.variantId)) {
           const v = vMap.get(ex.variantId)
           if (v.stock_quantity < qty) {
@@ -250,9 +315,14 @@ export async function quoteReturnService(
           )
         }
       }
+      if ((p.type || 'physical') === 'physical') {
+        physicalJournalProductIds.add(p.id)
+      }
 
-      const unitCost = Number(p.cost_price || 0)
+      const isPhysical = (p.type || 'physical') === 'physical'
+      const unitCost = isPhysical ? resolveProductUnitCost(ex.productId, ex.variantId, false) : 0
       exchangeCost += unitCost * qty
+      exchangeUnitCostMap.set(`${ex.productId}|${ex.variantId || ''}`, unitCost)
 
       validatedExchangeItems.push({
         productId: ex.productId,
@@ -277,7 +347,7 @@ export async function quoteReturnService(
           amount_paid: Number(order.amount_paid || 0)
         },
         exchange: validatedExchangeItems,
-        trackedProductIds
+        trackedProductIds: physicalJournalProductIds
       })
     : {
         items: [],
@@ -397,6 +467,8 @@ export async function quoteReturnService(
     accounts,
     cashAccountId: accounts.cashDefault,
     exchangeCost,
+    exchangeUnitCostMap,
+    trackedStockProductIds,
     tenders,
     otherUnpaidOrders,
     isGuestCustomer
@@ -452,7 +524,18 @@ export async function executeReturnService(
 
   // 1. Perform Quote
   const quoteRes = await quoteReturnService(params, supabase)
-  const { quote, order, accounts, policy, requireApproval, exchangeCost, tenders, isGuestCustomer } = quoteRes
+  const {
+    quote,
+    order,
+    accounts,
+    policy,
+    requireApproval,
+    exchangeCost,
+    exchangeUnitCostMap,
+    trackedStockProductIds,
+    tenders,
+    isGuestCustomer
+  } = quoteRes
 
   // 1b. Validate target order if cross-invoice AR offset is requested
   let targetOrderForOffset: { id: string; order_number: string; remaining_balance: number } | null = null
@@ -629,7 +712,7 @@ export async function executeReturnService(
   const stockMoveInputs: StockMoveInput[] = []
 
   for (const item of quote.items) {
-    if (isUuid(item.productId)) {
+    if (isUuid(item.productId) && trackedStockProductIds.has(item.productId)) {
       if (item.disposition === 'restock' || item.disposition === 'quarantine') {
         stockMoveInputs.push({
           businessId,
@@ -650,14 +733,15 @@ export async function executeReturnService(
   }
 
   for (const ex of exchangeItems) {
-    if (isUuid(ex.productId)) {
+    if (isUuid(ex.productId) && trackedStockProductIds.has(ex.productId)) {
+      const exUnitCost = exchangeUnitCostMap.get(`${ex.productId}|${ex.variantId || ''}`) || 0
       stockMoveInputs.push({
         businessId,
         productId: ex.productId,
         variantId: ex.variantId || undefined,
         reference: returnNumber,
         qty: Math.abs(Number(ex.quantity || 1)),
-        unitCost: exchangeCost / Math.max(1, exchangeItems.length),
+        unitCost: exUnitCost,
         type: 'delivery',
         sourceType: 'pos_return',
         sourceId: returnDocId,
@@ -721,15 +805,15 @@ export async function executeReturnService(
       line_refund: i.lineRefund,
       unit_cost: i.unitCost,
       disposition: i.disposition,
-      track_stock: Boolean(isUuid(i.productId))
+      track_stock: Boolean(isUuid(i.productId) && trackedStockProductIds.has(i.productId))
     })),
     exchange_stock: exchangeItems
-      .filter((ex) => isUuid(ex.productId))
+      .filter((ex) => isUuid(ex.productId) && trackedStockProductIds.has(ex.productId))
       .map((ex) => ({
         product_id: ex.productId,
         variant_id: ex.variantId || null,
         qty: Math.abs(Number(ex.quantity || 1)),
-        unit_cost: exchangeCost / Math.max(1, exchangeItems.length)
+        unit_cost: exchangeUnitCostMap.get(`${ex.productId}|${ex.variantId || ''}`) || 0
       })),
     journal: journalLines.length > 0 ? {
       date: new Date().toISOString(),

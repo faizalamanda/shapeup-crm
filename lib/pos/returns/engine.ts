@@ -118,7 +118,7 @@ export function parseOrderLines(order: { items_json?: unknown; raw_source_data?:
       variantName: item?.variant_name ? String(item.variant_name) : null,
       quantity: qty,
       lineNet,
-      unitCost: num(item?.cost_price),
+      unitCost: num(item?.cost_price ?? item?.costPrice),
       isCustom: String(item?.id || '').startsWith('custom-') || !productId,
       isReplacement
     })

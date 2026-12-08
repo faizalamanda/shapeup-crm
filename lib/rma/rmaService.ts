@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { getOrCreateDefaultAccounts, getActivePaymentAccounts, resolvePaymentAccountFromCOA } from '@/lib/accountHelper'
 import { postJournalTransaction } from '@/lib/journalHelper'
 import { recordOrderPayment } from '@/lib/paymentLedger'
+import { calculateProductsHppBatch, ProductHppResult } from '@/lib/recipeHelper'
 import { recordStockMovements, StockMoveInput } from '@/lib/stockLedger'
 import {
   buildDispositionInventoryLines,
@@ -566,14 +567,97 @@ export async function getOrderRmaPreview(
   }
 }
 
+async function resolveRmaItemsCostContext(params: {
+  businessId: string
+  orderId: string
+  productIds: string[]
+  variantIds: string[]
+  db: SupabaseClient
+}) {
+  const { businessId, orderId, productIds, variantIds, db } = params
+  const pIds = Array.from(new Set(productIds.filter(isUuid)))
+  const vIds = Array.from(new Set(variantIds.filter(isUuid)))
+
+  const [prodsRes, varsRes, orderMovesRes, hppMap] = await Promise.all([
+    pIds.length > 0
+      ? db
+          .from('products')
+          .select('id, sku, type, stock_type, hpp_type, cost_price')
+          .eq('business_id', businessId)
+          .in('id', pIds)
+      : Promise.resolve({ data: [] as any[] }),
+    vIds.length > 0
+      ? db.from('product_variants').select('id, sku, cost_price').in('id', vIds)
+      : Promise.resolve({ data: [] as any[] }),
+    isUuid(orderId)
+      ? Promise.resolve(
+          db
+            .from('stock_moves')
+            .select('product_id, variant_id, unit_cost')
+            .eq('business_id', businessId)
+            .eq('source_type', 'order')
+            .eq('source_id', orderId)
+            .eq('type', 'delivery')
+        ).catch(() => ({ data: [] as any[] }))
+      : Promise.resolve({ data: [] as any[] }),
+    pIds.length > 0
+      ? calculateProductsHppBatch(pIds, db).catch(() => new Map<string, ProductHppResult>())
+      : Promise.resolve(new Map<string, ProductHppResult>())
+  ])
+
+  const pMap = new Map((prodsRes.data || []).map((p: any) => [p.id, p]))
+  const vMap = new Map((varsRes.data || []).map((v: any) => [v.id, v]))
+  const orderMoveCostMap = new Map<string, number>()
+  for (const m of orderMovesRes.data || []) {
+    const cost = Number(m.unit_cost || 0)
+    if (cost <= 0 || !m.product_id) continue
+    const exactKey = `${m.product_id}|${m.variant_id || ''}`
+    if (!orderMoveCostMap.has(exactKey)) orderMoveCostMap.set(exactKey, cost)
+    const fallbackKey = `${m.product_id}|`
+    if (!orderMoveCostMap.has(fallbackKey)) orderMoveCostMap.set(fallbackKey, cost)
+  }
+
+  const trackedStockSet = new Set(
+    (prodsRes.data || []).filter((p: any) => p.stock_type === 'tracked').map((p: any) => p.id)
+  )
+  const physicalProductSet = new Set(
+    (prodsRes.data || []).filter((p: any) => (p.type || 'physical') === 'physical').map((p: any) => p.id)
+  )
+
+  const resolveCost = (
+    productId: string | null | undefined,
+    variantId: string | null | undefined,
+    existingUnitCost: number
+  ): number => {
+    if (existingUnitCost > 0) return existingUnitCost
+    if (!productId) return 0
+    const moveCost =
+      orderMoveCostMap.get(`${productId}|${variantId || ''}`) ||
+      orderMoveCostMap.get(`${productId}|`) ||
+      0
+    if (moveCost > 0) return moveCost
+    const v = variantId ? vMap.get(variantId) : null
+    if (v && Number(v.cost_price || 0) > 0) return Number(v.cost_price)
+    const p = pMap.get(productId)
+    const recipeHpp = hppMap.get(productId)
+    if (recipeHpp && recipeHpp.unitHpp > 0 && (p?.hpp_type === 'variable' || Number(p?.cost_price || 0) <= 0)) {
+      return Number(recipeHpp.unitHpp)
+    }
+    if (p && Number(p.cost_price || 0) > 0) return Number(p.cost_price)
+    return recipeHpp && recipeHpp.unitHpp > 0 ? Number(recipeHpp.unitHpp) : 0
+  }
+
+  return { pMap, vMap, trackedStockSet, physicalProductSet, resolveCost }
+}
+
 function buildInventoryDispositionJournal(params: {
-  items: Array<{ qty: number; unitCost: number; trackStock: boolean; disposition: RmaDisposition }>
+  items: Array<{ qty: number; unitCost: number; trackStock: boolean; isPhysical?: boolean; disposition: RmaDisposition }>
   accountMap: Record<string, string>
 }) {
   const { items, accountMap } = params
   return buildDispositionInventoryLines({
     items: items
-      .filter((it) => it.trackStock && it.unitCost > 0 && it.qty > 0)
+      .filter((it) => (it.isPhysical ?? true) && it.unitCost > 0 && it.qty > 0)
       .map((it) => ({
         qty: it.qty,
         unitCost: it.unitCost,
@@ -777,33 +861,20 @@ export async function createRmaService(
   const preview = await getOrderRmaPreview(businessId, orderId, admin)
   const { order, returnableLines, policy, paymentAccounts } = preview
 
-  // Fetch tracked products & variants cost in 1 parallel batch
+  // Fetch physical/tracked products, variants, historical order moves & recipe HPP in 1 parallel batch
   const pIds = returnableLines.map((l) => l.productId).filter(isUuid)
   const vIds = returnableLines.map((l) => l.variantId).filter(isUuid)
 
-  const [prodsRes, varsRes, accountMap] = await Promise.all([
-    pIds.length > 0
-      ? admin.from('products').select('id, sku, stock_type, cost_price').eq('business_id', businessId).in('id', pIds)
-      : { data: [] },
-    vIds.length > 0
-      ? admin.from('product_variants').select('id, sku, cost_price').in('id', vIds)
-      : { data: [] },
+  const [costCtx, accountMap] = await Promise.all([
+    resolveRmaItemsCostContext({ businessId, orderId, productIds: pIds, variantIds: vIds, db: admin }),
     getOrCreateDefaultAccounts(businessId, admin)
   ])
-
-  const pMap = new Map((prodsRes.data || []).map((p: any) => [p.id, p]))
-  const vMap = new Map((varsRes.data || []).map((v: any) => [v.id, v]))
-  const trackedSet = new Set(
-    (prodsRes.data || []).filter((p: any) => p.stock_type === 'tracked').map((p: any) => p.id)
-  )
+  const { pMap, vMap, trackedStockSet, physicalProductSet, resolveCost } = costCtx
 
   const enrichedLines = returnableLines.map((l) => {
     const p = l.productId ? pMap.get(l.productId) : null
     const v = l.variantId ? vMap.get(l.variantId) : null
-    const resolvedCost =
-      Number(l.unitCost || 0) > 0
-        ? Number(l.unitCost)
-        : Number(v?.cost_price || p?.cost_price || 0)
+    const resolvedCost = resolveCost(l.productId, l.variantId, Number(l.unitCost || 0))
     return {
       ...l,
       unitCost: resolvedCost,
@@ -829,7 +900,7 @@ export async function createRmaService(
       grand_total: Number(order.grand_total || 0),
       amount_paid: Number(order.amount_paid || 0)
     },
-    trackedProductIds: trackedSet
+    trackedProductIds: physicalProductSet
   })
 
   const finalRestockingFee =
@@ -845,7 +916,8 @@ export async function createRmaService(
   const preparedItems = quote.items.map((qi) => {
     const chosenDisp: Exclude<RmaDisposition, 'pending'> =
       reqDispMap.get(qi.ref) || RMA_REASON_MAP[reasonCode]?.suggestedDisposition || 'quarantine'
-    const trackStock = Boolean(qi.productId && trackedSet.has(qi.productId))
+    const trackStock = Boolean(qi.productId && trackedStockSet.has(qi.productId))
+    const isPhysical = Boolean(qi.productId && physicalProductSet.has(qi.productId))
     return {
       order_item_ref: qi.ref,
       product_id: qi.productId,
@@ -858,6 +930,7 @@ export async function createRmaService(
       line_refund: qi.lineRefund,
       unit_cost: qi.unitCost,
       track_stock: trackStock,
+      is_physical: isPhysical,
       disposition: expressComplete ? chosenDisp : 'pending'
     }
   })
@@ -885,6 +958,7 @@ export async function createRmaService(
         qty: i.qty,
         unitCost: i.unit_cost,
         trackStock: i.track_stock,
+        isPhysical: i.is_physical,
         disposition: i.disposition as RmaDisposition
       })),
       accountMap
@@ -1113,15 +1187,30 @@ export async function inspectRmaService(
   const dispByItemId = new Map(items.map((i) => [i.rmaItemId, i.disposition]))
   const dbItems: any[] = rma.rma_items || []
 
-  const mappedItems = dbItems.map((it) => ({
-    rma_item_id: it.id,
-    product_id: it.product_id,
-    variant_id: it.variant_id,
-    qty: Number(it.qty || 0),
-    unit_cost: Number(it.unit_cost || 0),
-    track_stock: Boolean(it.track_stock),
-    disposition: dispByItemId.get(it.id) || 'restock'
-  }))
+  const itemPIds = dbItems.map((it) => it.product_id).filter(isUuid)
+  const itemVIds = dbItems.map((it) => it.variant_id).filter(isUuid)
+  const costCtx = await resolveRmaItemsCostContext({
+    businessId,
+    orderId: rma.order_id,
+    productIds: itemPIds,
+    variantIds: itemVIds,
+    db: admin
+  })
+
+  const mappedItems = dbItems.map((it) => {
+    const resolvedCost = costCtx.resolveCost(it.product_id, it.variant_id, Number(it.unit_cost || 0))
+    const isPhysical = Boolean(it.product_id && costCtx.physicalProductSet.has(it.product_id))
+    return {
+      rma_item_id: it.id,
+      product_id: it.product_id,
+      variant_id: it.variant_id,
+      qty: Number(it.qty || 0),
+      unit_cost: resolvedCost,
+      track_stock: Boolean(it.track_stock),
+      is_physical: isPhysical,
+      disposition: dispByItemId.get(it.id) || 'restock'
+    }
+  })
 
   const allQuarantine = mappedItems.every((i) => i.disposition === 'quarantine')
   const invLines = buildInventoryDispositionJournal({
@@ -1129,6 +1218,7 @@ export async function inspectRmaService(
       qty: i.qty,
       unitCost: i.unit_cost,
       trackStock: i.track_stock,
+      isPhysical: i.is_physical,
       disposition: i.disposition as RmaDisposition
     })),
     accountMap
@@ -1145,7 +1235,7 @@ export async function inspectRmaService(
       return_courier: returnCourier || null,
       return_tracking_number: returnTrackingNumber || null
     },
-    items: mappedItems,
+    items: mappedItems.map(({ is_physical: _ignore, ...rpcItem }) => rpcItem),
     inventory_journal:
       invLines.length > 0
         ? {
