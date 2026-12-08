@@ -4,6 +4,7 @@ import { resolveOrCreateCustomer } from '@/lib/customerHelper'
 import { syncOrderToLedger } from '@/lib/orderLedger'
 import { calculateInvoiceTaxes, TaxMode } from '@/lib/taxEngine'
 import { getOrSeedBusinessTaxes } from '@/lib/taxServerHelper'
+import { formatLocalDateString, formatTransactionDate, getBusinessTimezone } from '@/lib/timeUtils'
 import { isUuid } from '@/lib/utils'
 import { NextResponse } from 'next/server'
 
@@ -161,11 +162,10 @@ export function invalidateInvoicesCache(businessId: string) {
   }
 }
 
-// Helper to format Date to DDMMYYYY
-function formatDDMMYYYY(date: Date): string {
-  const day = String(date.getDate()).padStart(2, '0')
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const year = date.getFullYear()
+// Helper to format Date to DDMMYYYY in business timezone (keeping DDMMYYYY ordering intact)
+function formatDDMMYYYY(date: Date, timezone: string): string {
+  const localYmd = formatLocalDateString(date, timezone)
+  const [year, month, day] = localYmd.split('-')
   return `${day}${month}${year}`
 }
 
@@ -345,12 +345,20 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Customer ID atau Nama Customer baru wajib disertakan' }, { status: 400 })
     }
 
-    // 3. Auto-generate Invoice Number if not provided
+    // 3. Resolve business timezone & auto-generate Invoice Number if not provided
+    const { data: bizRow } = await supabaseAdmin
+      .from('businesses')
+      .select('timezone')
+      .eq('id', businessId)
+      .maybeSingle()
+    const businessTimezone = getBusinessTimezone(bizRow?.timezone)
+
     let finalInvoiceNumber = order_number
-    const dateObj = order_date ? new Date(order_date) : new Date()
+    const resolvedOrderDateIso = formatTransactionDate(order_date, undefined, businessTimezone)
+    const dateObj = new Date(resolvedOrderDateIso)
 
     if (!finalInvoiceNumber) {
-      const dateStr = formatDDMMYYYY(dateObj) // e.g. "02072026"
+      const dateStr = formatDDMMYYYY(dateObj, businessTimezone) // e.g. "02072026"
       const prefix = `INV-${dateStr}-`
 
       // Query database for invoice numbers matching this prefix
@@ -530,8 +538,8 @@ export async function POST(req: Request) {
       customer_id: resolvedCustomerId,
       order_number: finalInvoiceNumber,
       source_platform: canonicalChannel,
-      order_date: dateObj.toISOString(),
-      order_date_utc: dateObj.toISOString(),
+      order_date: resolvedOrderDateIso,
+      order_date_utc: resolvedOrderDateIso,
       total_qty: totalQty,
       subtotal: subtotal,
       shipping_cost: Number(shipping_cost),
@@ -578,17 +586,20 @@ export async function POST(req: Request) {
       resolvedPayAccId = matchedAcc?.id || (isUuid(payment_method_account_id) ? payment_method_account_id : null)
       const resolvedPayMethodName = matchedAcc?.name || payment_method || 'Bank Transfer'
 
-      const payDateObj = payment_date ? new Date(payment_date) : dateObj
+      const payDateIso = payment_date
+        ? formatTransactionDate(payment_date, undefined, businessTimezone)
+        : resolvedOrderDateIso
+      const payDateObj = new Date(payDateIso)
       const { error: payInsErr } = await supabaseAdmin.from('order_payments').insert({
         payment_kind: 'payment',
         business_id: businessId,
         order_id: order.id,
-        date: payDateObj.toISOString().split('T')[0],
+        date: formatLocalDateString(payDateObj, businessTimezone),
         amount: finalAmountPaid,
         payment_method: resolvedPayMethodName,
         payment_method_account_id: resolvedPayAccId,
         notes: `Pembayaran ${source_platform || 'Invoice'} #${finalInvoiceNumber}`,
-        created_at: payDateObj.toISOString()
+        created_at: payDateIso
       })
       if (payInsErr) {
         console.warn('Failed to insert initial payment to order_payments:', payInsErr.message)

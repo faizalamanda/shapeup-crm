@@ -5,6 +5,7 @@ import { recordOrderPayment, voidOrderPayment } from '@/lib/paymentLedger'
 import { syncOrderToLedger } from '@/lib/orderLedger'
 import { BusinessTaxRate, calculateInvoiceTaxes, TaxMode } from '@/lib/taxEngine'
 import { getOrSeedBusinessTaxes } from '@/lib/taxServerHelper'
+import { formatTransactionDate, getBusinessTimezone } from '@/lib/timeUtils'
 import { isUuid } from '@/lib/utils'
 import {
   invalidateInvoicesCache,
@@ -168,21 +169,27 @@ export async function PUT(
     if (ctx.error) return ctx.error
     const { user, businessId, supabaseAdmin } = ctx
 
-    // Fetch user profile role
-    const { data: profile } = await supabaseAdmin
-      .from('profiles')
-      .select('role')
-      .eq('id', user.id)
-      .maybeSingle()
-
-    // Fetch existing invoice
-    const { data: existing, error: existErr } = await supabaseAdmin
-      .from('orders')
-      .select('*')
-      .eq('id', id)
-      .eq('business_id', businessId)
-      .or('source_platform.eq.Invoice,raw_source_data->>is_invoice.eq.true,order_number.ilike.INV-%')
-      .single()
+    // Fetch user profile role, existing invoice, and business timezone in parallel
+    const [{ data: profile }, { data: existing, error: existErr }, { data: bizRow }] = await Promise.all([
+      supabaseAdmin
+        .from('profiles')
+        .select('role')
+        .eq('id', user.id)
+        .maybeSingle(),
+      supabaseAdmin
+        .from('orders')
+        .select('*')
+        .eq('id', id)
+        .eq('business_id', businessId)
+        .or('source_platform.eq.Invoice,raw_source_data->>is_invoice.eq.true,order_number.ilike.INV-%')
+        .single(),
+      supabaseAdmin
+        .from('businesses')
+        .select('timezone')
+        .eq('id', businessId)
+        .maybeSingle()
+    ])
+    const businessTimezone = getBusinessTimezone(bizRow?.timezone)
 
     if (existErr || !existing) {
       return NextResponse.json({ error: 'Invoice tidak ditemukan' }, { status: 404 })
@@ -492,11 +499,15 @@ export async function PUT(
       ? items.reduce((sum: number, item: any) => sum + (Number(item.discount || 0) * Number(item.quantity || 1)), 0)
       : (!isItemsLocked && discount_amount !== undefined ? Number(discount_amount) : existing.discount_amount)
 
+    const resolvedOrderDateIso = !isItemsLocked && order_date
+      ? formatTransactionDate(order_date, existing.order_date, businessTimezone)
+      : null
+
     const updatePayload: Record<string, any> = {
       customer_id: resolvedCustomerId,
       source_platform: normalizedSourcePlatform !== undefined ? normalizedSourcePlatform : existing.source_platform,
-      order_date: !isItemsLocked && order_date ? new Date(order_date).toISOString() : existing.order_date,
-      order_date_utc: !isItemsLocked && order_date ? new Date(order_date).toISOString() : existing.order_date_utc,
+      order_date: resolvedOrderDateIso || existing.order_date,
+      order_date_utc: resolvedOrderDateIso || existing.order_date_utc,
       total_qty: totalQty,
       subtotal: subtotal,
       shipping_cost: !isItemsLocked && shipping_cost !== undefined ? Number(shipping_cost) : existing.shipping_cost,
@@ -592,8 +603,8 @@ export async function PUT(
       )
 
       const payDateIso = payment_date
-        ? new Date(payment_date).toISOString()
-        : (order_date ? new Date(order_date).toISOString() : new Date().toISOString())
+        ? formatTransactionDate(payment_date, undefined, businessTimezone)
+        : (order_date ? formatTransactionDate(order_date, existing.order_date, businessTimezone) : new Date().toISOString())
       const effectiveMethodName = resolvedPayMethodName || updated.payment_method || 'Bank Transfer'
       const actorName = user.user_metadata?.full_name || 'Staff'
 
