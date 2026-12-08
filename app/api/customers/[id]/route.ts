@@ -4,7 +4,8 @@ import { isUuid } from '@/lib/utils'
 import {
   normalizePhoneCanonical,
   buildPhoneSearchVariants,
-  upsertCustomerInServerCache
+  upsertCustomerInServerCache,
+  isMissingTaxIdColumnError
 } from '@/lib/customerHelper'
 
 export async function GET(
@@ -57,12 +58,23 @@ export async function PATCH(
     const { businessId, supabaseAdmin } = ctx
 
     // Verify customer exists and belongs to this business
-    const { data: existing, error: existErr } = await supabaseAdmin
+    let { data: existing, error: existErr } = await supabaseAdmin
       .from('customers')
-      .select('id, business_id, name, phone, email, category, address_data, metadata')
+      .select('id, business_id, name, phone, email, category, tax_id, address_data, metadata')
       .eq('id', id)
       .eq('business_id', businessId)
       .maybeSingle()
+
+    if (existErr && isMissingTaxIdColumnError(existErr)) {
+      const fallbackExist = await supabaseAdmin
+        .from('customers')
+        .select('id, business_id, name, phone, email, category, address_data, metadata')
+        .eq('id', id)
+        .eq('business_id', businessId)
+        .maybeSingle()
+      existing = fallbackExist.data as any
+      existErr = fallbackExist.error
+    }
 
     if (existErr || !existing) {
       return NextResponse.json({ error: 'Customer tidak ditemukan' }, { status: 404 })
@@ -75,7 +87,7 @@ export async function PATCH(
       return NextResponse.json({ error: 'Payload JSON tidak valid' }, { status: 400 })
     }
 
-    const { name, phone, email, category, address_data, metadata } = body || {}
+    const { name, phone, email, category, tax_id, address_data, metadata } = body || {}
 
     const targetName = name !== undefined ? String(name).trim() : existing.name
     let targetPhone: string | null = existing.phone || null
@@ -116,20 +128,46 @@ export async function PATCH(
         ? { ...(existing.metadata || {}), ...metadata }
         : existing.metadata
 
-    const { data: updatedCustomer, error: updateErr } = await supabaseAdmin
+    const updateBase = {
+      name: targetName,
+      phone: targetPhone,
+      email: email !== undefined ? (email ? String(email).trim() : null) : existing.email,
+      category: category !== undefined ? (category || 'General') : existing.category,
+      address_data: address_data !== undefined ? (address_data || null) : existing.address_data,
+      metadata: mergedMetadata || null
+    }
+
+    const cleanIncomingTaxId =
+      tax_id !== undefined ? (tax_id ? String(tax_id).trim() || null : null) : existing.tax_id
+
+    let { data: updatedCustomer, error: updateErr } = await supabaseAdmin
       .from('customers')
       .update({
-        name: targetName,
-        phone: targetPhone,
-        email: email !== undefined ? (email ? String(email).trim() : null) : existing.email,
-        category: category !== undefined ? (category || 'General') : existing.category,
-        address_data: address_data !== undefined ? (address_data || null) : existing.address_data,
-        metadata: mergedMetadata || null
+        ...updateBase,
+        ...(tax_id !== undefined ? { tax_id: cleanIncomingTaxId } : {})
       })
       .eq('id', id)
       .eq('business_id', businessId)
       .select('*')
       .single()
+
+    if (updateErr && isMissingTaxIdColumnError(updateErr)) {
+      if (tax_id !== undefined && cleanIncomingTaxId) {
+        return NextResponse.json(
+          { error: 'Kolom NPWP belum aktif di database. Jalankan migrasi SQL terlebih dahulu.' },
+          { status: 503 }
+        )
+      }
+      const fallbackUpdate = await supabaseAdmin
+        .from('customers')
+        .update(updateBase)
+        .eq('id', id)
+        .eq('business_id', businessId)
+        .select('*')
+        .single()
+      updatedCustomer = fallbackUpdate.data
+      updateErr = fallbackUpdate.error
+    }
 
     if (updateErr) throw updateErr
 

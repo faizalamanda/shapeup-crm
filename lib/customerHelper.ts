@@ -29,6 +29,7 @@ export interface CustomerDirectoryItem {
   phone: string
   email: string | null
   category?: string | null
+  tax_id?: string | null
   address_data?: any
   metadata?: any
   loyalty_points?: number
@@ -44,6 +45,23 @@ interface ServerCustomerCacheEntry {
 
 const CACHE_TTL_MS = 60_000 // 60 seconds
 const CHUNK_SIZE = 1000
+
+const CUSTOMER_SELECT_COLS = 'id, business_id, name, phone, email, category, tax_id, address_data, metadata'
+const CUSTOMER_SELECT_COLS_LEGACY = 'id, business_id, name, phone, email, category, address_data, metadata'
+
+export function isMissingTaxIdColumnError(err: any): boolean {
+  if (!err) return false
+  const code = String(err.code || '')
+  const msg = String(err.message || err.details || err.hint || '').toLowerCase()
+  if (!msg.includes('tax_id')) return false
+  return (
+    code === '42703' ||
+    code === 'PGRST204' ||
+    msg.includes('does not exist') ||
+    msg.includes('could not find') ||
+    msg.includes('schema cache')
+  )
+}
 
 const globalRef = globalThis as unknown as {
   __suCustomerDirCache?: Map<string, ServerCustomerCacheEntry>
@@ -122,7 +140,7 @@ export function buildPhoneSearchVariants(rawQuery: string): string[] {
  * pencocokan nomor telepon simetris (08 <-> 628).
  */
 export function matchesCustomerQuery(
-  customer: { name?: string | null; phone?: string | null; email?: string | null; metadata?: any },
+  customer: { name?: string | null; phone?: string | null; email?: string | null; tax_id?: string | null; metadata?: any },
   rawQuery: string
 ): boolean {
   const q = String(rawQuery || '').trim().toLowerCase()
@@ -136,6 +154,14 @@ export function matchesCustomerQuery(
 
   const rawPhone = String(customer.phone || '').toLowerCase()
   if (rawPhone && rawPhone.includes(q)) return true
+
+  const rawTaxId = String(customer.tax_id || '').trim().toLowerCase()
+  if (rawTaxId) {
+    if (rawTaxId.includes(q)) return true
+    const qDigits = q.replace(/\D/g, '')
+    const taxDigits = rawTaxId.replace(/\D/g, '')
+    if (qDigits.length >= 3 && taxDigits.includes(qDigits)) return true
+  }
 
   // Marketplace profiles matching (e.g. shopee: 'budi99', tiktok: '@budi')
   const mkProfiles = customer.metadata?.marketplace_profiles
@@ -167,6 +193,7 @@ function sanitizeCustomerRow(row: any): CustomerDirectoryItem {
     phone: row.phone ? String(row.phone).trim() : '',
     email: row.email ? String(row.email).trim() : null,
     category: row.category || 'General',
+    tax_id: row.tax_id ? String(row.tax_id).trim() : null,
     address_data: row.address_data ?? null,
     metadata: row.metadata ?? null,
     loyalty_points: row.loyalty_points !== undefined ? Number(row.loyalty_points || 0) : undefined,
@@ -245,17 +272,25 @@ export async function fetchAllBusinessCustomers(
     try {
       const allRows: CustomerDirectoryItem[] = []
       let offset = 0
+      let selectCols = CUSTOMER_SELECT_COLS
 
       while (true) {
         const { data, error } = await supabaseAdmin
           .from('customers')
-          .select('id, business_id, name, phone, email, category, address_data, metadata')
+          .select(selectCols)
           .eq('business_id', businessId)
           .order('name', { ascending: true })
           .order('id', { ascending: true })
           .range(offset, offset + CHUNK_SIZE - 1)
 
-        if (error) throw error
+        if (error) {
+          if (selectCols === CUSTOMER_SELECT_COLS && isMissingTaxIdColumnError(error)) {
+            console.warn('[CustomerHelper] Kolom tax_id belum tersedia di DB, fallback ke kolom legacy.')
+            selectCols = CUSTOMER_SELECT_COLS_LEGACY
+            continue
+          }
+          throw error
+        }
         if (!data || data.length === 0) break
 
         for (const row of data) {
@@ -326,17 +361,36 @@ export async function queryBusinessCustomers(
         `name.ilike.%${safeSearch}%`,
         `phone.ilike.%${safeSearch}%`,
         `email.ilike.%${safeSearch}%`,
+        `tax_id.ilike.%${safeSearch}%`,
         ...phoneVariants.map(v => `phone.ilike.%${v}%`)
       ]
       const uniqueClauses = Array.from(new Set(orClauses)).join(',')
 
-      const { data: dbMatches } = await supabaseAdmin
+      let { data: dbMatches, error: dbErr } = await supabaseAdmin
         .from('customers')
-        .select('id, business_id, name, phone, email, category, address_data, metadata')
+        .select(CUSTOMER_SELECT_COLS)
         .eq('business_id', businessId)
         .or(uniqueClauses)
         .order('name', { ascending: true })
         .limit(50)
+
+      if (dbErr && isMissingTaxIdColumnError(dbErr)) {
+        const legacyClauses = Array.from(new Set([
+          `name.ilike.%${safeSearch}%`,
+          `phone.ilike.%${safeSearch}%`,
+          `email.ilike.%${safeSearch}%`,
+          ...phoneVariants.map(v => `phone.ilike.%${v}%`)
+        ])).join(',')
+
+        const fallbackRes = await supabaseAdmin
+          .from('customers')
+          .select(CUSTOMER_SELECT_COLS_LEGACY)
+          .eq('business_id', businessId)
+          .or(legacyClauses)
+          .order('name', { ascending: true })
+          .limit(50)
+        dbMatches = fallbackRes.data as any
+      }
 
       if (dbMatches && dbMatches.length > 0) {
         const sanitizedMatches = dbMatches.map(sanitizeCustomerRow)
@@ -359,12 +413,22 @@ export async function queryBusinessCustomers(
     if (inFull) {
       result = [inFull, ...result]
     } else {
-      const { data: singleCust } = await supabaseAdmin
+      let { data: singleCust, error: singleErr } = await supabaseAdmin
         .from('customers')
-        .select('id, business_id, name, phone, email, category, address_data, metadata')
+        .select(CUSTOMER_SELECT_COLS)
         .eq('business_id', businessId)
         .eq('id', includeId)
         .maybeSingle()
+
+      if (singleErr && isMissingTaxIdColumnError(singleErr)) {
+        const fallbackSingle = await supabaseAdmin
+          .from('customers')
+          .select(CUSTOMER_SELECT_COLS_LEGACY)
+          .eq('business_id', businessId)
+          .eq('id', includeId)
+          .maybeSingle()
+        singleCust = fallbackSingle.data as any
+      }
 
       if (singleCust) {
         const sanitized = sanitizeCustomerRow(singleCust)
@@ -386,6 +450,7 @@ export interface ResolveOrCreateCustomerInput {
   phone?: string | null
   email?: string | null
   category?: string | null
+  tax_id?: string | null
   address_data?: any
   metadata?: any
   marketplace_profiles?: Record<string, string | null | undefined> | null
@@ -414,11 +479,14 @@ export async function resolveOrCreateCustomer(
     phone,
     email,
     category = 'General',
+    tax_id = null,
     address_data = null,
     metadata = null,
     marketplace_profiles = null,
     reuseExistingOnPhoneMatch = true
   } = input
+
+  const cleanTaxId = tax_id ? String(tax_id).trim() || null : null
 
   // Merge marketplace_profiles into metadata cleanly
   const existingMeta = (metadata && typeof metadata === 'object') ? { ...metadata } : {}
@@ -449,12 +517,22 @@ export async function resolveOrCreateCustomer(
       return { customer: cached, isExisting: true }
     }
 
-    const { data: byId } = await supabaseAdmin
+    let { data: byId, error: byIdErr } = await supabaseAdmin
       .from('customers')
-      .select('id, business_id, name, phone, email, category, address_data, metadata')
+      .select(CUSTOMER_SELECT_COLS)
       .eq('business_id', businessId)
       .eq('id', cleanId)
       .maybeSingle()
+
+    if (byIdErr && isMissingTaxIdColumnError(byIdErr)) {
+      const fallbackById = await supabaseAdmin
+        .from('customers')
+        .select(CUSTOMER_SELECT_COLS_LEGACY)
+        .eq('business_id', businessId)
+        .eq('id', cleanId)
+        .maybeSingle()
+      byId = fallbackById.data as any
+    }
 
     if (byId) {
       const sanitized = sanitizeCustomerRow(byId)
@@ -474,12 +552,23 @@ export async function resolveOrCreateCustomer(
   // 3A. Phone Matching: Check if phone number already exists in this business
   if (cleanPhone) {
     const phoneVariants = buildPhoneSearchVariants(cleanPhone)
-    const { data: existingList, error: phoneErr } = await supabaseAdmin
+    let { data: existingList, error: phoneErr } = await supabaseAdmin
       .from('customers')
-      .select('id, business_id, name, phone, email, category, address_data, metadata')
+      .select(CUSTOMER_SELECT_COLS)
       .eq('business_id', businessId)
       .in('phone', phoneVariants.length > 0 ? phoneVariants : [cleanPhone])
       .limit(1)
+
+    if (phoneErr && isMissingTaxIdColumnError(phoneErr)) {
+      const fallbackPhone = await supabaseAdmin
+        .from('customers')
+        .select(CUSTOMER_SELECT_COLS_LEGACY)
+        .eq('business_id', businessId)
+        .in('phone', phoneVariants.length > 0 ? phoneVariants : [cleanPhone])
+        .limit(1)
+      existingList = fallbackPhone.data as any
+      phoneErr = fallbackPhone.error
+    }
 
     if (phoneErr) throw phoneErr
 
@@ -495,13 +584,14 @@ export async function resolveOrCreateCustomer(
         throw conflictErr
       }
 
-      // Optionally enrich address_data, email, or marketplace_profiles
+      // Optionally enrich address_data, email, tax_id, or marketplace_profiles
       const existingMk = existing.metadata?.marketplace_profiles || {}
       const mergedMk = { ...existingMk, ...cleanMarketplaceProfiles }
       const hasNewMk = Object.keys(cleanMarketplaceProfiles).some(k => !existingMk[k])
 
       const needsEnrich =
         (!existing.email && email) ||
+        (!existing.tax_id && cleanTaxId) ||
         (!existing.address_data && address_data) ||
         hasNewMk
 
@@ -511,17 +601,38 @@ export async function resolveOrCreateCustomer(
           ...(Object.keys(mergedMk).length > 0 ? { marketplace_profiles: mergedMk } : {})
         }
 
-        const { data: enriched } = await supabaseAdmin
+        let { data: enriched, error: enrichErr } = await supabaseAdmin
           .from('customers')
           .update({
             email: existing.email || (email ? String(email).trim() : null),
+            tax_id: existing.tax_id || cleanTaxId,
             address_data: existing.address_data || address_data || null,
             metadata: updatedMeta
           })
           .eq('id', existing.id)
           .eq('business_id', businessId)
-          .select('id, business_id, name, phone, email, category, address_data, metadata')
+          .select(CUSTOMER_SELECT_COLS)
           .single()
+
+        if (enrichErr && isMissingTaxIdColumnError(enrichErr)) {
+          if (cleanTaxId) {
+            const schemaErr: any = new Error('Kolom NPWP belum aktif di database. Jalankan migrasi SQL terlebih dahulu.')
+            schemaErr.statusCode = 503
+            throw schemaErr
+          }
+          const fallbackEnrich = await supabaseAdmin
+            .from('customers')
+            .update({
+              email: existing.email || (email ? String(email).trim() : null),
+              address_data: existing.address_data || address_data || null,
+              metadata: updatedMeta
+            })
+            .eq('id', existing.id)
+            .eq('business_id', businessId)
+            .select(CUSTOMER_SELECT_COLS_LEGACY)
+            .single()
+          enriched = fallbackEnrich.data as any
+        }
 
         if (enriched) {
           const sanitized = sanitizeCustomerRow(enriched)
@@ -542,28 +653,59 @@ export async function resolveOrCreateCustomer(
       const safeKey = rawKey.replace(/[^a-zA-Z0-9_]/g, '')
       if (safeKey && handleVal && typeof handleVal === 'string' && handleVal.trim()) {
         const cleanHandle = handleVal.trim()
-        const { data: matchedRows, error: mkErr } = await supabaseAdmin
+        let { data: matchedRows, error: mkErr } = await supabaseAdmin
           .from('customers')
-          .select('id, business_id, name, phone, email, category, address_data, metadata')
+          .select(CUSTOMER_SELECT_COLS)
           .eq('business_id', businessId)
           .filter(`metadata->marketplace_profiles->>${safeKey}`, 'eq', cleanHandle)
           .limit(1)
 
+        if (mkErr && isMissingTaxIdColumnError(mkErr)) {
+          const fallbackMk = await supabaseAdmin
+            .from('customers')
+            .select(CUSTOMER_SELECT_COLS_LEGACY)
+            .eq('business_id', businessId)
+            .filter(`metadata->marketplace_profiles->>${safeKey}`, 'eq', cleanHandle)
+            .limit(1)
+          matchedRows = fallbackMk.data as any
+          mkErr = fallbackMk.error
+        }
+
         if (!mkErr && matchedRows && matchedRows.length > 0) {
           const existing = matchedRows[0]
-          // Enrich address_data or email if missing
-          const needsEnrich = (!existing.email && email) || (!existing.address_data && address_data)
+          // Enrich address_data, email, or tax_id if missing
+          const needsEnrich = (!existing.email && email) || (!existing.tax_id && cleanTaxId) || (!existing.address_data && address_data)
           if (needsEnrich) {
-            const { data: enriched } = await supabaseAdmin
+            let { data: enriched, error: enrichMkErr } = await supabaseAdmin
               .from('customers')
               .update({
                 email: existing.email || (email ? String(email).trim() : null),
+                tax_id: existing.tax_id || cleanTaxId,
                 address_data: existing.address_data || address_data || null,
               })
               .eq('id', existing.id)
               .eq('business_id', businessId)
-              .select('id, business_id, name, phone, email, category, address_data, metadata')
+              .select(CUSTOMER_SELECT_COLS)
               .single()
+
+            if (enrichMkErr && isMissingTaxIdColumnError(enrichMkErr)) {
+              if (cleanTaxId) {
+                const schemaErr: any = new Error('Kolom NPWP belum aktif di database. Jalankan migrasi SQL terlebih dahulu.')
+                schemaErr.statusCode = 503
+                throw schemaErr
+              }
+              const fallbackEnrichMk = await supabaseAdmin
+                .from('customers')
+                .update({
+                  email: existing.email || (email ? String(email).trim() : null),
+                  address_data: existing.address_data || address_data || null,
+                })
+                .eq('id', existing.id)
+                .eq('business_id', businessId)
+                .select(CUSTOMER_SELECT_COLS_LEGACY)
+                .single()
+              enriched = fallbackEnrichMk.data as any
+            }
 
             if (enriched) {
               const sanitized = sanitizeCustomerRow(enriched)
@@ -581,19 +723,39 @@ export async function resolveOrCreateCustomer(
   }
 
   // 4. Insert new customer
-  const { data: created, error: insertErr } = await supabaseAdmin
+  const insertBase = {
+    business_id: businessId,
+    name: cleanName,
+    phone: cleanPhone || null,
+    email: email ? String(email).trim() : null,
+    category: category || 'General',
+    address_data: address_data || null,
+    metadata: Object.keys(finalMetadata).length > 0 ? finalMetadata : null,
+  }
+
+  let { data: created, error: insertErr } = await supabaseAdmin
     .from('customers')
     .insert({
-      business_id: businessId,
-      name: cleanName,
-      phone: cleanPhone || null,
-      email: email ? String(email).trim() : null,
-      category: category || 'General',
-      address_data: address_data || null,
-      metadata: Object.keys(finalMetadata).length > 0 ? finalMetadata : null,
+      ...insertBase,
+      tax_id: cleanTaxId,
     })
-    .select('id, business_id, name, phone, email, category, address_data, metadata')
+    .select(CUSTOMER_SELECT_COLS)
     .single()
+
+  if (insertErr && isMissingTaxIdColumnError(insertErr)) {
+    if (cleanTaxId) {
+      const schemaErr: any = new Error('Kolom NPWP belum aktif di database. Jalankan migrasi SQL terlebih dahulu.')
+      schemaErr.statusCode = 503
+      throw schemaErr
+    }
+    const fallbackInsert = await supabaseAdmin
+      .from('customers')
+      .insert(insertBase)
+      .select(CUSTOMER_SELECT_COLS_LEGACY)
+      .single()
+    created = fallbackInsert.data as any
+    insertErr = fallbackInsert.error
+  }
 
   if (insertErr) throw insertErr
 

@@ -96,6 +96,7 @@ export async function POST(req: Request) {
       phone,
       email,
       category,
+      tax_id,
       address_data,
       metadata,
       marketplace_profiles,
@@ -120,6 +121,7 @@ export async function POST(req: Request) {
         phone: phone || null,
         email,
         category,
+        tax_id: tax_id ? String(tax_id).trim() : null,
         address_data,
         metadata,
         marketplace_profiles: marketplace_profiles || metadata?.marketplace_profiles || null,
@@ -138,6 +140,12 @@ export async function POST(req: Request) {
       return NextResponse.json(
         { error: err.message, existingCustomer: err.existingCustomer },
         { status: 400 }
+      )
+    }
+    if (err.statusCode === 503) {
+      return NextResponse.json(
+        { error: err.message },
+        { status: 503 }
       )
     }
     console.error('[ShapeUp] Customer create error:', err)

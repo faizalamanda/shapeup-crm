@@ -71,6 +71,13 @@ const [temporalFilter, setTemporalFilter] = useState<TemporalFilterValue>(() => 
    * Pergeseran tahun pembanding (*Year-over-Year / YoY*) menggunakan `getPreviousYearDateRangeLimits()` yang otomatis menormalisasi tanggal 29 Februari menjadi 28 Februari pada tahun non-kabisat via `isLeapYear()`.
 3. **Konversi Batas Waktu Database (ISO UTC):**
    * Gunakan `getPeriodComparisonBounds()` atau `localDateToUtcBounds()` untuk menghasilkan `startOfDayISO` (00:00:00.000) dan `endOfDayISO` (23:59:59.999) dalam UTC untuk kueri Supabase/PostgreSQL.
+4. **Pengingat Wajib — Pengaturan Format Tanggal & Penomoran Dokumen Multi-Negara:**
+   * **WAJIB INGATKAN PENGGUNA** setiap kali menyentuh `lib/localzone.ts`, pengaturan zona waktu bisnis (`businesses.timezone`), atau generator nomor dokumen berbasis tanggal untuk meninjau/menyelaraskan **Pengaturan Format Tanggal Dokumen terpusat** (`DDMMYYYY` untuk Indonesia/SEA/Eropa, `MMDDYYYY` untuk AS, `YYYYMMDD` untuk ISO/Asia Timur) di Pengaturan Bisnis (`businesses`) dan `lib/localzone.ts` — jangan pernah mengubah urutan tanggal nomor dokumen secara implisit hanya karena perubahan `timezone` (demi keutuhan audit trail).
+   * Untuk tanggal hari ini berbasis zona waktu bisnis, selalu gunakan `formatLocalDateString(new Date(), activeTimezone)` (dilarang `new Date().toISOString().split('T')[0]`).
+   * Standar format penomoran dokumen saat ini:
+     - **Stock Opname:** `OPN-DDMMYYYY-<INISIAL><DEVICE>-XXXX` (contoh: `OPN-08122026-FJ5Q-0001`).
+     - **Invoice:** `INV-DDMMYYYY-XXX` (contoh: `INV-08122026-001`).
+     - **Nota POS:** `POS-YYMMDD-<INISIAL><DEVICE>-XXXX` (atau `POS-YYYYMMDD-XXXX` di RPC server).
 
 ---
 

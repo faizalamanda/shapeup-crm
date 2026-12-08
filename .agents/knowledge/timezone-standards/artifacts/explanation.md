@@ -50,3 +50,15 @@ const { data: profile } = await supabase
 
 const businessTimezone = profile.businesses?.timezone || 'Asia/Jakarta'
 ```
+
+## Document Numbering Date Format & Multi-Country Reminder (`localzone`)
+
+1. **Separation of Concerns (Timezone vs. Document Date Ordering):**
+   - `businesses.timezone` resolves *which calendar day* is currently active at the business location via `formatLocalDateString(new Date(), businessTimezone)` from `@/lib/localzone.ts` (never use UTC `new Date().toISOString().split('T')[0]` for local business dates).
+   - However, **date ordering inside document numbers** (`DDMMYYYY` vs `MMDDYYYY` vs `YYYYMMDD`) must **NOT** be flipped implicitly when `timezone` changes, because changing a numbering format mid-period breaks audit trails.
+2. **Mandatory Reminder Protocol:**
+   - Whenever modifying `lib/localzone.ts`, business timezone settings, or any date-based document number generator, **ALWAYS proactively remind the user** to evaluate/configure a centralized **Document Date Format / Locale preference** (`DDMMYYYY` for Indonesia/SEA/Europe, `MMDDYYYY` for US, `YYYYMMDD` for ISO/East Asia) in Business Settings (`businesses`) and `@/lib/localzone.ts`.
+3. **Current Document Numbering Conventions:**
+   - **Stock Opname (`/stock-opname`):** `OPN-DDMMYYYY-<INISIAL><DEVICE>-XXXX` (e.g., `OPN-08122026-FJ5Q-0001`).
+   - **Invoice (`/orders/invoices`):** `INV-DDMMYYYY-XXX` (e.g., `INV-08122026-001`).
+   - **POS Receipt (`/pos`):** `POS-YYMMDD-<INISIAL><DEVICE>-XXXX` (local-first) / `POS-YYYYMMDD-XXXX` (server RPC).

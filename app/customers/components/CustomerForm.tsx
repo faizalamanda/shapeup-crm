@@ -33,6 +33,7 @@ export function CustomerForm({ mode, customerId, initialCustomer }: CustomerForm
   const [phone, setPhone]             = useState('')
   const [email, setEmail]             = useState('')
   const [category, setCategory]       = useState('General')
+  const [taxId, setTaxId]             = useState('')
   const [address, setAddress]         = useState<AddressData>(EMPTY_ADDRESS)
 
   // Metadata / CRM Fields State
@@ -92,6 +93,7 @@ export function CustomerForm({ mode, customerId, initialCustomer }: CustomerForm
     setPhone(data.phone || '')
     setEmail(data.email || '')
     setCategory(data.category || 'General')
+    setTaxId(data.tax_id || '')
 
     setAddress(data.address_data || { ...EMPTY_ADDRESS })
 
@@ -154,6 +156,7 @@ export function CustomerForm({ mode, customerId, initialCustomer }: CustomerForm
       phone: phone.trim() || null,
       email: email.trim() || null,
       category,
+      tax_id: taxId.trim() || null,
       address_data: address,
       metadata: {
         notes: notes.trim(),
@@ -337,6 +340,20 @@ export function CustomerForm({ mode, customerId, initialCustomer }: CustomerForm
                   <option value="Dropshipper">Dropshipper</option>
                   <option value="Wholesale">Wholesale</option>
                 </select>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="text-[11px] font-bold text-slate-600 uppercase tracking-wider block mb-1.5">
+                  NPWP / Tax ID
+                  <span className="text-[10px] lowercase font-normal text-slate-400 ml-1">(opsional)</span>
+                </label>
+                <input
+                  type="text"
+                  value={taxId}
+                  onChange={e => setTaxId(e.target.value)}
+                  className="w-full p-3 text-sm rounded-xl border border-slate-200 focus:ring-2 focus:ring-blue-100 focus:border-blue-500 focus:outline-none bg-white font-mono text-slate-900"
+                  placeholder="NPWP 15 digit atau 16 digit (NIK)"
+                />
               </div>
             </div>
           </div>

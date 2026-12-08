@@ -108,6 +108,7 @@ function writeL2Cache(businessId: string, customers: CustomerDirectoryItem[], ts
         name: c.name,
         phone: c.phone,
         email: c.email,
+        tax_id: c.tax_id ?? null,
         address_data: c.address_data
       }))
       sessionStorage.setItem(
@@ -146,6 +147,7 @@ function normalizeCustomerObject(raw: any): CustomerDirectoryItem {
     phone: raw.phone ? String(raw.phone).trim() : '',
     email: raw.email ? String(raw.email).trim() : null,
     category: raw.category || 'General',
+    tax_id: raw.tax_id ? String(raw.tax_id).trim() : null,
     address_data: raw.address_data ?? null,
     metadata: raw.metadata ?? null,
     loyalty_points: raw.loyalty_points !== undefined ? Number(raw.loyalty_points || 0) : undefined,

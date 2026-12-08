@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useModalBackHandler } from '@/hooks/useModalBackHandler'
 
@@ -10,6 +10,7 @@ export type SupplierItem = {
   email?: string | null
   phone?: string | null
   address?: string | null
+  tax_id?: string | null
 }
 
 type QuickAddSupplierModalProps = {
@@ -32,22 +33,26 @@ export default function QuickAddSupplierModal({
   const [phone, setPhone] = useState('')
   const [email, setEmail] = useState('')
   const [address, setAddress] = useState('')
+  const [taxId, setTaxId] = useState('')
 
   const [submitting, setSubmitting] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
+  const prevIsOpenRef = useRef(false)
 
   useEffect(() => {
     setMounted(true)
   }, [])
 
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && !prevIsOpenRef.current) {
       setName(initialName)
       setPhone('')
       setEmail('')
       setAddress('')
+      setTaxId('')
       setErrorMessage('')
     }
+    prevIsOpenRef.current = isOpen
   }, [isOpen, initialName])
 
   if (!isOpen || !mounted) return null
@@ -70,7 +75,8 @@ export default function QuickAddSupplierModal({
           name: name.trim(),
           phone: phone.trim() || null,
           email: email.trim() || null,
-          address: address.trim() || null
+          address: address.trim() || null,
+          tax_id: taxId.trim() || null
         })
       })
 
@@ -152,6 +158,19 @@ export default function QuickAddSupplierModal({
                 className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 bg-white outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
               />
             </div>
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1">
+              NPWP / Tax ID <span className="text-[9px] text-gray-400 font-normal normal-case">(Opsional)</span>
+            </label>
+            <input
+              type="text"
+              placeholder="Contoh: 01.234.567.8-901.000 atau 16 digit NIK"
+              value={taxId}
+              onChange={e => setTaxId(e.target.value)}
+              className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 bg-white outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-mono"
+            />
           </div>
 
           <div>

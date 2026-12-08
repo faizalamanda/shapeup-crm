@@ -326,6 +326,12 @@ Di sistem ritel kelas dunia (Shopify Admin & Odoo ERP), pelaporan stok dan stok 
    - Pada tab **Stock Report**, opsi *"Seluruh Katalog Stok Produk & Varian"* memanggil `/api/inventory/reports?action=export_stock` (yang melakukan *chunked fetching* melewati batas 1.000 baris PostgREST) dan meratakan (*unfold*) seluruh varian menjadi baris SKU fisik diskret (`${productName} - ${variant.name}`).
    - Tombol Export wajib menyesuaikan isi laporan dengan tab aktif (`stock`, `location`, `analysis` [2-sheet pivot + mutasi], `valuation` [FIFO/AVCO/LIFO/Standard], dan `returns` [karantina retur]).
 
+6. **Sequential Staff+Device Opname Numbering & Zero-Duplicate Safeguards:**
+   - Format nomor dokumen Stock Opname standar adalah **`OPN-DDMMYYYY-<INISIAL><DEVICE>-XXXX`** (contoh: `OPN-08122026-FJ5Q-0001`).
+   - Resolusi tanggal wajib menggunakan `formatLocalDateString(new Date(), activeTimezone)` dari `@/lib/localzone` (dilarang `new Date().toISOString().split('T')[0]`), dan identitas staf+perangkat wajib memakai `resolveCashierDeviceTag` dari `@/lib/pos/posCheckoutService`.
+   - Backend (`GET /api/stock-opname?action=next_number` & `POST /api/stock-opname`) menerapkan pengaman anti-duplikat berlapis: pre-check nomor terpakai sebelum membuat jurnal + `bumpOpnameNumber()` dengan 10x retry monotonik + 1x failsafe sufiks hex 4-karakter + sinkronisasi penuh ke `transactions.description` dan `stock_moves.reference`.
+   - **Pengingat `localzone` Multi-Negara:** Setiap kali menyentuh `localzone` atau format tanggal penomoran dokumen untuk ekspansi ke negara lain, **WAJIB ingatkan pengguna** untuk meninjau pengaturan terpusat format tanggal dokumen (`DDMMYYYY` / `MMDDYYYY` / `YYYYMMDD`) di Pengaturan Bisnis.
+
 
 
 

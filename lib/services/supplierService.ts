@@ -4,6 +4,7 @@ export type Supplier = {
   email?: string | null
   phone?: string | null
   address?: string | null
+  tax_id?: string | null
 }
 
 const suppliersMemoryCache = new Map<string, { data: Supplier[]; timestamp: number }>()

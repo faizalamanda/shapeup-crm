@@ -3,6 +3,8 @@ import { useState, useEffect, useMemo, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { supabase } from '@/lib/supabase'
 import { useUserContext } from '@/components/UserContext'
+import { invalidateSuppliersCache } from '@/lib/services/supplierService'
+import { notifyCustomerDirectoryUpdate } from '@/lib/customerDirectoryStore'
 
 type Customer = {
   id: string
@@ -17,6 +19,7 @@ type Supplier = {
   email: string | null
   phone: string | null
   address: string | null
+  tax_id?: string | null
   created_at: string
   customer?: { id: string; name: string } | null
 }
@@ -42,6 +45,7 @@ export default function SuppliersPage() {
   const [formEmail, setFormEmail] = useState('')
   const [formPhone, setFormPhone] = useState('')
   const [formAddress, setFormAddress] = useState('')
+  const [formTaxId, setFormTaxId] = useState('')
   const [formCustomerId, setFormCustomerId] = useState('')
   const [submitLoading, setSubmitLoading] = useState(false)
   const [mounted, setMounted] = useState(false)
@@ -90,13 +94,20 @@ export default function SuppliersPage() {
 
   // Filtered Suppliers list
   const filteredSuppliers = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase()
+    const queryDigits = query.replace(/\D/g, '')
+    if (!query) return suppliers
+
     return suppliers.filter(s => {
-      const query = searchQuery.toLowerCase()
+      const rawTax = (s.tax_id || '').toLowerCase()
+      const taxDigits = rawTax.replace(/\D/g, '')
       return (
         s.name.toLowerCase().includes(query) ||
         (s.email || '').toLowerCase().includes(query) ||
         (s.phone || '').toLowerCase().includes(query) ||
-        (s.address || '').toLowerCase().includes(query)
+        (s.address || '').toLowerCase().includes(query) ||
+        rawTax.includes(query) ||
+        (queryDigits.length >= 3 && taxDigits.includes(queryDigits))
       )
     })
   }, [suppliers, searchQuery])
@@ -108,6 +119,7 @@ export default function SuppliersPage() {
     setFormEmail('')
     setFormPhone('')
     setFormAddress('')
+    setFormTaxId('')
     setFormCustomerId('')
     setIsModalOpen(true)
   }
@@ -118,6 +130,7 @@ export default function SuppliersPage() {
     setFormEmail(supplier.email || '')
     setFormPhone(supplier.phone || '')
     setFormAddress(supplier.address || '')
+    setFormTaxId(supplier.tax_id || '')
     setFormCustomerId(supplier.customer_id || '')
     setIsModalOpen(true)
   }
@@ -138,6 +151,7 @@ export default function SuppliersPage() {
         email: formEmail.trim() || null,
         phone: formPhone.trim() || null,
         address: formAddress.trim() || null,
+        tax_id: formTaxId.trim() || null,
         customer_id: formCustomerId || null
       }
 
@@ -154,6 +168,10 @@ export default function SuppliersPage() {
 
       setIsModalOpen(false)
       if (activeBizId) {
+        invalidateSuppliersCache(activeBizId)
+        if (formCustomerId || selectedSupplier?.customer_id) {
+          notifyCustomerDirectoryUpdate(undefined, 'invalidate', activeBizId)
+        }
         await fetchData(activeBizId)
       }
     } catch (err: any) {
@@ -168,6 +186,8 @@ export default function SuppliersPage() {
   const handleDelete = async (id: string, name: string) => {
     if (!confirm(`Apakah Anda yakin ingin menghapus pemasok "${name}"?`)) return
 
+    const deletedSupplier = suppliers.find(s => s.id === id)
+
     try {
       const res = await fetch(`/api/suppliers?id=${id}`, {
         method: 'DELETE'
@@ -179,6 +199,10 @@ export default function SuppliersPage() {
       }
 
       if (activeBizId) {
+        invalidateSuppliersCache(activeBizId)
+        if (deletedSupplier?.customer_id) {
+          notifyCustomerDirectoryUpdate(undefined, 'invalidate', activeBizId)
+        }
         await fetchData(activeBizId)
       }
     } catch (err: any) {
@@ -223,7 +247,7 @@ export default function SuppliersPage() {
         <div className="relative max-w-md">
           <input
             type="text"
-            placeholder="Cari nama, email, telepon, atau alamat pemasok..."
+            placeholder="Cari nama, NPWP, email, telepon, atau alamat pemasok..."
             className="w-full p-2.5 pl-8 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 placeholder:text-gray-400"
             value={searchQuery}
             onChange={e => setSearchQuery(e.target.value)}
@@ -259,7 +283,14 @@ export default function SuppliersPage() {
               <tbody className="divide-y divide-gray-100 text-xs font-semibold text-gray-700">
                 {filteredSuppliers.map(s => (
                   <tr key={s.id} className="hover:bg-gray-50/50 transition-colors">
-                    <td className="p-4 font-bold text-gray-900">{s.name}</td>
+                    <td className="p-4">
+                      <div className="font-bold text-gray-900">{s.name}</div>
+                      {s.tax_id && (
+                        <div className="text-[10px] font-mono text-gray-500 mt-0.5">
+                          NPWP: {s.tax_id}
+                        </div>
+                      )}
+                    </td>
                     <td className="p-4 space-y-0.5">
                       {s.email && <div className="text-gray-600">✉️ {s.email}</div>}
                       {s.phone && <div className="text-gray-500">📞 {s.phone}</div>}
@@ -353,6 +384,19 @@ export default function SuppliersPage() {
                     onChange={e => setFormPhone(e.target.value)}
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">
+                  NPWP / Tax ID <span className="text-[9px] text-gray-400 font-normal normal-case">(Opsional)</span>
+                </label>
+                <input
+                  type="text"
+                  placeholder="Contoh: 01.234.567.8-901.000 atau 16 digit NIK"
+                  className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white font-mono"
+                  value={formTaxId}
+                  onChange={e => setFormTaxId(e.target.value)}
+                />
               </div>
 
               <div>

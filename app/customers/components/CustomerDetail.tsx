@@ -48,6 +48,7 @@ export function CustomerDetail({ customer, onClose, onUpdate }: CustomerDetailPr
   const [editPhone, setEditPhone] = useState('')
   const [editEmail, setEditEmail] = useState('')
   const [editCategory, setEditCategory] = useState('')
+  const [editTaxId, setEditTaxId] = useState('')
   const [editAddress, setEditAddress] = useState<AddressData>(EMPTY_ADDRESS)
   
   // Custom CRM fields in metadata
@@ -129,6 +130,7 @@ export function CustomerDetail({ customer, onClose, onUpdate }: CustomerDetailPr
     setEditPhone(fullCustomer.phone || '')
     setEditEmail(fullCustomer.email || '')
     setEditCategory(fullCustomer.category || 'General')
+    setEditTaxId(fullCustomer.tax_id || '')
     
     // Address data fallback
     setEditAddress(fullCustomer.address_data || {
@@ -198,6 +200,7 @@ export function CustomerDetail({ customer, onClose, onUpdate }: CustomerDetailPr
           phone: editPhone.trim(),
           email: editEmail.trim() || null,
           category: editCategory,
+          tax_id: editTaxId.trim() || null,
           address_data: editAddress,
           metadata: {
             notes: editNotes.trim(),
@@ -303,12 +306,18 @@ export function CustomerDetail({ customer, onClose, onUpdate }: CustomerDetailPr
               </div>
             )}
 
-            <div className="flex items-center gap-3 mt-3 text-slate-500 text-xs font-semibold">
+            <div className="flex flex-wrap items-center gap-3 mt-3 text-slate-500 text-xs font-semibold">
               <span>+{fullCustomer?.phone || customer.phone}</span>
               {(fullCustomer?.email || customer.email) && (
                 <>
                   <span className="text-slate-300">|</span>
                   <span>{fullCustomer?.email || customer.email}</span>
+                </>
+              )}
+              {(fullCustomer?.tax_id || customer.tax_id) && (
+                <>
+                  <span className="text-slate-300">|</span>
+                  <span className="font-mono text-slate-600">NPWP: {fullCustomer?.tax_id || customer.tax_id}</span>
                 </>
               )}
             </div>
@@ -487,6 +496,10 @@ export function CustomerDetail({ customer, onClose, onUpdate }: CustomerDetailPr
                     <div className="p-4 bg-slate-50 rounded-xl border border-slate-100">
                       <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5">Nama Perusahaan</p>
                       <p className="text-xs font-bold text-slate-800">{fullCustomer?.metadata?.company || '—'}</p>
+                    </div>
+                    <div className="p-4 bg-slate-50 rounded-xl border border-slate-100">
+                      <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5">NPWP / Tax ID</p>
+                      <p className="text-xs font-bold font-mono text-slate-800">{fullCustomer?.tax_id || '—'}</p>
                     </div>
                     <div className="p-4 bg-slate-50 rounded-xl border border-slate-100">
                       <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5">Jabatan / Pekerjaan</p>
