@@ -486,6 +486,7 @@ export default function OrderPage() {
       <OrderExportModal
         isOpen={isExportModalOpen}
         onClose={() => setIsExportModalOpen(false)}
+        businessId={activeBiz?.id}
         businessName={activeBiz?.name}
         businessTimezone={activeBiz?.timezone}
         searchQuery={searchQuery}

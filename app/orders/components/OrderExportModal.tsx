@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { FullScreenModal } from '@/components/ui/FullScreenModal'
 import { exportOrdersToFile } from '../services/orderExportService'
 import { DEFAULT_TIMEZONE } from '@/lib/timeUtils'
@@ -9,6 +9,7 @@ import { canUseNativeFileShare } from '@/lib/fileExporter'
 interface OrderExportModalProps {
   isOpen: boolean
   onClose: () => void
+  businessId?: string
   businessName?: string
   businessTimezone?: string
   searchQuery: string
@@ -24,6 +25,7 @@ type ExportLayout = 'multisheet' | 'summary' | 'items'
 export function OrderExportModal({
   isOpen,
   onClose,
+  businessId,
   businessName = 'Bisnis',
   businessTimezone = DEFAULT_TIMEZONE,
   searchQuery,
@@ -41,10 +43,24 @@ export function OrderExportModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [successMsg, setSuccessMsg] = useState<string | null>(null)
   const [supportsNativeShare, setSupportsNativeShare] = useState(false)
+  const prevIsOpenRef = useRef(false)
 
   useEffect(() => {
     setSupportsNativeShare(canUseNativeFileShare())
   }, [])
+
+  // One-Time Transition Guard: Reset transient banners when modal opens
+  useEffect(() => {
+    if (isOpen && !prevIsOpenRef.current) {
+      setErrorMsg(null)
+      setSuccessMsg(null)
+      if (!isExporting) {
+        setProgressText('')
+        setProgressPercent(0)
+      }
+    }
+    prevIsOpenRef.current = isOpen
+  }, [isOpen, isExporting])
 
   // Auto-adjust layout if user switches to CSV (CSV does not support multi-sheet)
   const handleFormatChange = (newFormat: ExportFormat) => {
@@ -67,12 +83,63 @@ export function OrderExportModal({
 
     try {
       let ordersToExport: any[] = []
+      const requestHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...(businessId ? { 'x-business-id': businessId } : {}),
+      }
 
       if (scope === 'page') {
-        // Fast-path: Current page in React state (0 network calls)
-        setProgressPercent(60)
-        setProgressText(`Menyusun ${currentPageOrders.length} pesanan dari halaman aktif...`)
+        // Fast-path: Current page in React state + targeted category enrichment
+        setProgressPercent(45)
+        setProgressText(`Melengkapi kategori untuk ${currentPageOrders.length} pesanan halaman aktif...`)
+
         ordersToExport = currentPageOrders
+        if (currentPageOrders.length > 0) {
+          try {
+            const enrichRes = await fetch('/api/orders/export', {
+              method: 'POST',
+              headers: requestHeaders,
+              body: JSON.stringify({
+                action: 'enrich_categories',
+                business_id: businessId || null,
+                orders: currentPageOrders.map(o => ({
+                  id: o.id,
+                  items_json: o.items_json,
+                })),
+              }),
+            })
+            const enrichJson = await enrichRes.json().catch(() => null)
+            if (enrichRes.ok && enrichJson?.categoriesByOrderId) {
+              const catMap = enrichJson.categoriesByOrderId as Record<string, string[]>
+              ordersToExport = currentPageOrders.map(o => {
+                const cats = o?.id ? catMap[String(o.id)] : undefined
+                if (!Array.isArray(cats)) return o
+                let parsedItems: any[] | null = null
+                if (Array.isArray(o.items_json)) {
+                  parsedItems = o.items_json
+                } else if (typeof o.items_json === 'string' && o.items_json.trim().startsWith('[')) {
+                  try {
+                    const p = JSON.parse(o.items_json)
+                    if (Array.isArray(p)) parsedItems = p
+                  } catch {
+                    parsedItems = null
+                  }
+                }
+                if (!parsedItems) return o
+                return {
+                  ...o,
+                  items_json: parsedItems.map((item: any, idx: number) => ({
+                    ...item,
+                    category_name: typeof cats[idx] === 'string' ? cats[idx] : (item?.category_name ?? ''),
+                  })),
+                }
+              })
+            }
+          } catch (enrichErr) {
+            console.warn('[OrderExportModal] Category enrichment skipped:', enrichErr)
+          }
+        }
+        setProgressPercent(70)
       } else {
         // Progressive Chunking via server-side /api/orders/export (100% RLS Enforced)
         const activeSearch = scope === 'all' ? '' : searchQuery
@@ -88,8 +155,9 @@ export function OrderExportModal({
         while (hasMore) {
           const res = await fetch('/api/orders/export', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: requestHeaders,
             body: JSON.stringify({
+              business_id: businessId || null,
               search: activeSearch,
               rules: activeRules,
               limit: CHUNK_SIZE,
@@ -463,7 +531,7 @@ export function OrderExportModal({
                   </span>
                 </div>
                 <p className="text-[11px] text-[#6B6B63] mt-0.5">
-                  <strong>Sheet 1:</strong> Rekap Pesanan (1 baris/pesanan dengan SKU &amp; Produk multi-baris otomatis, tanggal &amp; jam terpisah) &bull; <strong>Sheet 2:</strong> Rincian Produk Itemized (1 baris/item untuk Pivot Table).
+                  <strong>Sheet 1:</strong> Rekap Pesanan (1 baris/pesanan dengan SKU, Produk &amp; Kategori Produk multi-baris otomatis, tanggal &amp; jam terpisah) &bull; <strong>Sheet 2:</strong> Rincian Produk Itemized (1 baris/item lengkap dengan Kategori Produk untuk Pivot Table).
                 </p>
               </div>
             </label>
@@ -488,7 +556,7 @@ export function OrderExportModal({
               <div className="flex-1 text-xs">
                 <span className="font-bold">Hanya Rekap Pesanan (1 Baris per Order)</span>
                 <p className="text-[11px] text-[#6B6B63] mt-0.5">
-                  Menyajikan tanggal terstandarisasi, kolom SKU dan Nama Produk multi-baris otomatis, serta total finansial tanpa duplikasi baris.
+                  Menyajikan tanggal terstandarisasi, kolom SKU, Nama Produk &amp; Kategori Produk multi-baris otomatis, serta total finansial tanpa duplikasi baris.
                 </p>
               </div>
             </label>
@@ -513,7 +581,7 @@ export function OrderExportModal({
               <div className="flex-1 text-xs">
                 <span className="font-bold">Hanya Rincian Produk (1 Baris per Item)</span>
                 <p className="text-[11px] text-[#6B6B63] mt-0.5">
-                  Menampilkan rincian SKU, variasi, dan kuantitas per baris. Ideal untuk tim logistik gudang (picking & packing).
+                  Menampilkan rincian SKU, Kategori Produk, variasi, dan kuantitas per baris. Ideal untuk tim logistik gudang &amp; analisis Pivot Table.
                 </p>
               </div>
             </label>
