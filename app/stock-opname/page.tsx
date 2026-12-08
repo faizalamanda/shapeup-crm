@@ -5,6 +5,8 @@ import { useUserContext } from '@/components/UserContext'
 import { PageLayout } from '@/components/ui/PageLayout'
 import { FullScreenModal } from '@/components/ui/FullScreenModal'
 import { formatDisplayDate } from '@/lib/timeUtils'
+import { formatLocalDateString } from '@/lib/localzone'
+import { resolveCashierDeviceTag } from '@/lib/pos/posCheckoutService'
 import { fetchAllSupabaseRows } from '@/lib/chunkedQueryHelper'
 import { Pagination } from '../components/Pagination'
 
@@ -78,6 +80,41 @@ type DiscreteProduct = {
 const getOpnameKey = (item: { product_id: string; variant_id?: string | null }) =>
   item.variant_id ? `${item.product_id}_${item.variant_id}` : item.product_id
 
+const getIndonesianDateCode = (dateStr?: string | null, timezone?: string): string => {
+  if (dateStr) {
+    const match = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})/)
+    if (match) return `${match[3]}${match[2]}${match[1]}`
+  }
+  const localYmd = formatLocalDateString(new Date(), timezone)
+  const match = localYmd.match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (match) return `${match[3]}${match[2]}${match[1]}`
+  const now = new Date()
+  return `${String(now.getDate()).padStart(2, '0')}${String(now.getMonth() + 1).padStart(2, '0')}${now.getFullYear()}`
+}
+
+const computeLocalNextOpnameNumber = (
+  existingOpnames: StockOpname[],
+  dateStr: string,
+  tag: string,
+  timezone?: string
+): string => {
+  const ddmmyyyy = getIndonesianDateCode(dateStr, timezone)
+  const cleanTag = tag.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6)
+  const prefix = cleanTag ? `OPN-${ddmmyyyy}-${cleanTag}-` : `OPN-${ddmmyyyy}-`
+  let maxCounter = 0
+  for (const row of existingOpnames) {
+    const num = row.opname_number || ''
+    if (num.startsWith(prefix)) {
+      const suffix = num.slice(prefix.length)
+      if (/^\d+$/.test(suffix)) {
+        const parsed = parseInt(suffix, 10)
+        if (parsed > maxCounter) maxCounter = parsed
+      }
+    }
+  }
+  return `${prefix}${String(maxCounter + 1).padStart(4, '0')}`
+}
+
 type StockOpname = {
   id: string
   business_id: string
@@ -134,9 +171,22 @@ export default function StockOpnamePage() {
   // Success Modal State
   const [successData, setSuccessData] = useState<StockOpname | null>(null)
 
+  const { activeBusiness, userProfile } = useUserContext()
+  const activeBizId = activeBusiness?.id
+  const activeBizName = activeBusiness?.name
+  const activeTimezone = activeBusiness?.timezone
+  const staffName =
+    userProfile?.full_name ||
+    (typeof userProfile?.email === 'string' ? userProfile.email.split('@')[0] : '') ||
+    ''
+  const staffDeviceTag = useMemo(
+    () => (typeof window !== 'undefined' ? resolveCashierDeviceTag(staffName) : ''),
+    [staffName]
+  )
+
   // Form State
   const [formOpnameNumber, setFormOpnameNumber] = useState('')
-  const [formDate, setFormDate] = useState(new Date().toISOString().split('T')[0])
+  const [formDate, setFormDate] = useState(() => formatLocalDateString(new Date(), activeTimezone))
   const [formNotes, setFormNotes] = useState('')
   const [formItems, setFormItems] = useState<OpnameItem[]>([])
   
@@ -145,11 +195,6 @@ export default function StockOpnamePage() {
   const [selectorSearch, setSelectorSearch] = useState('')
   const [selectorDisplayLimit, setSelectorDisplayLimit] = useState(80)
   const [tempSelectedIds, setTempSelectedIds] = useState<string[]>([])
-
-  const { activeBusiness } = useUserContext()
-  const activeBizId = activeBusiness?.id
-  const activeBizName = activeBusiness?.name
-  const activeTimezone = activeBusiness?.timezone
 
   // Debounce search query
   useEffect(() => {
@@ -387,15 +432,44 @@ export default function StockOpnamePage() {
     return () => clearTimeout(timer)
   }, [activeBizId, isModalOpen, formOpnameNumber, formDate, formNotes, formItems])
 
+  // Fetch next sequential opname number from server (with instant local fallback)
+  const fetchNextOpnameNumber = useCallback(async (targetDate: string) => {
+    const tag = resolveCashierDeviceTag(staffName)
+    const fallback = computeLocalNextOpnameNumber(opnames, targetDate, tag, activeTimezone)
+    setFormOpnameNumber(fallback)
+    try {
+      const params = new URLSearchParams({
+        action: 'next_number',
+        date: targetDate,
+        tag
+      })
+      if (activeTimezone) params.set('timezone', activeTimezone)
+      const res = await fetch(`/api/stock-opname?${params.toString()}`)
+      if (res.ok) {
+        const data = await res.json()
+        if (data?.next_number) {
+          setFormOpnameNumber(data.next_number)
+        }
+      }
+    } catch (err) {
+      console.warn('Failed to fetch next opname number:', err)
+    }
+  }, [opnames, staffName, activeTimezone])
+
   // Restore Draft
   const restoreDraft = useCallback(() => {
     if (!savedDraftData) return
-    setFormOpnameNumber(savedDraftData.opname_number || `OPN-${Date.now().toString().slice(-6)}`)
-    setFormDate(savedDraftData.date || new Date().toISOString().split('T')[0])
+    const draftDate = savedDraftData.date || formatLocalDateString(new Date(), activeTimezone)
+    setFormDate(draftDate)
     setFormNotes(savedDraftData.notes || '')
     setFormItems(savedDraftData.items || [])
     setHasSavedDraft(false)
-  }, [savedDraftData])
+    if (savedDraftData.opname_number) {
+      setFormOpnameNumber(savedDraftData.opname_number)
+    } else {
+      fetchNextOpnameNumber(draftDate)
+    }
+  }, [savedDraftData, fetchNextOpnameNumber, activeTimezone])
 
   // Discard Draft
   const discardDraft = useCallback(() => {
@@ -460,12 +534,13 @@ export default function StockOpnamePage() {
 
   // Open creation modal
   const openAddModal = () => {
-    // If no active draft is in form, generate fresh number
+    // If no active draft is in form, generate fresh sequential number
     if (formItems.length === 0) {
-      setFormOpnameNumber(`OPN-${Date.now().toString().slice(-6)}`)
-      setFormDate(new Date().toISOString().split('T')[0])
+      const today = formatLocalDateString(new Date(), activeTimezone)
+      setFormDate(today)
       setFormNotes('')
       setFormItems([])
+      fetchNextOpnameNumber(today)
     }
     setIsModalOpen(true)
   }
@@ -591,6 +666,7 @@ export default function StockOpnamePage() {
         opname_number: formOpnameNumber.trim(),
         date: formDate,
         notes: formNotes.trim() || null,
+        staff_device_tag: staffDeviceTag || resolveCashierDeviceTag(staffName),
         items: formItems
       }
 
@@ -624,9 +700,12 @@ export default function StockOpnamePage() {
       })
       setTotalCount(prev => prev + 1)
 
-      // Clear draft since it is successfully recorded
+      // Clear draft and reset form state so reopening modal generates next sequential number
       discardDraft()
-      
+      setFormItems([])
+      setFormNotes('')
+      setFormOpnameNumber('')
+
       // Success flow
       setSuccessData(newOpname)
 
@@ -1046,7 +1125,19 @@ export default function StockOpnamePage() {
                   required
                   className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white"
                   value={formDate}
-                  onChange={e => setFormDate(e.target.value)}
+                  onChange={e => {
+                    const newDate = e.target.value
+                    const prevDate = formDate
+                    setFormDate(newDate)
+                    if (
+                      newDate &&
+                      newDate !== prevDate &&
+                      (!formOpnameNumber.trim() ||
+                        /^OPN-(?:\d{8}|\d{6})(?:-[A-Z0-9]{2,6})?-\d{4,}$/.test(formOpnameNumber.trim()))
+                    ) {
+                      fetchNextOpnameNumber(newDate)
+                    }
+                  }}
                 />
               </div>
             </div>
@@ -1843,11 +1934,12 @@ export default function StockOpnamePage() {
               <div className="flex flex-col gap-3">
                 <button
                   onClick={() => {
-                    setFormOpnameNumber(`OPN-${Date.now().toString().slice(-6)}`)
-                    setFormDate(new Date().toISOString().split('T')[0])
+                    const today = formatLocalDateString(new Date(), activeTimezone)
+                    setFormDate(today)
                     setFormNotes('')
                     setFormItems([])
                     setSuccessData(null)
+                    fetchNextOpnameNumber(today)
                     // Keep modal open for continuous entry
                   }}
                   className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs uppercase tracking-wider rounded-lg transition-colors cursor-pointer min-h-[44px]"

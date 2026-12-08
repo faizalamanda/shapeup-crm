@@ -2,6 +2,142 @@ import { recordStockMovements, StockMoveInput } from '@/lib/stockLedger'
 import { NextResponse } from 'next/server'
 import { ensureExpenseAccounts } from '@/lib/expenseLedger'
 import { getApiContext } from '@/lib/apiContext'
+import { formatLocalDateString, getBusinessTimezone } from '@/lib/localzone'
+import type { SupabaseClient } from '@supabase/supabase-js'
+import crypto from 'crypto'
+
+function getIndonesianDateCode(dateStr?: string | null, timezone?: string | null): string {
+  if (dateStr) {
+    const match = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})/)
+    if (match) return `${match[3]}${match[2]}${match[1]}`
+  }
+  const tz = getBusinessTimezone(timezone)
+  const localYmd = formatLocalDateString(new Date(), tz) // YYYY-MM-DD
+  const match = localYmd.match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (match) return `${match[3]}${match[2]}${match[1]}`
+  const now = new Date()
+  return `${String(now.getDate()).padStart(2, '0')}${String(now.getMonth() + 1).padStart(2, '0')}${now.getFullYear()}`
+}
+
+function sanitizeStaffDeviceTag(tag?: string | null): string {
+  return String(tag || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 6)
+}
+
+async function getBusinessTimezoneFromDb(
+  supabaseAdmin: SupabaseClient,
+  businessId: string
+): Promise<string> {
+  try {
+    const { data } = await supabaseAdmin
+      .from('businesses')
+      .select('timezone')
+      .eq('id', businessId)
+      .maybeSingle()
+    return getBusinessTimezone(data?.timezone)
+  } catch {
+    return getBusinessTimezone(null)
+  }
+}
+
+async function generateNextOpnameNumber(
+  supabaseAdmin: SupabaseClient,
+  businessId: string,
+  dateStr?: string | null,
+  staffDeviceTag?: string | null,
+  timezone?: string | null
+): Promise<string> {
+  const ddmmyyyy = getIndonesianDateCode(dateStr, timezone)
+  const cleanTag = sanitizeStaffDeviceTag(staffDeviceTag)
+  const prefix = cleanTag ? `OPN-${ddmmyyyy}-${cleanTag}-` : `OPN-${ddmmyyyy}-`
+
+  const { data: matches } = await supabaseAdmin
+    .from('stock_opname')
+    .select('opname_number')
+    .eq('business_id', businessId)
+    .like('opname_number', `${prefix}%`)
+
+  let maxCounter = 0
+  if (matches) {
+    for (const row of matches) {
+      const suffix = String(row.opname_number || '').slice(prefix.length)
+      if (/^\d+$/.test(suffix)) {
+        const counter = parseInt(suffix, 10)
+        if (counter > maxCounter) maxCounter = counter
+      }
+    }
+  }
+
+  return `${prefix}${String(maxCounter + 1).padStart(4, '0')}`
+}
+
+async function bumpOpnameNumber(
+  supabaseAdmin: SupabaseClient,
+  businessId: string,
+  currentNumber: string,
+  originalBaseNumber: string,
+  dateStr?: string | null,
+  staffDeviceTag?: string | null,
+  timezone?: string | null,
+  isAutoFormat?: boolean
+): Promise<string> {
+  if (isAutoFormat) {
+    const effectiveTag =
+      sanitizeStaffDeviceTag(staffDeviceTag) ||
+      (currentNumber.match(/^OPN-(?:\d{8}|\d{6})-([A-Z0-9]{2,6})-\d+$/)?.[1] || '')
+    const generated = await generateNextOpnameNumber(
+      supabaseAdmin,
+      businessId,
+      dateStr,
+      effectiveTag,
+      timezone
+    )
+    const currMatch = currentNumber.match(/^(.+-)(\d+)$/)
+    const genMatch = generated.match(/^(.+-)(\d+)$/)
+
+    if (currMatch && genMatch && currMatch[1] === genMatch[1]) {
+      const currCounter = parseInt(currMatch[2], 10)
+      const genCounter = parseInt(genMatch[2], 10)
+      if (genCounter <= currCounter) {
+        return `${currMatch[1]}${String(currCounter + 1).padStart(4, '0')}`
+      }
+    }
+    return generated
+  }
+
+  let currentSuffix = 1
+  if (currentNumber.startsWith(`${originalBaseNumber}-`)) {
+    const tail = currentNumber.slice(originalBaseNumber.length + 1)
+    if (/^\d+$/.test(tail)) {
+      currentSuffix = parseInt(tail, 10)
+    }
+  }
+
+  const { data: matches } = await supabaseAdmin
+    .from('stock_opname')
+    .select('opname_number')
+    .eq('business_id', businessId)
+    .like('opname_number', `${originalBaseNumber}-%`)
+
+  let maxSuffix = 1
+  if (matches) {
+    for (const row of matches) {
+      const num = String(row.opname_number || '')
+      if (num.startsWith(`${originalBaseNumber}-`)) {
+        const tail = num.slice(originalBaseNumber.length + 1)
+        if (/^\d+$/.test(tail)) {
+          const parsed = parseInt(tail, 10)
+          if (parsed > maxSuffix) maxSuffix = parsed
+        }
+      }
+    }
+  }
+
+  const nextSuffix = Math.max(maxSuffix, currentSuffix) + 1
+  return `${originalBaseNumber}-${nextSuffix}`
+}
 
 interface RequestOpnameItem {
   product_id: string
@@ -24,9 +160,26 @@ export async function GET(req: Request) {
   try {
     const ctx = await getApiContext()
     if (ctx.error) return ctx.error
-    const { businessId, supabase } = ctx
+    const { businessId, supabase, supabaseAdmin } = ctx
 
     const url = new URL(req.url)
+    if (url.searchParams.get('action') === 'next_number') {
+      const dateParam = url.searchParams.get('date')
+      const tagParam = url.searchParams.get('tag')
+      const tzParam = url.searchParams.get('timezone')
+      const tz = tzParam
+        ? getBusinessTimezone(tzParam)
+        : await getBusinessTimezoneFromDb(supabaseAdmin, businessId)
+      const next_number = await generateNextOpnameNumber(
+        supabaseAdmin,
+        businessId,
+        dateParam,
+        tagParam,
+        tz
+      )
+      return NextResponse.json({ next_number })
+    }
+
     const all = url.searchParams.get('all') === 'true'
     const pageParam = url.searchParams.get('page')
     const limitParam = url.searchParams.get('limit')
@@ -129,16 +282,54 @@ export async function POST(req: Request) {
     if (ctx.error) return ctx.error
     const { businessId, supabase, supabaseAdmin } = ctx
 
-    const body = await req.json()
+    const body = await req.json().catch(() => null)
+    if (!body) {
+      return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
+    }
+
     const {
       opname_number,
       date,
       notes,
+      staff_device_tag,
       items // array: { product_id: string, name: string, recorded_quantity: number, actual_quantity: number }
     } = body
 
-    if (!opname_number || !date || !items || !Array.isArray(items) || items.length === 0) {
+    if (!date || !items || !Array.isArray(items) || items.length === 0) {
       return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
+    }
+
+    const hasYmdDate = typeof date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(date.trim())
+    const businessTz = hasYmdDate ? null : await getBusinessTimezoneFromDb(supabaseAdmin, businessId)
+
+    const rawOpnameNumber = typeof opname_number === 'string' ? opname_number.trim() : ''
+    let finalOpnameNumber =
+      rawOpnameNumber ||
+      (await generateNextOpnameNumber(supabaseAdmin, businessId, date, staff_device_tag, businessTz))
+    const isAutoFormat =
+      !rawOpnameNumber || /^OPN-(?:\d{8}|\d{6})(?:-[A-Z0-9]{2,6})?-\d{4,}$/.test(finalOpnameNumber)
+    const originalBaseNumber = finalOpnameNumber
+
+    if (rawOpnameNumber) {
+      const { data: existingOpname } = await supabaseAdmin
+        .from('stock_opname')
+        .select('id')
+        .eq('business_id', businessId)
+        .eq('opname_number', finalOpnameNumber)
+        .maybeSingle()
+
+      if (existingOpname) {
+        finalOpnameNumber = await bumpOpnameNumber(
+          supabaseAdmin,
+          businessId,
+          finalOpnameNumber,
+          originalBaseNumber,
+          date,
+          staff_device_tag,
+          businessTz,
+          isAutoFormat
+        )
+      }
     }
 
     // Resolve accounts
@@ -193,7 +384,7 @@ export async function POST(req: Request) {
       .insert({
         business_id: businessId,
         date: date,
-        description: `Stock Opname: ${opname_number}`
+        description: `Stock Opname: ${finalOpnameNumber}`
       })
       .select('id')
       .single()
@@ -312,25 +503,64 @@ export async function POST(req: Request) {
       await supabase.from('transactions').delete().eq('id', tx.id)
     }
 
-    // 3. Create stock opname entry
-    const { data: stockOpname, error: soErr } = await supabase
-      .from('stock_opname')
-      .insert({
-        business_id: businessId,
-        transaction_id: journalLines.length > 0 ? tx.id : null,
-        opname_number,
-        date,
-        notes,
-        items_json: items
-      })
-      .select('*')
-      .single()
+    // 3. Create stock opname entry (guaranteed duplicate-safe via monotonic bump + failsafe suffix)
+    let stockOpname: any = null
+    let soErr: any = null
 
-    if (soErr) {
+    for (let attempt = 0; attempt < 11; attempt++) {
+      const { data: insertedOpname, error: insertErr } = await supabase
+        .from('stock_opname')
+        .insert({
+          business_id: businessId,
+          transaction_id: journalLines.length > 0 ? tx.id : null,
+          opname_number: finalOpnameNumber,
+          date,
+          notes,
+          items_json: items
+        })
+        .select('*')
+        .single()
+
+      if (!insertErr && insertedOpname) {
+        stockOpname = insertedOpname
+        soErr = null
+        if (attempt > 0 && journalLines.length > 0) {
+          await supabase
+            .from('transactions')
+            .update({ description: `Stock Opname: ${finalOpnameNumber}` })
+            .eq('id', tx.id)
+        }
+        break
+      }
+
+      soErr = insertErr
+      if (insertErr?.code === '23505' && attempt < 10) {
+        if (attempt < 9) {
+          finalOpnameNumber = await bumpOpnameNumber(
+            supabaseAdmin,
+            businessId,
+            finalOpnameNumber,
+            originalBaseNumber,
+            date,
+            staff_device_tag,
+            businessTz,
+            isAutoFormat
+          )
+        } else {
+          // 11th attempt: last-resort failsafe suffix under extreme burst concurrency
+          const suffix = crypto.randomBytes(2).toString('hex').toUpperCase()
+          finalOpnameNumber = `${originalBaseNumber}-${suffix}`
+        }
+        continue
+      }
+      break
+    }
+
+    if (soErr || !stockOpname) {
       if (journalLines.length > 0) {
         await supabase.from('transactions').delete().eq('id', tx.id)
       }
-      return NextResponse.json({ error: `Failed to record stock opname: ${soErr.message}` }, { status: 500 })
+      return NextResponse.json({ error: `Failed to record stock opname: ${soErr?.message}` }, { status: 500 })
     }
 
     // Determine precise timestamp for stock_moves
@@ -358,7 +588,7 @@ export async function POST(req: Request) {
           businessId,
           productId: item.product_id,
           variantId: item.variant_id || null,
-          reference: opname_number || `OPN-${stockOpname.id.slice(0, 6)}`,
+          reference: stockOpname.opname_number || finalOpnameNumber || `OPN-${stockOpname.id.slice(0, 6)}`,
           qty: Math.abs(diff),
           unitCost: costPrice,
           type: 'adjustment' as const,
