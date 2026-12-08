@@ -113,6 +113,7 @@ export default function POSContainer() {
           timezone={activeBusiness?.timezone}
           businessName={activeBusiness?.name || 'ShapeUp Store'}
           cashierName={effectiveCashierName}
+          currentShiftId={preloadedSession?.activeShift?.id || null}
           onRefundSuccess={handleOrderMutated}
           onOrderUpdated={handleOrderMutated}
         />

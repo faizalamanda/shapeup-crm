@@ -36,6 +36,7 @@ type Props = {
   timezone?: string
   businessName?: string
   cashierName?: string
+  currentShiftId?: string | null
   onRefundSuccess?: (patchedOrder?: PatchedOrderPayload) => void
   onOrderUpdated?: (patchedOrder?: PatchedOrderPayload) => void
 }
@@ -64,6 +65,7 @@ export default function POSOrderDetailModal({
   timezone,
   businessName = 'ShapeUp Store',
   cashierName = 'Kasir',
+  currentShiftId = null,
   onRefundSuccess,
   onOrderUpdated
 }: Props) {
@@ -90,6 +92,8 @@ export default function POSOrderDetailModal({
   // Universal Payment Modal State for Paying Remaining Balance
   const [isPayModalOpen, setIsPayModalOpen] = useState(false)
   const [isReturnModalOpen, setIsReturnModalOpen] = useState(false)
+  const [storeCreditBalance, setStoreCreditBalance] = useState<number>(0)
+  const [redeemingStoreCredit, setRedeemingStoreCredit] = useState(false)
 
   // Void Individual Payment State
   const [processingVoidId, setProcessingVoidId] = useState<string | null>(null)
@@ -286,11 +290,46 @@ export default function POSOrderDetailModal({
     []
   )
 
+  const fetchStoreCreditBalance = useCallback(
+    async (targetBizId?: string, targetCustId?: string | null, custNameRaw?: string | null) => {
+      const lowerName = String(custNameRaw || '').trim().toLowerCase()
+      const isGuest =
+        !isUuid(targetBizId) ||
+        !isUuid(targetCustId) ||
+        lowerName === 'umum' ||
+        lowerName === 'pelanggan umum' ||
+        lowerName.includes('walk-in') ||
+        lowerName.includes('guest')
+
+      if (isGuest) {
+        setStoreCreditBalance(0)
+        return
+      }
+      try {
+        const { data } = await supabase
+          .from('customer_store_credits')
+          .select('balance')
+          .eq('business_id', targetBizId)
+          .eq('customer_id', targetCustId)
+          .maybeSingle()
+        setStoreCreditBalance(Math.max(0, Number(data?.balance || 0)))
+      } catch {
+        setStoreCreditBalance(0)
+      }
+    },
+    []
+  )
+
   useEffect(() => {
     if (isOpen && orderId) {
       void fetchPayments(orderId)
       void fetchOtherUnpaidOrders(effectiveBusinessId, currentOrder?.customer_id, orderId)
-      // Check loyalty points ledger for this historical order (non-blocking)
+      void fetchStoreCreditBalance(
+        effectiveBusinessId,
+        currentOrder?.customer_id,
+        currentOrder?.customer?.name || currentOrder?.customer_name
+      )
+      // Check loyalty points ledger (non-blocking)
       const targetCustomerId = currentOrder?.customer_id
       const targetOrderId = orderId
       if (isUuid(targetCustomerId) && isUuid(targetOrderId)) {
@@ -325,8 +364,19 @@ export default function POSOrderDetailModal({
       setPayments([])
       setOtherUnpaidOrders([])
       setOrderLoyaltyInfo(null)
+      setStoreCreditBalance(0)
     }
-  }, [isOpen, orderId, effectiveBusinessId, currentOrder?.customer_id, fetchPayments, fetchOtherUnpaidOrders])
+  }, [
+    isOpen,
+    orderId,
+    effectiveBusinessId,
+    currentOrder?.customer_id,
+    currentOrder?.customer?.name,
+    currentOrder?.customer_name,
+    fetchPayments,
+    fetchOtherUnpaidOrders,
+    fetchStoreCreditBalance
+  ])
 
   // Set of voided payment IDs to identify cancelled lines
   const voidedPaymentIds = useMemo(() => {
@@ -645,7 +695,14 @@ export default function POSOrderDetailModal({
       }))
 
       if (currentOrder?.id) {
-        await fetchPayments(currentOrder.id)
+        await Promise.all([
+          fetchPayments(currentOrder.id),
+          fetchStoreCreditBalance(
+            effectiveBusinessId,
+            currentOrder?.customer_id,
+            currentOrder?.customer?.name || currentOrder?.customer_name
+          )
+        ])
       }
 
       if (onOrderUpdated) {
@@ -663,8 +720,64 @@ export default function POSOrderDetailModal({
     }
   }
 
+  // ─── HANDLER: REDEEM CUSTOMER STORE CREDIT (1-CLICK AR OFFSET) ─────────────
+  const handleRedeemStoreCredit = async () => {
+    if (!currentOrder || !isUuid(currentOrder.id) || storeCreditBalance <= 0 || outstanding <= 0.01) return
+    const applyAmt = Math.min(storeCreditBalance, outstanding)
+    setRedeemingStoreCredit(true)
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (effectiveBusinessId) headers['x-business-id'] = effectiveBusinessId
+
+      const res = await fetch('/api/pos/order/pay', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          business_id: effectiveBusinessId || undefined,
+          order_id: currentOrder.id,
+          amount: applyAmt,
+          payment_method: 'store_credit',
+          notes: `Potong Tagihan #${currentOrder.order_number} dari Saldo Kredit Pelanggan`
+        })
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok) {
+        throw new Error(data?.error || 'Gagal menggunakan Saldo Kredit Pelanggan.')
+      }
+
+      const updatedOrder = {
+        ...currentOrder,
+        amount_paid: data.amount_paid,
+        payment_status: data.payment_status
+      }
+      setCurrentOrder(updatedOrder)
+      setStoreCreditBalance((prev) => Math.max(0, prev - applyAmt))
+
+      await Promise.all([
+        fetchPayments(currentOrder.id),
+        fetchOtherUnpaidOrders(effectiveBusinessId, currentOrder?.customer_id, currentOrder.id)
+      ])
+
+      if (onOrderUpdated) {
+        onOrderUpdated({
+          id: updatedOrder.id,
+          amount_paid: updatedOrder.amount_paid,
+          payment_status: updatedOrder.payment_status
+        })
+      }
+    } catch (err: any) {
+      alert('⚠️ ' + (err.message || 'Gagal memotong tagihan dengan Saldo Kredit.'))
+    } finally {
+      setRedeemingStoreCredit(false)
+    }
+  }
+
   const renderPaymentMethodLabel = (method: string) => {
-    switch (String(method).toLowerCase()) {
+    const lower = String(method).toLowerCase()
+    if (lower === 'store_credit' || lower.includes('saldo kredit')) {
+      return '🪙 Saldo Kredit Pelanggan'
+    }
+    switch (lower) {
       case 'cash':
         return '💵 Tunai (Cash)'
       case 'bank':
@@ -882,6 +995,30 @@ export default function POSOrderDetailModal({
                     <line x1="2" y1="10" x2="22" y2="10" strokeWidth="2.5"/>
                   </svg>
                   <span>Bayar Sisa Tagihan</span>
+                </button>
+              </div>
+            )}
+
+            {/* Banner Saldo Kredit Pelanggan Tersedia (Odoo ERP 1-Click AR Offset) */}
+            {isCompleted && !isCancelled && !isFullReturned && outstanding > 0.01 && storeCreditBalance > 0.01 && isUuid(currentOrder?.id) && (
+              <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="text-xs font-extrabold text-emerald-950 flex items-center gap-1.5">
+                    <span>🪙 Saldo Kredit Pelanggan Tersedia:</span>
+                    <span className="font-mono">{formatIDR(storeCreditBalance)}</span>
+                  </div>
+                  <p className="text-[11px] text-emerald-800 leading-snug">
+                    <strong>{customerInfo.name}</strong> memiliki deposit kredit retur yang dapat langsung memotong sisa tagihan nota ini sebesar{' '}
+                    <strong className="font-mono">{formatIDR(Math.min(storeCreditBalance, outstanding))}</strong>.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={redeemingStoreCredit}
+                  onClick={handleRedeemStoreCredit}
+                  className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-black rounded-xl text-xs transition shadow-xs shrink-0 cursor-pointer"
+                >
+                  {redeemingStoreCredit ? 'Memproses...' : '⚡ Gunakan Saldo Kredit (Potong Tagihan Ini)'}
                 </button>
               </div>
             )}
@@ -1244,9 +1381,15 @@ export default function POSOrderDetailModal({
           businessId={effectiveBusinessId}
           timezone={timezone}
           cashierName={cashierName}
-          onSuccess={() => {
+          currentShiftId={currentShiftId}
+          onSuccess={(res) => {
             setIsReturnModalOpen(false)
-            if (onOrderUpdated) onOrderUpdated({ id: currentOrder.id, _needsSingleRowRefresh: true })
+            if (onOrderUpdated) {
+              onOrderUpdated({ id: currentOrder.id, _needsSingleRowRefresh: true })
+              if (res?.appliedToOrder?.id) {
+                onOrderUpdated({ id: res.appliedToOrder.id, _needsSingleRowRefresh: true })
+              }
+            }
             onClose()
           }}
         />

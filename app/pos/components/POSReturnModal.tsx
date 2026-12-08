@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { FullScreenModal } from '@/components/ui/FullScreenModal'
 import { supabase } from '@/lib/supabase'
 import { useUserContext } from '@/components/UserContext'
@@ -72,7 +72,7 @@ type Props = {
   timezone?: string
   cashierName?: string
   currentShiftId?: string | null
-  onSuccess?: () => void
+  onSuccess?: (result?: { appliedToOrder?: { id: string; orderNumber: string; amount: number } | null }) => void
 }
 
 export default function POSReturnModal({
@@ -110,6 +110,22 @@ export default function POSReturnModal({
   const [returnMethod, setReturnMethod] = useState<RefundMethod>('original')
   const [shortfallMethod, setShortfallMethod] = useState<'cash' | 'qris' | 'bank'>('cash')
   const [cashReceived, setCashReceived] = useState<number>(0)
+  const [otherUnpaidOrders, setOtherUnpaidOrders] = useState<
+    Array<{
+      id: string
+      order_number: string
+      grand_total: number
+      amount_paid: number
+      remaining_balance: number
+      payment_status: string
+      order_date: string
+    }>
+  >([])
+  const [selectedTargetOrderId, setSelectedTargetOrderId] = useState<string>('')
+  const [isGuestCustomer, setIsGuestCustomer] = useState<boolean>(false)
+
+  const prevIsOpenRef = useRef(false)
+  const prevOrderIdRef = useRef<string | null>(null)
 
   // Live Quote calculation
   const [liveQuote, setLiveQuote] = useState<any | null>(null)
@@ -130,9 +146,16 @@ export default function POSReturnModal({
   const [completedReturn, setCompletedReturn] = useState<any | null>(null)
   const [printingReceipt, setPrintingReceipt] = useState(false)
 
-  // Reset modal when order changes or opens
+  // One-Time Transition Guard (AGENTS.md Rule 18) — resets state only when modal opens or switches order
   useEffect(() => {
-    if (!isOpen || !order?.id) return
+    const orderId = order?.id ? String(order.id) : null
+    const isOpening = isOpen && !prevIsOpenRef.current
+    const isOrderChanged = isOpen && Boolean(orderId) && orderId !== prevOrderIdRef.current
+    prevIsOpenRef.current = isOpen
+    if (orderId) prevOrderIdRef.current = orderId
+
+    if (!isOpening && !isOrderChanged) return
+    if (!order?.id) return
 
     setMode('return')
     setReasonCode('wrong_size')
@@ -141,6 +164,16 @@ export default function POSReturnModal({
     setReturnMethod('original')
     setShortfallMethod('cash')
     setCashReceived(0)
+    setOtherUnpaidOrders([])
+    setSelectedTargetOrderId('')
+    const syncCustName = String(order?.customer?.name || order?.customer_name || '').trim().toLowerCase()
+    setIsGuestCustomer(
+      !order?.customer_id ||
+        syncCustName === 'umum' ||
+        syncCustName === 'pelanggan umum' ||
+        syncCustName.includes('walk-in') ||
+        syncCustName.includes('guest')
+    )
     setErrorMsg(null)
     setCompletedReturn(null)
     setApproverPin('')
@@ -173,12 +206,15 @@ export default function POSReturnModal({
       setLoadingLines(true)
     }
 
-    // 2. Fetch server-side preview quote to check previous returns & business policy
+    // 2. Fetch server-side preview quote to check previous returns, business policy, & other unpaid orders
+    const reqHeaders: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (effectiveBusinessId) reqHeaders['x-business-id'] = effectiveBusinessId
     fetch('/api/pos/returns', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: reqHeaders,
       body: JSON.stringify({
         action: 'quote',
+        business_id: effectiveBusinessId || undefined,
         order_id: order.id,
         items: [] // empty to load initial returnables
       })
@@ -211,6 +247,15 @@ export default function POSReturnModal({
           })
         }
         if (data.policy) setPolicy(data.policy)
+        if (typeof data.isGuestCustomer === 'boolean') {
+          setIsGuestCustomer(data.isGuestCustomer)
+        }
+        if (Array.isArray(data.otherUnpaidOrders)) {
+          setOtherUnpaidOrders(data.otherUnpaidOrders)
+          if (data.otherUnpaidOrders.length > 0) {
+            setSelectedTargetOrderId((prevId) => prevId || data.otherUnpaidOrders[0].id)
+          }
+        }
       })
       .catch((err) => {
         console.error('Failed to load returnable lines from server:', err)
@@ -218,7 +263,9 @@ export default function POSReturnModal({
       .finally(() => setLoadingLines(false))
 
     // Load Approvers in case approval is needed
-    fetch('/api/pos/price-authorizations')
+    fetch(`/api/pos/price-authorizations${effectiveBusinessId ? `?business_id=${encodeURIComponent(effectiveBusinessId)}` : ''}`, {
+      headers: effectiveBusinessId ? { 'x-business-id': effectiveBusinessId } : undefined
+    })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data?.approvers) {
@@ -250,7 +297,7 @@ export default function POSReturnModal({
     }
 
     loadCatalog()
-  }, [isOpen, order?.id, effectiveBusinessId])
+  }, [isOpen, order, effectiveBusinessId])
 
   // Live server search for exchange catalog
   useEffect(() => {
@@ -395,11 +442,14 @@ export default function POSReturnModal({
     setErrorMsg(null)
 
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (effectiveBusinessId) headers['x-business-id'] = effectiveBusinessId
       const res = await fetch('/api/pos/returns', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           action: 'quote',
+          business_id: effectiveBusinessId || undefined,
           order_id: order.id,
           items: activeReturnItems,
           exchange_items: mode === 'exchange' ? exchangeBasket : [],
@@ -414,6 +464,12 @@ export default function POSReturnModal({
         setRequireApproval(Boolean(data.requireApproval))
         setApprovalReason(data.approvalReason || '')
         if (data.policy) setPolicy(data.policy)
+        if (typeof data.isGuestCustomer === 'boolean') {
+          setIsGuestCustomer(data.isGuestCustomer)
+        }
+        if (Array.isArray(data.otherUnpaidOrders)) {
+          setOtherUnpaidOrders(data.otherUnpaidOrders)
+        }
       } else {
         setErrorMsg(data.error || 'Gagal menghitung nilai retur.')
       }
@@ -422,7 +478,7 @@ export default function POSReturnModal({
     } finally {
       setQuoting(false)
     }
-  }, [order?.id, activeReturnItems, mode, exchangeBasket, reasonCode]) // returnMethod excluded to prevent button freeze on payment switch
+  }, [order?.id, activeReturnItems, mode, exchangeBasket, reasonCode, effectiveBusinessId]) // returnMethod excluded to prevent button freeze on payment switch
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -590,16 +646,23 @@ export default function POSReturnModal({
       return
     }
 
+    if (returnMethod === 'apply_other_invoice' && (activeQuote?.refundOut || 0) > 0 && !selectedTargetOrderId) {
+      setErrorMsg('Pilih nota piutang lain yang akan dipotong.')
+      return
+    }
+
     setSubmitting(true)
     setErrorMsg(null)
 
     try {
       const payload = {
         action: 'execute',
+        business_id: effectiveBusinessId || undefined,
         order_id: order.id,
         items: activeReturnItems,
         exchange_items: mode === 'exchange' ? exchangeBasket : [],
         return_method: returnMethod,
+        target_order_id: returnMethod === 'apply_other_invoice' ? selectedTargetOrderId || null : null,
         shift_id: currentShiftId,
         reason_code: reasonCode,
         reason_note: reasonNote,
@@ -619,9 +682,11 @@ export default function POSReturnModal({
             : undefined
       }
 
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (effectiveBusinessId) headers['x-business-id'] = effectiveBusinessId
       const res = await fetch('/api/pos/returns', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(payload)
       })
 
@@ -631,7 +696,7 @@ export default function POSReturnModal({
       }
 
       setCompletedReturn(data)
-      if (onSuccess) onSuccess()
+      if (onSuccess) onSuccess(data)
     } catch (err: any) {
       console.error('Submit return error:', err)
       setErrorMsg(err.message || 'Terjadi kesalahan saat memproses retur.')
@@ -709,6 +774,12 @@ export default function POSReturnModal({
                 <div className="flex justify-between text-emerald-600 font-bold border-t border-slate-200 pt-2">
                   <span>Dana Dikembalikan (Refund):</span>
                   <span>{formatIDR(activeQuote.refundOut)}</span>
+                </div>
+              )}
+              {completedReturn?.appliedToOrder && (
+                <div className="flex justify-between text-blue-700 font-bold border-t border-slate-200 pt-2">
+                  <span>Potong Piutang Nota #{completedReturn.appliedToOrder.orderNumber}:</span>
+                  <span>{formatIDR(completedReturn.appliedToOrder.amount)}</span>
                 </div>
               )}
               {activeQuote?.shortfall > 0 && (
@@ -1130,7 +1201,7 @@ export default function POSReturnModal({
 
                   {/* Refund Method Selector (when money goes out) */}
                   {activeQuote.refundOut > 0 && (
-                    <div className="flex items-center gap-1.5 bg-slate-800 p-1 rounded-xl">
+                    <div className="flex flex-wrap items-center gap-1.5 bg-slate-800 p-1 rounded-xl">
                       <button
                         type="button"
                         onClick={() => setReturnMethod('original')}
@@ -1149,7 +1220,7 @@ export default function POSReturnModal({
                       >
                         💵 Tunai Kasir
                       </button>
-                      {policy?.allow_store_credit && (
+                      {policy?.allow_store_credit && Boolean(order?.customer_id) && !isGuestCustomer && (
                         <button
                           type="button"
                           onClick={() => setReturnMethod('store_credit')}
@@ -1158,6 +1229,17 @@ export default function POSReturnModal({
                           }`}
                         >
                           🎟️ Kredit Toko
+                        </button>
+                      )}
+                      {policy?.allow_store_credit && Boolean(order?.customer_id) && !isGuestCustomer && otherUnpaidOrders.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setReturnMethod('apply_other_invoice')}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                            returnMethod === 'apply_other_invoice' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-300'
+                          }`}
+                        >
+                          📄 Potong Nota Lain
                         </button>
                       )}
                     </div>
@@ -1196,6 +1278,41 @@ export default function POSReturnModal({
                     </div>
                   )}
                 </div>
+
+                {/* Target order selector for cross-invoice AR offset */}
+                {activeQuote.refundOut > 0 && returnMethod === 'apply_other_invoice' && otherUnpaidOrders.length > 0 && (
+                  <div className="pt-3 border-t border-slate-800 space-y-2 text-xs">
+                    <label className="text-slate-300 font-bold block">
+                      Pilih Nota Piutang Pelanggan yang Akan Dipotong:
+                    </label>
+                    <select
+                      value={selectedTargetOrderId}
+                      onChange={(e) => setSelectedTargetOrderId(e.target.value)}
+                      className="w-full py-2 px-3 bg-slate-800 border border-slate-700 rounded-xl text-white font-bold text-xs focus:outline-none focus:ring-1 focus:ring-emerald-400"
+                    >
+                      {otherUnpaidOrders.map((uo) => (
+                        <option key={uo.id} value={uo.id}>
+                          #{uo.order_number} — Sisa Piutang {formatIDR(uo.remaining_balance)}
+                        </option>
+                      ))}
+                    </select>
+                    {(() => {
+                      const target = otherUnpaidOrders.find((u) => u.id === selectedTargetOrderId)
+                      if (!target) return null
+                      const applied = Math.min(activeQuote.refundOut, target.remaining_balance)
+                      const excess = Math.max(0, activeQuote.refundOut - applied)
+                      return (
+                        <p className="text-[11px] text-emerald-300">
+                          Memotong piutang #{target.order_number} sebesar{' '}
+                          <strong className="font-mono">{formatIDR(applied)}</strong>.
+                          {excess > 0.5 && (
+                            <> Sisa {formatIDR(excess)} otomatis masuk ke Saldo Kredit Pelanggan.</>
+                          )}
+                        </p>
+                      )
+                    })()}
+                  </div>
+                )}
 
                 {/* Cash payment keypad input if shortfall is cash */}
                 {activeQuote.shortfall > 0 && shortfallMethod === 'cash' && (
@@ -1291,7 +1408,12 @@ export default function POSReturnModal({
               <button
                 type="button"
                 onClick={handleSubmitReturn}
-                disabled={submitting || !activeQuote || activeReturnItems.length === 0}
+                disabled={
+                  submitting ||
+                  !activeQuote ||
+                  activeReturnItems.length === 0 ||
+                  (returnMethod === 'apply_other_invoice' && (activeQuote?.refundOut || 0) > 0 && !selectedTargetOrderId)
+                }
                 className="flex-2 py-3.5 px-6 rounded-xl bg-slate-900 text-white font-bold text-xs shadow-lg hover:bg-slate-800 transition-all disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
                 <span>✓</span>

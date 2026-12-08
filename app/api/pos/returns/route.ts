@@ -7,11 +7,12 @@ import { NextResponse } from 'next/server'
 // GET /api/pos/returns?order_id=...
 export async function GET(req: Request) {
   try {
-    const ctx = await getApiContext()
+    const url = new URL(req.url)
+    const reqBizId = url.searchParams.get('business_id') || undefined
+    const ctx = await getApiContext({ req, requestedBusinessId: reqBizId })
     if (ctx.error) return ctx.error
     const { businessId, supabase } = ctx
 
-    const url = new URL(req.url)
     const orderId = url.searchParams.get('order_id')
 
     let query = supabase
@@ -47,7 +48,13 @@ export async function GET(req: Request) {
 // POST /api/pos/returns
 export async function POST(req: Request) {
   try {
-    const ctx = await getApiContext()
+    const body = await req.json().catch(() => null)
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Body permintaan tidak valid' }, { status: 400 })
+    }
+
+    const reqBizId = typeof body?.business_id === 'string' ? body.business_id : undefined
+    const ctx = await getApiContext({ req, requestedBusinessId: reqBizId })
     if (ctx.error) return ctx.error
     const { user, businessId, supabase, supabaseAdmin } = ctx
 
@@ -62,11 +69,6 @@ export async function POST(req: Request) {
     const role = staffRow?.role || 'owner'
     const isStaff = Boolean(staffRow)
 
-    const body = await req.json().catch(() => null)
-    if (!body || typeof body !== 'object') {
-      return NextResponse.json({ error: 'Body permintaan tidak valid' }, { status: 400 })
-    }
-
     const {
       action = 'execute',
       order_id,
@@ -79,6 +81,7 @@ export async function POST(req: Request) {
       approver_id = null,
       approver_pin = null,
       idempotency_key = null,
+      target_order_id = null,
       payment_in = null
     } = body
 
@@ -122,7 +125,9 @@ export async function POST(req: Request) {
         returnableLines: quoteRes.returnableLines,
         policy: quoteRes.policy,
         requireApproval: quoteRes.requireApproval,
-        approvalReason: quoteRes.approvalReason
+        approvalReason: quoteRes.approvalReason,
+        otherUnpaidOrders: quoteRes.otherUnpaidOrders || [],
+        isGuestCustomer: Boolean(quoteRes.isGuestCustomer)
       })
     }
 
@@ -159,6 +164,7 @@ export async function POST(req: Request) {
         approverId: approver_id,
         approverPin: approver_pin,
         idempotencyKey: idempotency_key || undefined,
+        targetOrderId: isUuid(target_order_id) ? target_order_id : null,
         paymentIn: payment_in || undefined,
         isStaff,
         role

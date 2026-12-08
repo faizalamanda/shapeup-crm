@@ -9,7 +9,156 @@ import {
   settleRmaService,
   verifyRmaAccess
 } from '@/lib/rma/rmaService'
-import { RMA_DISPOSITION_MAP, RmaDisposition, RmaSettlementMethod } from '@/lib/rma/types'
+import { RMA_DISPOSITION_MAP, RmaDisposition, RmaRequestRecord, RmaSettlementMethod } from '@/lib/rma/types'
+
+interface PosReturnItemRow {
+  id: string
+  business_id?: string | null
+  order_id?: string | null
+  order_item_ref: string
+  product_id?: string | null
+  variant_id?: string | null
+  name: string
+  variant_name?: string | null
+  qty?: number | string | null
+  unit_net_price?: number | string | null
+  line_refund?: number | string | null
+  unit_cost?: number | string | null
+  disposition?: string | null
+  created_at?: string | null
+}
+
+interface PosReturnOrderJoin {
+  id: string
+  order_number: string
+  grand_total: number | string | null
+  amount_paid: number | string | null
+  payment_status: string | null
+  status: string | null
+  source_platform: string | null
+  customers?:
+    | { id: string; name: string; phone: string | null }
+    | Array<{ id: string; name: string; phone: string | null }>
+    | null
+}
+
+interface PosReturnRow {
+  id: string
+  business_id: string
+  order_id: string
+  return_number: string
+  return_kind?: string | null
+  customer_id?: string | null
+  reason_code?: string | null
+  reason_note?: string | null
+  gross_refund?: number | string | null
+  restocking_fee?: number | string | null
+  credit_value?: number | string | null
+  exchange_total?: number | string | null
+  refund_total?: number | string | null
+  payment_in_total?: number | string | null
+  store_credit_issued?: number | string | null
+  settlement_json?: Record<string, unknown> | null
+  transaction_id?: string | null
+  cashier_name?: string | null
+  created_at: string
+  pos_return_items?: PosReturnItemRow[] | null
+  orders?: PosReturnOrderJoin | PosReturnOrderJoin[] | null
+}
+
+function normalizePosReturnToRmaRecord(pr: PosReturnRow): RmaRequestRecord {
+  const creditVal = Number(pr.credit_value || 0)
+  const refundTotal = Number(pr.refund_total || 0)
+  const storeCreditIssued = Number(pr.store_credit_issued || 0)
+  const exchangeTotal = Number(pr.exchange_total || 0)
+  const requestedMethod = pr.settlement_json?.requested_method
+
+  const rawOrder = Array.isArray(pr.orders) ? pr.orders[0] || null : pr.orders || null
+  const rawCust = rawOrder
+    ? Array.isArray(rawOrder.customers)
+      ? rawOrder.customers[0] || null
+      : rawOrder.customers || null
+    : null
+  const normalizedOrder: RmaRequestRecord['orders'] = rawOrder
+    ? {
+        id: rawOrder.id,
+        order_number: rawOrder.order_number,
+        grand_total: Number(rawOrder.grand_total || 0),
+        amount_paid: Number(rawOrder.amount_paid || 0),
+        payment_status: rawOrder.payment_status,
+        status: rawOrder.status,
+        source_platform: rawOrder.source_platform,
+        customers: rawCust
+      }
+    : null
+
+  const settlementMethod: RmaSettlementMethod =
+    requestedMethod === 'apply_other_invoice'
+      ? 'apply_other_invoice'
+      : pr.return_kind === 'exchange'
+      ? 'exchange'
+      : storeCreditIssued > 0
+      ? 'store_credit'
+      : refundTotal > 0
+      ? 'refund'
+      : 'credit_memo'
+
+  const creditMemoAmount = Math.max(
+    0,
+    creditVal - refundTotal - storeCreditIssued - exchangeTotal
+  )
+
+  return {
+    id: pr.id,
+    business_id: pr.business_id,
+    order_id: pr.order_id,
+    customer_id: pr.customer_id || null,
+    rma_number: pr.return_number,
+    channel: 'pos',
+    fulfillment_stage: 'inspected',
+    settlement_stage: 'settled',
+    settlement_method: settlementMethod,
+    reason_code: pr.reason_code || 'other',
+    reason_note: pr.reason_note || null,
+    return_courier: null,
+    return_tracking_number: null,
+    gross_return_amount: Number(pr.gross_refund || 0),
+    restocking_fee: Number(pr.restocking_fee || 0),
+    net_credit_amount: creditVal,
+    refund_paid_amount: refundTotal,
+    credit_memo_amount: creditMemoAmount,
+    store_credit_issued: storeCreditIssued,
+    exchange_total: exchangeTotal,
+    shortfall_collected: Number(pr.payment_in_total || 0),
+    settlement_json: pr.settlement_json || null,
+    settlement_transaction_id: pr.transaction_id || null,
+    created_by_name: pr.cashier_name || null,
+    inspected_at: pr.created_at,
+    settled_at: pr.created_at,
+    created_at: pr.created_at,
+    updated_at: pr.created_at,
+    orders: normalizedOrder,
+    rma_items: (pr.pos_return_items || []).map((it: PosReturnItemRow) => ({
+      id: it.id,
+      rma_id: pr.id,
+      business_id: it.business_id || pr.business_id,
+      order_id: it.order_id || pr.order_id,
+      order_item_ref: it.order_item_ref,
+      product_id: it.product_id || null,
+      variant_id: it.variant_id || null,
+      name: it.name,
+      variant_name: it.variant_name || null,
+      sku: null,
+      qty: Number(it.qty || 0),
+      unit_net_price: Number(it.unit_net_price || 0),
+      line_refund: Number(it.line_refund || 0),
+      unit_cost: Number(it.unit_cost || 0),
+      track_stock: Boolean(it.product_id),
+      disposition: (it.disposition as RmaDisposition) || 'restock',
+      created_at: it.created_at || pr.created_at
+    }))
+  }
+}
 
 export async function GET(req: Request) {
   try {
@@ -42,6 +191,12 @@ export async function GET(req: Request) {
     const search = rawSearch.replace(/[,()]/g, ' ').trim()
     const stageFilter = url.searchParams.get('stage') || 'all'
 
+    const includePosInList =
+      Boolean(orderId && isUuid(orderId)) ||
+      stageFilter === 'all' ||
+      stageFilter === 'settled'
+    const fetchWindowEnd = Math.max(limit - 1, offset + limit - 1)
+
     let query = supabaseAdmin
       .from('rma_requests')
       .select(
@@ -68,8 +223,39 @@ export async function GET(req: Request) {
       .eq('business_id', businessId)
       .order('created_at', { ascending: false })
 
+    let posQuery = supabaseAdmin
+      .from('pos_returns')
+      .select(
+        `
+        id, business_id, order_id, return_number, return_kind, is_full,
+        cashier_name, customer_id, reason_code, reason_note,
+        gross_refund, restocking_fee, credit_value, exchange_total,
+        refund_total, payment_in_total, store_credit_issued,
+        settlement_json, transaction_id, created_at,
+        pos_return_items (*),
+        orders (
+          id,
+          order_number,
+          grand_total,
+          amount_paid,
+          payment_status,
+          status,
+          source_platform,
+          customers (
+            id,
+            name,
+            phone
+          )
+        )
+      `,
+        { count: 'exact' }
+      )
+      .eq('business_id', businessId)
+      .order('created_at', { ascending: false })
+
     if (orderId && isUuid(orderId)) {
       query = query.eq('order_id', orderId)
+      posQuery = posQuery.eq('order_id', orderId)
     } else {
       if (stageFilter === 'awaiting_parcel') {
         query = query.in('fulfillment_stage', ['requested', 'approved'])
@@ -87,12 +273,16 @@ export async function GET(req: Request) {
         query = query.or(
           `rma_number.ilike.%${search}%,return_tracking_number.ilike.%${search}%,reason_note.ilike.%${search}%`
         )
+        posQuery = posQuery.or(
+          `return_number.ilike.%${search}%,reason_note.ilike.%${search}%`
+        )
       }
 
-      query = query.range(offset, offset + limit - 1)
+      query = query.range(0, fetchWindowEnd)
+      posQuery = posQuery.range(0, fetchWindowEnd)
     }
 
-    const [listRes, summaryRes] = await Promise.all([
+    const [listRes, summaryRes, posListRes, posSummaryRes] = await Promise.all([
       query,
       orderId
         ? Promise.resolve({ data: null, error: null })
@@ -102,7 +292,19 @@ export async function GET(req: Request) {
               'fulfillment_stage, settlement_stage, net_credit_amount, reason_code'
             )
             .eq('business_id', businessId)
-            .limit(1000)
+            .limit(1000),
+      includePosInList
+        ? Promise.resolve(posQuery).catch(() => ({ data: [], count: 0, error: null }))
+        : Promise.resolve({ data: [], count: 0, error: null }),
+      orderId
+        ? Promise.resolve({ data: null, error: null })
+        : Promise.resolve(
+            supabaseAdmin
+              .from('pos_returns')
+              .select('credit_value, reason_code')
+              .eq('business_id', businessId)
+              .limit(1000)
+          ).catch(() => ({ data: null, error: null }))
     ])
 
     if (listRes.error) {
@@ -163,12 +365,37 @@ export async function GET(req: Request) {
       }
     }
 
+    if (Array.isArray(posSummaryRes.data)) {
+      for (const pr of posSummaryRes.data) {
+        settled++
+        totalNetCredit += Number(pr.credit_value || 0)
+        if (pr.reason_code) {
+          reasonCounts[pr.reason_code] = (reasonCounts[pr.reason_code] || 0) + 1
+        }
+      }
+    }
+
+    const rmaRows = (listRes.data || []) as RmaRequestRecord[]
+    const posRows =
+      !posListRes.error && Array.isArray(posListRes.data)
+        ? (posListRes.data as unknown as PosReturnRow[]).map(normalizePosReturnToRmaRecord)
+        : []
+
+    const mergedRows = [...rmaRows, ...posRows].sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    )
+    const pagedRows =
+      orderId && isUuid(orderId) ? mergedRows : mergedRows.slice(offset, offset + limit)
+    const totalCount =
+      (listRes.count ?? rmaRows.length) +
+      (!posListRes.error ? (posListRes.count ?? posRows.length) : 0)
+
     const topReasonEntry = Object.entries(reasonCounts).sort((a, b) => b[1] - a[1])[0]
 
     return NextResponse.json({
       success: true,
-      rmas: listRes.data || [],
-      total: listRes.count ?? (listRes.data || []).length,
+      rmas: pagedRows,
+      total: totalCount,
       page,
       limit,
       summary: {

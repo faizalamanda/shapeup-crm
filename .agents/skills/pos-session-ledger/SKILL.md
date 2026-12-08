@@ -1354,6 +1354,27 @@ Untuk mendukung heterogenitas printer kasir di lapangan (mulai dari printer Blue
 - **Server-Validated Delete (`app/pos/components/POSWorkspace.tsx`):**
   - `handleDeleteHoldOrder` wajib mengirim header `x-business-id` (jika tersedia), memverifikasi `res.ok` pada `POST /api/pos/hold` (`action: 'delete'`), melempar error ke UI dialog konfirmasi bila gagal, dan hanya menghapus item dari state `heldOrders` / `activeHoldId` setelah server mengonfirmasi penghapusan berhasil.
 
+---
+
+## 32. Unifikasi Retur POS ke Pusat RMA (`/products/rma`), Potong Piutang Nota Lain, & Saldo Kredit 1-Klik
+
+- **Isolasi Shift & Multi-Unit Bisnis pada Retur POS:**
+  - `POSContainer.tsx` meneruskan `currentShiftId={preloadedSession?.activeShift?.id || null}` ke `POSOrderDetailModal.tsx` dan diteruskan ke `POSReturnModal.tsx` agar refund tunai memotong *Expected Cash* shift kasir yang aktif.
+  - `app/api/pos/returns/route.ts` wajib memanggil `getApiContext({ req, requestedBusinessId })`, dan `POSReturnModal.tsx` wajib menyertakan `business_id` serta header `x-business-id` pada seluruh request `quote` dan `execute`.
+  - `POSReturnModal.tsx` menggunakan *One-Time Transition Guard* (`prevIsOpenRef` + `prevOrderIdRef`, sesuai Aturan 1.7 / `AGENTS.md` Rule 18) sehingga input catatan/nominal kasir tidak ter-reset saat parent melakukan render ulang.
+- **Proteksi Pelanggan Tamu (*Walk-in / Guest Guard*) untuk Store Credit & Potong Nota Lain:**
+  - `quoteReturnService` dan `executeReturnService` (`lib/pos/returns/returnsService.ts`) mengecek nama pelanggan (`umum`, `pelanggan umum`, `walk-in`, `guest`) untuk menghasilkan `isGuestCustomer`. Pelanggan tamu dilarang menerima Saldo Kredit (`store_credit`) maupun memotong piutang nota lain (`apply_other_invoice`), dan tombol terkait disembunyikan di `POSReturnModal.tsx` maupun `POSOrderDetailModal.tsx`.
+- **Potong Piutang Nota Lain (`apply_other_invoice`) dari Kasir POS:**
+  - `RefundMethod` (`lib/pos/returns/types.ts`) dan `buildRefundLines()` (`lib/pos/returns/engine.ts`) mendukung `apply_other_invoice` (menerbitkan `202000 Saldo Kredit Pelanggan` terlebih dahulu, lalu `executeReturnService` memanggil `recordOrderPayment` dengan `paymentMethod: 'store_credit'` ke `targetOrderId`).
+  - Deskripsi jurnal pelunasan nota tujuan wajib menggunakan **`Alokasi Saldo Kredit dari Nota #...`** (tanpa kata `'Retur'`, `'Refund'`, atau `'Pembatalan'`) agar kompatibel dengan `get_ledger_balances` *Cash Basis*.
+  - `POSOrderDetailModal.tsx` meneruskan `appliedToOrder.id` via `onOrderUpdated` agar baris nota tujuan ikut ter-refresh di `OrderHistoryModal`.
+- **Saldo Kredit Pelanggan 1-Klik di Layanan Nota POS (`POSOrderDetailModal.tsx`):**
+  - Untuk nota POS `completed` yang masih memiliki sisa tagihan (`outstanding > 0.01`) milik pelanggan terdaftar dengan saldo `customer_store_credits.balance > 0`, `POSOrderDetailModal.tsx` menampilkan banner **Saldo Kredit Pelanggan Tersedia** dengan tombol **`⚡ Gunakan Saldo Kredit (Potong Tagihan Ini)`** yang memanggil `POST /api/pos/order/pay` (`payment_method: 'store_credit'`).
+  - Setelah `handleVoidPayment` membatalkan pembayaran `store_credit`, modal wajib memanggil ulang `fetchStoreCreditBalance` agar banner langsung terbarui.
+- **Unifikasi Tampilan di Pusat Retur & RMA (`/products/rma` & `GET /api/rma`):**
+  - `GET /api/rma` menggabungkan `rma_requests` dan `pos_returns` (via `normalizePosReturnToRmaRecord` berlabel `channel: 'pos'`, `fulfillment_stage: 'inspected'`, `settlement_stage: 'settled'`), dengan fallback aman untuk `pos_returns` lama yang belum memiliki `settlement_json.requested_method` maupun bila tabel `pos_returns` belum tersedia.
+
+
 
 
 

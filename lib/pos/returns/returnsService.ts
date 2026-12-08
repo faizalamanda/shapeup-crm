@@ -30,6 +30,7 @@ import { getReturnPolicy } from './settings'
 import { validatePinFormat, verifyPin } from '@/lib/priceGuard/pinCrypto'
 import { getOrCreateDefaultAccounts } from '@/lib/accountHelper'
 import { postJournalTransaction } from '@/lib/journalHelper'
+import { recordOrderPayment } from '@/lib/paymentLedger'
 import { recordStockMovements, StockMoveInput } from '@/lib/stockLedger'
 import { reversePointsForOrder } from '@/plugins/loyalty/helpers/loyaltyApi'
 
@@ -53,6 +54,7 @@ export interface ExecuteReturnParams extends QuoteReturnParams {
   approverId?: string | null
   approverPin?: string | null
   idempotencyKey?: string
+  targetOrderId?: string | null
   paymentIn?: {
     method: string
     accountId?: string | null
@@ -60,6 +62,16 @@ export interface ExecuteReturnParams extends QuoteReturnParams {
     cashReceived?: number
     changeAmount?: number
   }
+}
+
+export interface OtherUnpaidOrderSummary {
+  id: string
+  order_number: string
+  grand_total: number
+  amount_paid: number
+  remaining_balance: number
+  payment_status: string
+  order_date: string
 }
 
 export interface QuoteReturnResult {
@@ -73,6 +85,8 @@ export interface QuoteReturnResult {
   cashAccountId: string
   exchangeCost: number
   tenders: TenderGroup[]
+  otherUnpaidOrders: OtherUnpaidOrderSummary[]
+  isGuestCustomer: boolean
 }
 
 /**
@@ -316,6 +330,63 @@ export async function quoteReturnService(
     }
   }
 
+  // 8. Other unpaid/partial orders for same registered customer (for cross-invoice AR offset)
+  let otherUnpaidOrders: OtherUnpaidOrderSummary[] = []
+  let isGuestCustomer = !isUuid(order.customer_id)
+  if (isUuid(order.customer_id)) {
+    const [custRes, unpaidRes] = await Promise.all([
+      supabase
+        .from('customers')
+        .select('name')
+        .eq('id', order.customer_id)
+        .eq('business_id', businessId)
+        .maybeSingle(),
+      supabase
+        .from('orders')
+        .select('id, order_number, grand_total, amount_paid, payment_status, order_date')
+        .eq('business_id', businessId)
+        .eq('customer_id', order.customer_id)
+        .neq('id', orderId)
+        .neq('status', 'cancelled')
+        .in('payment_status', ['unpaid', 'partial'])
+        .order('order_date', { ascending: true })
+        .limit(20)
+    ])
+
+    const custName = String(custRes.data?.name || '').trim().toLowerCase()
+    isGuestCustomer =
+      !custRes.data?.name ||
+      custName === 'umum' ||
+      custName === 'pelanggan umum' ||
+      custName.includes('walk-in') ||
+      custName.includes('guest')
+
+    if (!isGuestCustomer && !unpaidRes.error && Array.isArray(unpaidRes.data)) {
+      otherUnpaidOrders = unpaidRes.data
+        .map((o: {
+          id: string
+          order_number: string
+          grand_total: number | string | null
+          amount_paid: number | string | null
+          payment_status: string
+          order_date: string
+        }) => {
+          const gt = Number(o.grand_total || 0)
+          const paid = Number(o.amount_paid || 0)
+          return {
+            id: o.id,
+            order_number: o.order_number,
+            grand_total: gt,
+            amount_paid: paid,
+            remaining_balance: Math.max(0, gt - paid),
+            payment_status: o.payment_status,
+            order_date: o.order_date
+          }
+        })
+        .filter((o) => o.remaining_balance > 0.01)
+    }
+  }
+
   return {
     quote,
     returnableLines,
@@ -326,7 +397,9 @@ export async function quoteReturnService(
     accounts,
     cashAccountId: accounts.cashDefault,
     exchangeCost,
-    tenders
+    tenders,
+    otherUnpaidOrders,
+    isGuestCustomer
   }
 }
 
@@ -346,6 +419,7 @@ export async function executeReturnService(
   quote: ReturnQuote
   refundLines: SettlementLine[]
   paymentInLines: SettlementLine[]
+  appliedToOrder?: { id: string; orderNumber: string; amount: number } | null
   message: string
 }> {
   const {
@@ -362,6 +436,7 @@ export async function executeReturnService(
     approverId,
     approverPin,
     idempotencyKey = crypto.randomUUID(),
+    targetOrderId = null,
     paymentIn
   } = params
 
@@ -377,7 +452,43 @@ export async function executeReturnService(
 
   // 1. Perform Quote
   const quoteRes = await quoteReturnService(params, supabase)
-  const { quote, order, accounts, policy, requireApproval, exchangeCost, tenders } = quoteRes
+  const { quote, order, accounts, policy, requireApproval, exchangeCost, tenders, isGuestCustomer } = quoteRes
+
+  // 1b. Validate target order if cross-invoice AR offset is requested
+  let targetOrderForOffset: { id: string; order_number: string; remaining_balance: number } | null = null
+  if (returnMethod === 'apply_other_invoice' && quote.refundOut > 0) {
+    if (!isUuid(targetOrderId) || targetOrderId === orderId) {
+      throw new ReturnError('Pilih nota piutang lain milik pelanggan yang akan dipotong.', 'TARGET_ORDER_REQUIRED', 400)
+    }
+    if (!isUuid(order.customer_id) || isGuestCustomer) {
+      throw new ReturnError('Pemotongan piutang nota lain hanya berlaku untuk pelanggan terdaftar.', 'TARGET_NEEDS_CUSTOMER', 400)
+    }
+    const { data: targetRow, error: targetErr } = await adminClient
+      .from('orders')
+      .select('id, order_number, customer_id, status, grand_total, amount_paid')
+      .eq('id', targetOrderId)
+      .eq('business_id', businessId)
+      .maybeSingle()
+
+    if (targetErr || !targetRow) {
+      throw new ReturnError('Nota tujuan pemotongan piutang tidak ditemukan.', 'TARGET_ORDER_NOT_FOUND', 404)
+    }
+    if (targetRow.customer_id !== order.customer_id) {
+      throw new ReturnError('Nota tujuan harus milik pelanggan yang sama.', 'TARGET_CUSTOMER_MISMATCH', 400)
+    }
+    if (targetRow.status === 'cancelled') {
+      throw new ReturnError('Nota tujuan sudah dibatalkan.', 'TARGET_ORDER_CANCELLED', 400)
+    }
+    const remaining = Math.max(0, Number(targetRow.grand_total || 0) - Number(targetRow.amount_paid || 0))
+    if (remaining <= 0.01) {
+      throw new ReturnError('Nota tujuan sudah lunas.', 'TARGET_ORDER_PAID', 400)
+    }
+    targetOrderForOffset = {
+      id: targetRow.id,
+      order_number: targetRow.order_number,
+      remaining_balance: remaining
+    }
+  }
 
   // 2. Manager Approval verification
   let approvedBy: string | null = null
@@ -484,7 +595,7 @@ export async function executeReturnService(
     accounts,
     cashAccountId,
     allowStoreCredit: policy.allow_store_credit,
-    hasNamedCustomer: Boolean(order.customer_id)
+    hasNamedCustomer: Boolean(order.customer_id) && !isGuestCustomer
   })
 
   const paymentInLines: SettlementLine[] = []
@@ -591,7 +702,12 @@ export async function executeReturnService(
       store_credit_issued: storeCreditIssued,
       approved_by: approvedBy,
       approval_note: approvalNote,
-      settlement_json: { refund_lines: refundLines, payment_in_lines: paymentInLines },
+      settlement_json: {
+        refund_lines: refundLines,
+        payment_in_lines: paymentInLines,
+        requested_method: returnMethod,
+        target_order_id: targetOrderForOffset?.id || null
+      },
       exchange_items: exchangeItems
     },
     items: quote.items.map((i) => ({
@@ -651,7 +767,7 @@ export async function executeReturnService(
       return_status: quote.returnStatus,
       status: nextOrderStatus
     },
-    store_credit: storeCreditIssued > 0 && order.customer_id ? {
+    store_credit: storeCreditIssued > 0 && order.customer_id && !isGuestCustomer ? {
       customer_id: order.customer_id,
       amount: storeCreditIssued,
       description: `Saldo kredit dari retur ${returnNumber}`
@@ -794,7 +910,12 @@ export async function executeReturnService(
           .reduce((s: number, l: SettlementLine) => s + l.amount, 0),
         approved_by: approvedBy,
         approval_note: approvalNote,
-        settlement_json: { refund_lines: refundLines, payment_in_lines: paymentInLines },
+        settlement_json: {
+          refund_lines: refundLines,
+          payment_in_lines: paymentInLines,
+          requested_method: returnMethod,
+          target_order_id: targetOrderForOffset?.id || null
+        },
         exchange_items: exchangeItems,
         transaction_id: transactionId
       })
@@ -863,6 +984,63 @@ export async function executeReturnService(
         updated_at: new Date().toISOString()
       }).eq('id', orderId)
     }
+
+    if (storeCreditIssued > 0 && isUuid(order.customer_id) && !isGuestCustomer) {
+      const { data: scRow } = await adminClient
+        .from('customer_store_credits')
+        .select('balance')
+        .eq('business_id', businessId)
+        .eq('customer_id', order.customer_id)
+        .maybeSingle()
+
+      const nextBal = Math.max(0, Math.round(Number(scRow?.balance || 0) + storeCreditIssued))
+      await adminClient.from('customer_store_credits').upsert(
+        {
+          business_id: businessId,
+          customer_id: order.customer_id,
+          balance: nextBal,
+          updated_at: new Date().toISOString()
+        },
+        { onConflict: 'business_id,customer_id' }
+      )
+      await adminClient.from('store_credit_ledger').insert({
+        business_id: businessId,
+        customer_id: order.customer_id,
+        entry_type: 'issued',
+        amount: storeCreditIssued,
+        balance_after: nextBal,
+        return_id: returnDocId,
+        order_id: orderId,
+        description: `Saldo kredit dari retur ${returnNumber}`,
+        created_by: cashierId
+      })
+    }
+  }
+
+  // 7b. Cross-invoice AR offset when returnMethod === 'apply_other_invoice'
+  let appliedToOrder: { id: string; orderNumber: string; amount: number } | null = null
+  if (returnMethod === 'apply_other_invoice' && targetOrderForOffset && storeCreditIssued > 0) {
+    const applyAmount = Math.min(storeCreditIssued, targetOrderForOffset.remaining_balance)
+    if (applyAmount > 0.01) {
+      await recordOrderPayment({
+        businessId,
+        orderId: targetOrderForOffset.id,
+        amount: applyAmount,
+        paymentMethod: 'store_credit',
+        paymentMethodAccountId: accounts.storeCredit || null,
+        referenceNumber: returnNumber,
+        notes: `Alokasi Saldo Kredit dari Nota #${order.order_number} (${returnNumber})`,
+        shiftId: resolvedShiftId,
+        cashierName,
+        actorId: cashierId,
+        supabase: adminClient
+      })
+      appliedToOrder = {
+        id: targetOrderForOffset.id,
+        orderNumber: targetOrderForOffset.order_number,
+        amount: applyAmount
+      }
+    }
   }
 
   // 8. Post-commit: Reverse loyalty points if full return
@@ -885,7 +1063,15 @@ export async function executeReturnService(
     : 'Retur penjualan berhasil diproses.'
 
   if (quote.refundOut > 0) {
-    message += ` Total refund: Rp ${quote.refundOut.toLocaleString('id-ID')}.`
+    if (appliedToOrder) {
+      message += ` Dipotongkan ke nota #${appliedToOrder.orderNumber}: Rp ${appliedToOrder.amount.toLocaleString('id-ID')}.`
+      const remainder = Math.max(0, quote.refundOut - appliedToOrder.amount)
+      if (remainder > 0.5) {
+        message += ` Sisa masuk Saldo Kredit Pelanggan: Rp ${remainder.toLocaleString('id-ID')}.`
+      }
+    } else {
+      message += ` Total refund: Rp ${quote.refundOut.toLocaleString('id-ID')}.`
+    }
   }
   if (quote.shortfall > 0) {
     message += ` Diterima tambahan: Rp ${quote.shortfall.toLocaleString('id-ID')}.`
@@ -898,6 +1084,7 @@ export async function executeReturnService(
     quote,
     refundLines,
     paymentInLines,
+    appliedToOrder,
     message
   }
 }

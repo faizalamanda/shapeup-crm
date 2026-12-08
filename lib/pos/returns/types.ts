@@ -61,7 +61,7 @@ export const DEFAULT_RETURN_POLICY: Omit<ReturnPolicy, 'business_id'> = {
   default_disposition: 'restock'
 }
 
-export type RefundMethod = 'original' | 'cash' | 'store_credit' | 'custom'
+export type RefundMethod = 'original' | 'cash' | 'store_credit' | 'apply_other_invoice' | 'custom'
 
 export type TenderKind = 'cash' | 'bank' | 'store_credit'
 

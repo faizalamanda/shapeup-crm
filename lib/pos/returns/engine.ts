@@ -564,7 +564,7 @@ export function buildRefundLines(params: {
 
   if (request.method === 'cash') return [cashLine(amount)]
 
-  if (request.method === 'store_credit') {
+  if (request.method === 'store_credit' || request.method === 'apply_other_invoice') {
     ensureStoreCreditAllowed()
     return [scLine(amount)]
   }

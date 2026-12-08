@@ -15,6 +15,7 @@ import {
   RmaRequestRecord,
   RmaSettlementMethod
 } from '@/lib/rma/types'
+import { RETURN_REASON_MAP } from '@/lib/pos/returns/types'
 
 // Client-Side SWR Cache for Stock Moves & Financial Ledger (api-modules Perf Rule 12)
 const stockMovesSwrCache = new Map<string, any[]>()
@@ -427,7 +428,10 @@ export function RmaDetailModal({ isOpen, onClose, rma, onUpdated }: Props) {
                   ✓ Tiket RMA Disetujui
                 </div>
                 <div className="text-[11px] text-slate-500 mt-0.5">
-                  Alasan: {RMA_REASON_MAP[rma.reason_code]?.label || rma.reason_code}
+                  Alasan:{' '}
+                  {RMA_REASON_MAP[rma.reason_code]?.label ||
+                    RETURN_REASON_MAP[rma.reason_code]?.label ||
+                    rma.reason_code}
                 </div>
               </div>
 

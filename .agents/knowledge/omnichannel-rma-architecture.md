@@ -66,5 +66,23 @@ Seluruh saluran penjualan (POS Kasir, Faktur B2B `/orders/invoices`, Pesanan Omn
    - Mutasi pada `POST /api/rma` dan `POST /api/inventory/returns` dilindungi oleh `verifyRmaAccess()` (di-cache 60 detik di memori, `0ms` overhead) yang selaras dengan `canAccessPath('/products/rma')`.
    - Seluruh query client langsung ke `v_stock_moves_ledger` dan `rma_requests` wajib menyertakan `.eq('business_id', businessId)` untuk mengisolasi cabang multi-bisnis milik satu Owner dan memaksimalkan *B-Tree Index Scan*.
 
+---
+
+## 5. Unifikasi Data Retur POS ke Pusat RMA & Paritas Saldo Kredit / Potong Nota Lain di POS
+
+Mengikuti standar POS SaaS modern (Shopify POS, Lightspeed, Accurate POS + Accurate Online), **UX kasir tetap cepat 1 pintu** di [`POSReturnModal.tsx`](file:///home/faiz-jazuli/shapeup-crm/app/pos/components/POSReturnModal.tsx) (tanpa membebani antrean kasir dengan form tiket kurir/resi), namun **seluruh data retur POS bermuara di Pusat Retur & RMA (`/products/rma`)** dan memiliki paritas penuh untuk Saldo Kredit serta Potong Piutang Nota Lain:
+
+1. **Unifikasi Daftar & KPI di `GET /api/rma` ([route.ts](file:///home/faiz-jazuli/shapeup-crm/app/api/rma/route.ts)) & `/products/rma` ([page.tsx](file:///home/faiz-jazuli/shapeup-crm/app/products/rma/page.tsx)):**
+   - `GET /api/rma` menarik `pos_returns` (beserta `pos_return_items` & relasi `orders`/`customers`) secara paralel bersama `rma_requests`, lalu menormalkannya lewat `normalizePosReturnToRmaRecord()` dengan `channel: 'pos'`, `fulfillment_stage: 'inspected'`, dan `settlement_stage: 'settled'`.
+   - Tab `Semua Tiket RMA` & `Selesai` menggabungkan keduanya (`created_at DESC`) dengan badge saluran **`POS`** vs **`RMA`**, mendukung pencarian `return_number` (`RET-...`), badge **`✓ Tukar Barang`**, serta fallback label alasan dari `RETURN_REASON_MAP` (di tabel UI, kartu mobile, `RmaDetailModal`, dan ekspor `.xlsx`).
+   - `RmaDetailModal` menampilkan Tab `Jurnal Stok` (query `v_stock_moves_ledger` via `reference`) & Tab `Jurnal Keuangan` (query `transactions` via `description`) secara otomatis tanpa tabel baru.
+   - **Legacy Fallback:** Data `pos_returns` lama tanpa `settlement_json.requested_method` tetap terdeteksi akurat dari `return_kind`, `store_credit_issued`, `refund_total`, dan `credit_value`; jika tabel `pos_returns` belum tersedia di DB, `/api/rma` mengabaikannya secara aman tanpa error 500.
+
+2. **Potong Piutang Nota Lain (`apply_other_invoice`) & Saldo Kredit 1-Klik di POS:**
+   - [`quoteReturnService`](file:///home/faiz-jazuli/shapeup-crm/lib/pos/returns/returnsService.ts) memuat `otherUnpaidOrders` dan mengevaluasi `isGuestCustomer` (`umum`, `pelanggan umum`, `walk-in`, `guest`) agar **pelanggan tamu tidak pernah menerima Saldo Kredit atau memotong nota pelanggan lain**.
+   - [`executeReturnService`](file:///home/faiz-jazuli/shapeup-crm/lib/pos/returns/returnsService.ts) menerbitkan Saldo Kredit ke `customer_store_credits` (`202000`) lalu memanggil `recordOrderPayment({ paymentMethod: 'store_credit' })` pada nota tujuan dengan deskripsi **`Alokasi Saldo Kredit dari Nota #...`** (tanpa kata `'Retur'`/`'Refund'`/`'Pembatalan'` agar `get_ledger_balances` *Cash Basis* Case 2 tetap konsisten).
+   - [`POSOrderDetailModal.tsx`](file:///home/faiz-jazuli/shapeup-crm/app/pos/components/POSOrderDetailModal.tsx) menampilkan banner hijau **Saldo Kredit Pelanggan Tersedia** + tombol 1-klik **`⚡ Gunakan Saldo Kredit (Potong Tagihan Ini)`** untuk nota belum lunas milik pelanggan terdaftar, dan me-refresh saldo setelah void pembayaran.
+
+
 
 

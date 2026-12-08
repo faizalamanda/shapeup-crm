@@ -8,6 +8,7 @@ import { formatDisplayDate, DEFAULT_TIMEZONE } from '@/lib/timeUtils'
 import { exportJsonToFile } from '@/lib/fileExporter'
 import PendingReturnsTab from '@/plugins/inventory-reports/components/PendingReturnsTab'
 import { RMA_REASON_MAP, RmaRequestRecord } from '@/lib/rma/types'
+import { RETURN_REASON_MAP } from '@/lib/pos/returns/types'
 import { RmaDetailModal } from '@/components/rma/RmaDetailModal'
 
 type StageTab =
@@ -93,7 +94,10 @@ export default function RmaHubPage() {
       'No. Pesanan / Invoice': r.orders?.order_number || '-',
       Pelanggan: r.orders?.customers?.name || 'Umum',
       Saluran: r.channel,
-      Alasan: RMA_REASON_MAP[r.reason_code]?.label || r.reason_code,
+      Alasan:
+        RMA_REASON_MAP[r.reason_code]?.label ||
+        RETURN_REASON_MAP[r.reason_code]?.label ||
+        r.reason_code,
       'Status Fisik Gudang': r.fulfillment_stage,
       'Status Keuangan': r.settlement_stage,
       'Metode Penyelesaian': r.settlement_method || '-',
@@ -181,7 +185,9 @@ export default function RmaHubPage() {
             </div>
             <div className="text-sm xl:text-base font-extrabold text-slate-900 mt-1.5 truncate">
               {summary.top_reason
-                ? RMA_REASON_MAP[summary.top_reason.code]?.label || summary.top_reason.code
+                ? RMA_REASON_MAP[summary.top_reason.code]?.label ||
+                  RETURN_REASON_MAP[summary.top_reason.code]?.label ||
+                  summary.top_reason.code
                 : 'Belum ada data'}
             </div>
             <div className="text-[11px] text-slate-400 mt-1 truncate">
@@ -223,7 +229,7 @@ export default function RmaHubPage() {
                 type="text"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Cari No. RMA, No. Resi Balik, atau catatan..."
+                placeholder="Cari No. RMA / Retur POS, No. Resi, atau catatan..."
                 className="w-full sm:w-80 text-xs border border-slate-300 rounded-xl px-3.5 py-2 bg-slate-50 focus:bg-white"
               />
               <button
@@ -279,7 +285,18 @@ export default function RmaHubPage() {
                     rmas.map((r) => (
                       <tr key={r.id} className="hover:bg-slate-50/70 transition">
                         <td className="py-3.5 px-5">
-                          <div className="font-mono font-black text-slate-900">{r.rma_number}</div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-mono font-black text-slate-900">{r.rma_number}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase border ${
+                                r.channel === 'pos'
+                                  ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                  : 'bg-slate-100 text-slate-600 border-slate-200'
+                              }`}
+                            >
+                              {r.channel === 'pos' ? 'POS' : 'RMA'}
+                            </span>
+                          </div>
                           <div className="text-[11px] text-slate-400 mt-0.5">
                             {formatDisplayDate(r.created_at, 'datetime', timezone)}
                           </div>
@@ -294,7 +311,9 @@ export default function RmaHubPage() {
                         </td>
                         <td className="py-3.5 px-4 max-w-xs">
                           <div className="font-bold text-slate-800 truncate">
-                            {RMA_REASON_MAP[r.reason_code]?.label || r.reason_code}
+                            {RMA_REASON_MAP[r.reason_code]?.label ||
+                              RETURN_REASON_MAP[r.reason_code]?.label ||
+                              r.reason_code}
                           </div>
                           <div className="text-[11px] text-slate-500 truncate mt-0.5">
                             {(r.rma_items || []).map((i) => `${i.name} x${i.qty}`).join(', ')}
@@ -329,6 +348,8 @@ export default function RmaHubPage() {
                               ? r.settlement_method === 'apply_other_invoice' ||
                                 (r as any).settlement_json?.requested_method === 'apply_other_invoice'
                                 ? '✓ Potong Nota Lain'
+                                : r.settlement_method === 'exchange'
+                                ? '✓ Tukar Barang'
                                 : r.credit_memo_amount > 0
                                 ? '✓ Nota Kredit'
                                 : r.store_credit_issued > 0
@@ -369,8 +390,19 @@ export default function RmaHubPage() {
                   <div key={r.id} className="p-4 space-y-3">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <div className="font-mono font-black text-xs text-slate-900">
-                          {r.rma_number}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-mono font-black text-xs text-slate-900">
+                            {r.rma_number}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase border ${
+                              r.channel === 'pos'
+                                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                : 'bg-slate-100 text-slate-600 border-slate-200'
+                            }`}
+                          >
+                            {r.channel === 'pos' ? 'POS' : 'RMA'}
+                          </span>
                         </div>
                         <div className="text-[11px] font-bold text-blue-700">
                           #{r.orders?.order_number || '-'} • {r.orders?.customers?.name || 'Umum'}
@@ -382,8 +414,10 @@ export default function RmaHubPage() {
                     </div>
 
                     <div className="text-xs text-slate-600">
-                      {RMA_REASON_MAP[r.reason_code]?.label || r.reason_code} —{' '}
-                      {(r.rma_items || []).map((i) => `${i.name} x${i.qty}`).join(', ')}
+                      {RMA_REASON_MAP[r.reason_code]?.label ||
+                        RETURN_REASON_MAP[r.reason_code]?.label ||
+                        r.reason_code}{' '}
+                      — {(r.rma_items || []).map((i) => `${i.name} x${i.qty}`).join(', ')}
                     </div>
 
                     <button
