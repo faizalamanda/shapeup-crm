@@ -1677,6 +1677,7 @@ export default function EditInvoicePage() {
                         placeholder="SKU"
                         value={item.sku}
                         onChange={e => handleItemFieldChange(idx, 'sku', e.target.value)}
+                        onFocus={e => e.currentTarget.select()}
                         className="w-full p-2 text-sm rounded-xl border border-[#EBEBEA] disabled:bg-gray-50 focus:ring-2 focus:ring-blue-100 focus:outline-none font-mono"
                       />
                     </div>
@@ -1691,6 +1692,7 @@ export default function EditInvoicePage() {
                         placeholder="Qty"
                         value={item.quantity}
                         onChange={e => handleItemFieldChange(idx, 'quantity', e.target.value)}
+                        onFocus={e => e.currentTarget.select()}
                         onWheel={e => e.currentTarget.blur()}
                         className="w-full p-2 text-sm text-center rounded-xl border border-[#EBEBEA] disabled:bg-gray-50 focus:ring-2 focus:ring-blue-100 focus:outline-none"
                       />
@@ -1703,6 +1705,7 @@ export default function EditInvoicePage() {
                         placeholder="Harga Satuan (Rp)"
                         value={item.price || ''}
                         onChange={e => handleItemFieldChange(idx, 'price', e.target.value)}
+                        onFocus={e => e.currentTarget.select()}
                         onWheel={e => e.currentTarget.blur()}
                         className="w-full p-2 text-sm text-right rounded-xl border border-[#EBEBEA] disabled:bg-gray-50 focus:ring-2 focus:ring-blue-100 focus:outline-none"
                       />
@@ -1731,6 +1734,7 @@ export default function EditInvoicePage() {
                               placeholder="0"
                               value={item.discount || ''}
                               onChange={e => handleItemFieldChange(idx, 'discount', e.target.value)}
+                              onFocus={e => e.currentTarget.select()}
                               onWheel={e => e.currentTarget.blur()}
                               className="w-full p-1.5 text-right text-xs rounded-xl border border-rose-200 disabled:bg-gray-50 focus:outline-none focus:ring-1 focus:ring-rose-400 text-rose-700 bg-rose-50/50"
                             />
