@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom'
 import { supabase } from '@/lib/supabase'
 import { useModalBackHandler } from '@/hooks/useModalBackHandler'
 import { invalidatePosCatalogCache, PosPriceTiers } from '@/lib/posCatalogStore'
+import { fetchAllSupabaseRows } from '@/lib/chunkedQueryHelper'
 import {
   WholesaleTier,
   isDimensionUnit,
@@ -87,12 +88,37 @@ type MatrixAttribute = {
 
 type ModalTab = 'general' | 'variants' | 'wholesale' | 'modifiers' | 'recipe'
 
+export type SavedProductVariantResult = {
+  id: string
+  name: string
+  sku: string | null
+  price: number
+  cost_price: number | null
+  wholesale_tiers?: WholesaleTier[] | null
+  stock_quantity: number
+}
+
+export type SavedProductResult = {
+  id: string
+  name: string
+  sku: string | null
+  price: number
+  cost_price: number | null
+  unit?: string | null
+  pricing_type?: 'standard' | 'area' | null
+  wholesale_tiers?: WholesaleTier[] | null
+  stock_type?: 'tracked' | 'available' | 'unavailable'
+  stock_quantity?: number | null
+  product_variants?: SavedProductVariantResult[]
+}
+
 type ProductModalProps = {
   isOpen: boolean
   onClose: () => void
-  onSave: () => void
+  onSave: (savedProduct?: SavedProductResult) => void
   product: Product | null // if null, it is "Add New" mode
   businessId: string
+  initialName?: string
 }
 
 const COMMON_UNITS = [
@@ -113,8 +139,10 @@ const COMMON_UNITS = [
 ]
 
 // Custom Searchable Combobox for Ingredient Selection (typing support)
+type IngredientProductOption = Pick<Product, 'id' | 'name' | 'sku' | 'cost_price' | 'stock_type' | 'stock_quantity' | 'unit'>
+
 type IngredientComboboxProps = {
-  options: Product[]
+  options: IngredientProductOption[]
   selectedId: string
   onSelect: (productId: string) => void
   placeholder?: string
@@ -226,13 +254,16 @@ function IngredientSearchCombobox({ options, selectedId, onSelect, placeholder =
   )
 }
 
-export default function ProductModal({ isOpen, onClose, onSave, product, businessId }: ProductModalProps) {
+export default function ProductModal({ isOpen, onClose, onSave, product, businessId, initialName }: ProductModalProps) {
   useModalBackHandler(isOpen, onClose)
 
+  const prevIsOpenRef = useRef(false)
+  const loadedIngredientsBizRef = useRef<string | null>(null)
+  const isSavingRef = useRef(false)
   const [mounted, setMounted] = useState(false)
   const [activeTab, setActiveTab] = useState<ModalTab>('general')
   const [categories, setCategories] = useState<Category[]>([])
-  const [availableProducts, setAvailableProducts] = useState<Product[]>([])
+  const [availableProducts, setAvailableProducts] = useState<IngredientProductOption[]>([])
   const [loadingCategories, setLoadingCategories] = useState(false)
   const [saving, setSaving] = useState(false)
 
@@ -241,7 +272,7 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
   const tPrice = Number(tiers?.take_away || 0)
 
   // Form State initialized directly from product (0ms initial frame render, no stale data flash)
-  const [name, setName] = useState(product?.name || '')
+  const [name, setName] = useState(product?.name || initialName?.trim() || '')
   const [sku, setSku] = useState(product?.sku || '')
   const [description, setDescription] = useState(product?.description || '')
   const [price, setPrice] = useState<number>(product?.price || 0)
@@ -323,11 +354,10 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
     }
   }, [isOpen])
 
-  // Load categories, products, modifier templates, and check global price guard
+  // Load categories, modifier templates, and check global price guard
   useEffect(() => {
     if (isOpen && businessId) {
       fetchCategories()
-      fetchAvailableProducts()
       fetchBusinessModifierTemplates()
 
       const checkGuard = async () => {
@@ -359,11 +389,26 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
     }
   }, [isOpen, businessId])
 
-  // Populate form on edit mode
+  // Lazy-load full product catalog for Recipe ingredients only when Variable HPP / Recipe tab is used
   useEffect(() => {
-    if (isOpen) {
-      setActiveTab('general')
-      if (product) {
+    if (!isOpen) {
+      loadedIngredientsBizRef.current = null
+      return
+    }
+    if (businessId && (hppType === 'variable' || activeTab === 'recipe') && loadedIngredientsBizRef.current !== businessId) {
+      loadedIngredientsBizRef.current = businessId
+      fetchAvailableProducts()
+    }
+  }, [isOpen, businessId, hppType, activeTab])
+
+  // Populate form on one-time open transition (prevIsOpenRef invariant prevents input wiping on parent re-renders)
+  useEffect(() => {
+    const isTransitionToOpen = isOpen && !prevIsOpenRef.current
+    prevIsOpenRef.current = isOpen
+    if (!isTransitionToOpen) return
+
+    setActiveTab('general')
+    if (product) {
         setName(product.name || '')
         setSku(product.sku || '')
         setDescription(product.description || '')
@@ -419,7 +464,7 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
           fetchProductModifiers(product.id)
         }
       } else {
-        setName('')
+        setName(initialName?.trim() || '')
         setSku('')
         setDescription('')
         setPrice(0)
@@ -454,8 +499,7 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
         setNewCategoryName('')
         setCategoryError('')
       }
-    }
-  }, [isOpen, product])
+  }, [isOpen, product, initialName])
 
   const fetchCategories = async () => {
     setLoadingCategories(true)
@@ -477,17 +521,32 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
 
   const fetchAvailableProducts = async () => {
     try {
-      const { data, error } = await supabase
-        .from('products')
-        .select('*')
-        .eq('business_id', businessId)
-        .order('name', { ascending: true })
-
-      if (!error && data) {
-        setAvailableProducts(data)
+      const data = await fetchAllSupabaseRows<IngredientProductOption>((from, to) =>
+        supabase
+          .from('products')
+          .select('id, name, sku, cost_price, stock_type, stock_quantity, unit')
+          .eq('business_id', businessId)
+          .order('name', { ascending: true })
+          .order('id', { ascending: true })
+          .range(from, to)
+      )
+      setAvailableProducts(data)
+    } catch {
+      // Legacy schema fallback when unit column is not present
+      try {
+        const fallbackData = await fetchAllSupabaseRows<IngredientProductOption>((from, to) =>
+          supabase
+            .from('products')
+            .select('id, name, sku, cost_price, stock_type, stock_quantity')
+            .eq('business_id', businessId)
+            .order('name', { ascending: true })
+            .order('id', { ascending: true })
+            .range(from, to)
+        )
+        setAvailableProducts(fallbackData)
+      } catch (err) {
+        console.error('Error fetching available products:', err)
       }
-    } catch (err) {
-      console.error('Error fetching available products:', err)
     }
   }
 
@@ -832,6 +891,7 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (isSavingRef.current) return
     if (!name.trim()) return alert('Nama produk wajib diisi!')
     if (price < 0) return alert('Harga jual produk tidak boleh kurang dari 0!')
 
@@ -869,6 +929,7 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
       }
     }
 
+    isSavingRef.current = true
     setSaving(true)
     try {
       let finalCategoryId: string | null = categoryId ? categoryId : null
@@ -877,6 +938,7 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
       if (showNewCategoryInput) {
         if (!newCategoryName.trim()) {
           setCategoryError('Nama kategori baru wajib diisi!')
+          isSavingRef.current = false
           setSaving(false)
           return
         }
@@ -903,6 +965,7 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
             } else {
               throw catErr
             }
+            isSavingRef.current = false
             setSaving(false)
             return
           }
@@ -1002,8 +1065,8 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
       if (res.error) throw res.error
       if (res.data?.id) savedProductId = res.data.id
 
-      // Record initial opening stock for standard product if newly created with stock > 0 and no variants
-      if (!product?.id && savedProductId && variantRows.length === 0 && stockType === 'tracked' && Number(stockQuantity) > 0) {
+      // Record initial opening stock for standard physical product if newly created with stock > 0 and no variants
+      if (!product?.id && savedProductId && type === 'physical' && variantRows.length === 0 && stockType === 'tracked' && Number(stockQuantity) > 0) {
         const { error: smErr } = await supabase.from('stock_moves').insert({
           business_id: businessId,
           product_id: savedProductId,
@@ -1058,6 +1121,7 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
       }
 
       // 4. Save product variants (with price_tiers & schema fallback)
+      const savedVariants: SavedProductVariantResult[] = []
       if (savedProductId) {
         try {
           if (product?.id) {
@@ -1095,6 +1159,7 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
                   ? Number(v.cost_price)
                   : parentEffectiveCost
 
+              const normalizedVariantTiers = normalizeWholesaleTiers(v.wholesale_tiers || [])
               const vPayload: Record<string, any> = {
                 business_id: businessId,
                 product_id: savedProductId,
@@ -1102,7 +1167,7 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
                 sku: v.sku ? v.sku.trim() : null,
                 price: vEffectivePrice,
                 price_tiers: vTiers,
-                wholesale_tiers: normalizeWholesaleTiers(v.wholesale_tiers || []),
+                wholesale_tiers: normalizedVariantTiers,
                 cost_price: vEffectiveCostPrice
               }
 
@@ -1114,6 +1179,15 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
                   delete fallbackV.wholesale_tiers
                   await supabase.from('product_variants').update(fallbackV).eq('id', v.id)
                 }
+                savedVariants.push({
+                  id: v.id,
+                  name: v.name.trim(),
+                  sku: v.sku ? v.sku.trim() : null,
+                  price: vEffectivePrice,
+                  cost_price: vEffectiveCostPrice,
+                  wholesale_tiers: normalizedVariantTiers,
+                  stock_quantity: Number(v.stock_quantity || 0)
+                })
               } else {
                 // New variant starts at 0; trg_sync_product_stock_from_moves syncs it from STOK-AWAL-VARIAN
                 const insertVPayload = { ...vPayload, stock_quantity: 0 }
@@ -1131,7 +1205,7 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
                   newV = retryV.data
                 }
 
-                if (newV?.id && stockType === 'tracked' && Number(v.stock_quantity) > 0) {
+                if (newV?.id && type === 'physical' && stockType === 'tracked' && Number(v.stock_quantity) > 0) {
                   const { error: smErr } = await supabase.from('stock_moves').insert({
                     business_id: businessId,
                     product_id: savedProductId,
@@ -1154,6 +1228,18 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
                       { isStockMoveError: true }
                     )
                   }
+                }
+
+                if (newV?.id) {
+                  savedVariants.push({
+                    id: newV.id,
+                    name: v.name.trim(),
+                    sku: v.sku ? v.sku.trim() : null,
+                    price: vEffectivePrice,
+                    cost_price: vEffectiveCostPrice,
+                    wholesale_tiers: normalizedVariantTiers,
+                    stock_quantity: type === 'physical' && stockType === 'tracked' ? Number(v.stock_quantity || 0) : 0
+                  })
                 }
               }
             }
@@ -1206,12 +1292,34 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
       // 6. Immediately invalidate POS Catalog L1 + L2 + BroadcastChannel so POS never disconnects!
       invalidatePosCatalogCache(businessId, true)
 
-      onSave()
+      const savedProductResult: SavedProductResult | undefined = savedProductId
+        ? {
+            id: savedProductId,
+            name: name.trim(),
+            sku: sku.trim() || null,
+            price: effectiveBasePrice,
+            cost_price: finalHpp,
+            unit: effectiveUnit,
+            pricing_type: pricingType,
+            wholesale_tiers: savedVariants.length === 0 ? normalizeWholesaleTiers(wholesaleTiers) : [],
+            stock_type: stockType,
+            stock_quantity:
+              product?.id
+                ? Number(stockQuantity || 0)
+                : type === 'physical' && stockType === 'tracked' && savedVariants.length === 0
+                  ? Number(stockQuantity || 0)
+                  : 0,
+            product_variants: savedVariants
+          }
+        : undefined
+
+      onSave(savedProductResult)
       onClose()
     } catch (err: any) {
       console.error('Error saving product:', err)
       alert('Gagal menyimpan produk: ' + err.message)
     } finally {
+      isSavingRef.current = false
       setSaving(false)
     }
   }
@@ -1224,7 +1332,7 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
 
   return createPortal(
     <div
-      className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex justify-center items-center p-0 sm:p-3 md:p-4 overflow-hidden overscroll-none z-[99] animate-in fade-in duration-200"
+      className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex justify-center items-center p-0 sm:p-3 md:p-4 overflow-hidden overscroll-none z-[9999] animate-in fade-in duration-200"
     >
       <div
         className="bg-slate-50 border-0 sm:border sm:border-slate-200/90 rounded-none sm:rounded-2xl shadow-2xl w-screen h-[100dvh] sm:w-[96vw] sm:max-w-5xl sm:h-[94dvh] sm:max-h-[94dvh] flex flex-col overflow-hidden overscroll-contain transform scale-100 transition-all duration-200"

@@ -1,6 +1,6 @@
 "use client"
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
-import ProductModal from './components/ProductModal'
+import ProductModal from '@/components/ProductModal'
 import { useUserContext } from '@/components/UserContext'
 import Link from 'next/link'
 import { Pagination } from '@/app/components/Pagination'
@@ -76,6 +76,20 @@ function clearBusinessProductPageCache(businessId: string) {
       sessionStorage.removeItem(`su_products_data_${businessId}`)
     } catch {}
   }
+}
+
+let isProductCacheListenerAttached = false
+if (typeof window !== 'undefined' && !isProductCacheListenerAttached) {
+  isProductCacheListenerAttached = true
+  window.addEventListener('shapeup:pos_catalog_updated', (e: Event) => {
+    const bizId = (e as CustomEvent)?.detail?.businessId as string | undefined
+    if (bizId) {
+      clearBusinessProductPageCache(bizId)
+    } else {
+      l1PageQueryCache.clear()
+      l1CategoryCache.clear()
+    }
+  })
 }
 
 export default function ProductsPage() {

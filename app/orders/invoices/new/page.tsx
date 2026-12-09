@@ -6,7 +6,8 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useUserContext } from '@/components/UserContext'
 import { isCashBankAccount, resolvePaymentAccountFromCOA } from '@/lib/coa'
-import QuickAddProductModal from '@/components/QuickAddProductModal'
+import ProductModal, { SavedProductResult } from '@/components/ProductModal'
+import { useModalBackHandler } from '@/hooks/useModalBackHandler'
 import { QuickAddCustomerForm, NewCustomerFormData, EMPTY_CUSTOMER_FORM } from '@/components/QuickAddCustomerForm'
 import { CustomerSelectCombobox } from '@/components/CustomerSelectCombobox'
 import { ProductSelectCombobox, ProductComboboxItem } from '@/components/ProductSelectCombobox'
@@ -158,6 +159,11 @@ export default function NewInvoicePage() {
   const [isQuickAddModalOpen, setIsQuickAddModalOpen] = useState(false)
   const [quickAddName, setQuickAddName] = useState('')
   const [quickAddRowIndex, setQuickAddRowIndex] = useState<number | null>(null)
+  const [variantCreatedPrompt, setVariantCreatedPrompt] = useState<{
+    productName: string
+    variantCount: number
+  } | null>(null)
+  useModalBackHandler(Boolean(variantCreatedPrompt), () => setVariantCreatedPrompt(null))
 
   // Payment popup
   const [showPaymentModal, setShowPaymentModal] = useState<boolean>(false)
@@ -513,20 +519,57 @@ export default function NewInvoicePage() {
     })
   }
 
-  const handleQuickAddProductSuccess = (newProduct: Product) => {
+  const handleQuickAddProductSuccess = (savedProduct?: SavedProductResult) => {
+    if (!savedProduct?.id) return
+
+    const savedVariants = (savedProduct.product_variants || []).filter(v => Boolean(v?.id))
+    const normalizedProduct: Product = {
+      id: savedProduct.id,
+      name: savedProduct.name,
+      price: Number(savedProduct.price || 0),
+      sku: savedProduct.sku || null,
+      unit: savedProduct.unit || 'pcs',
+      pricing_type: savedProduct.pricing_type || 'standard',
+      wholesale_tiers: savedProduct.wholesale_tiers || [],
+      cost_price: savedProduct.cost_price ?? null,
+      stock_quantity: savedProduct.stock_quantity ?? 0,
+      stock_type: savedProduct.stock_type || 'available',
+      product_variants: savedVariants
+    }
+
     setProducts(prev => {
-      if (prev.some(p => p.id === newProduct.id)) return prev
-      return [...prev, newProduct].sort((a, b) => a.name.localeCompare(b.name))
+      const next = prev.filter(p => p.id !== normalizedProduct.id)
+      return [...next, normalizedProduct].sort((a, b) => a.name.localeCompare(b.name))
     })
 
+    if (savedVariants.length > 0) {
+      setVariantCreatedPrompt({
+        productName: normalizedProduct.name,
+        variantCount: savedVariants.length
+      })
+      return
+    }
+
     if (quickAddRowIndex !== null) {
+      const curQty = Number(items[quickAddRowIndex]?.quantity || 1)
+      const isDim = isDimensionUnit(normalizedProduct.unit) || normalizedProduct.pricing_type === 'area'
+      const priceRes = resolveWholesaleUnitPrice({
+        basePrice: Number(normalizedProduct.price || 0),
+        wholesaleTiers: normalizedProduct.wholesale_tiers,
+        qty: curQty,
+        isDimensionProduct: isDim
+      })
+
       handleItemFieldsChange(quickAddRowIndex, {
-        product_id: newProduct.id,
+        product_id: normalizedProduct.id,
         variant_id: null,
-        cost_price: newProduct.cost_price ?? null,
-        name: newProduct.name,
-        price: newProduct.price,
-        sku: newProduct.sku || ''
+        cost_price: normalizedProduct.cost_price ?? null,
+        name: normalizedProduct.name,
+        price: priceRes.unitPrice,
+        sku: normalizedProduct.sku || '',
+        discount: 0,
+        is_manual_price: false,
+        applied_wholesale_min_qty: priceRes.appliedTier?.min_qty ?? null
       })
     }
   }
@@ -1818,13 +1861,49 @@ export default function NewInvoicePage() {
         </div>
       )}
 
-      <QuickAddProductModal
-        isOpen={isQuickAddModalOpen}
-        onClose={() => setIsQuickAddModalOpen(false)}
-        initialName={quickAddName}
-        businessId={businessId}
-        onSuccess={handleQuickAddProductSuccess}
-      />
+      {(businessId || activeBusiness?.id) && isQuickAddModalOpen && (
+        <ProductModal
+          key={`invoice-new-product-${quickAddRowIndex ?? 'row'}`}
+          isOpen={isQuickAddModalOpen}
+          onClose={() => setIsQuickAddModalOpen(false)}
+          onSave={handleQuickAddProductSuccess}
+          product={null}
+          businessId={businessId || activeBusiness?.id || ''}
+          initialName={quickAddName}
+        />
+      )}
+
+      {variantCreatedPrompt && (
+        <div
+          className="fixed inset-0 z-[99999] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white rounded-2xl border border-gray-200 shadow-2xl max-w-md w-full p-6 space-y-4 text-[#1C1C1A]">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center text-lg shrink-0">
+                🏷️
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-black text-slate-900">Produk Bervarian Berhasil Dibuat</h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Produk <strong>&ldquo;{variantCreatedPrompt.productName}&rdquo;</strong> berhasil disimpan dengan{' '}
+                  <strong>{variantCreatedPrompt.variantCount} varian</strong>. Silakan pilih varian yang diinginkan pada kolom Nama Produk.
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end pt-2">
+              <button
+                type="button"
+                onClick={() => setVariantCreatedPrompt(null)}
+                className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition-all cursor-pointer"
+              >
+                OK, Pilih Varian
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

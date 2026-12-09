@@ -19,21 +19,23 @@ Dokumen skill ini menetapkan standar arsitektur dan aturan pengembangan modul **
    - [mobile-modal-ux/SKILL.md](file:///home/faiz-jazuli/shapeup-crm/.agents/skills/mobile-modal-ux/SKILL.md)
 
 > [!IMPORTANT]
-> **Pengingat Wajib Besok / Sesi Berikutnya (Saat Menyentuh Customers, Suppliers, atau Contacts):**
+> **Pengingat Wajib Sesi Berikutnya (Saat Menyentuh Customers, Suppliers, atau Contacts):**
 > Setiap kali user kembali membahas atau ingin melanjutkan modul kontak/pelanggan/pemasok, asisten AI **WAJIB mengingatkan**:
-> 1. **Status Fase 1 (Sudah Aktif):** Migrasi [20261208000000_create_unified_contacts_coexistence.sql](file:///home/faiz-jazuli/shapeup-crm/supabase/migrations/20261208000000_create_unified_contacts_coexistence.sql) sudah diterapkan di database dan lulus verifikasi awal `v_contact_parity_audit` (`0` baris mismatch pada 2026-12-07), serta telah dilengkapi ekstensi **Fase 1.5** melalui [20261208143000_add_tax_id_coexistence_sync.sql](file:///home/faiz-jazuli/shapeup-crm/supabase/migrations/20261208143000_add_tax_id_coexistence_sync.sql) untuk kolom `tax_id` (NPWP) di `customers` & `suppliers` + sinkronisasi 2-arah ke `contacts.tax_id` + audit paritas `tax_id`.
-> 2. **Cek Soak Test 24 Jam Dulu Sebelum Mulai Fase 2:** Jalankan ulang query audit paritas:
->    ```sql
->    SELECT * FROM public.v_contact_parity_audit WHERE NOT is_100_percent_synced;
->    ```
->    Pastikan hasilnya tetap **0 baris (kosong)** setelah trafik operasional nyata berjalan.
-> 3. **Lanjut Fase 2 (Unified Contacts Hub Berdampingan):** Bangun `lib/contactHelper.ts`, `lib/contactDirectoryStore.ts`, `/api/contacts/**`, serta halaman & menu `/contacts` dengan **5 pagar pengaman** dan keputusan produk yang sudah disetujui:
->    - Menu sidebar **`Kontak`** dipasang **terpisah/berdampingan dulu** (JANGAN langsung menghapus/menggantikan menu `Customers` & `Pemasok`).
->    - Pemasok diperbolehkan memiliki **nama yang sama** (`suppliers_business_id_name_key` sudah dihapus).
-> 4. **Roadmap Fase 3 (Fast-Track Switchover ke 1 Tabel Fisik):** Setelah masa soak test **3–7 hari** trafik nyata tetap `0 mismatch`:
->    - Pindahkan **2 file `.upsert()`** (`lib/integrations/accurate/syncService.ts` dan `app/api/webhook/woo/process-queue/route.ts`) agar menembak `public.contacts`.
->    - Re-point seluruh Foreign Key (`orders`, `loyalty`, `waba`, `kirimdev`, `purchases`) ke `contacts(id)`.
->    - Ganti tabel fisik `customers` & `suppliers` menjadi **Updatable Compatibility Views** (`WITH (security_invoker = true)` + `INSTEAD OF` triggers), lalu hentikan trigger dual-sync.
+> 1. **Status Fase 1 & 1.5 (Sudah Aktif & Lulus Soak Test 24 Jam):** Migrasi [20261208000000_create_unified_contacts_coexistence.sql](file:///home/faiz-jazuli/shapeup-crm/supabase/migrations/20261208000000_create_unified_contacts_coexistence.sql) dan [20261208143000_add_tax_id_coexistence_sync.sql](file:///home/faiz-jazuli/shapeup-crm/supabase/migrations/20261208143000_add_tax_id_coexistence_sync.sql) sudah terpasang dan lulus audit paritas `v_contact_parity_audit` (`0` mismatch pada 2026-12-07 & 2026-12-08).
+> 2. **Status Fase 2 (Selesai Diimplementasikan & Diaudit — Canary Beta 2026-12-08):**
+>    - Menu **`Kontak (Beta)`** (`/contacts`) aktif berdampingan dengan `Customers` & `Pemasok`, diproteksi di `middleware.ts`, serta sementara dibatasi untuk **Owner & Admin** via `CONTACTS_BETA_OWNER_ADMIN_ONLY = true` di [lib/permissions.ts](file:///home/faiz-jazuli/shapeup-crm/lib/permissions.ts).
+>    - Backend (`lib/contactHelper.ts`, `/api/contacts/**`), Store (`lib/contactDirectoryStore.ts` + Dual-Cache Bridge), dan UI (`/contacts`, `ContactFormModal`, `ContactDetailModal`, `ContactSelectCombobox`) telah lulus audit & `tsc --noEmit`.
+> 3. **Checklist Sesi Berikutnya (Yang Perlu Dicek & Ditanyakan ke User):**
+>    - **Unifikasi Field Universal ala Odoo (`res.partner`) — Prioritas Fix NPWP (`tax_id`) di `/contacts`:**
+>      - Catatan User (2026-12-08): Pelanggan juga wajib bisa punya NPWP (`tax_id` sudah ada di `customers`, `suppliers`, & `contacts` sejak Fase 1.5, namun di `/contacts` saat ini `tax_id` masih tersembunyi di balik `is_vendor`).
+>      - **Tindak lanjut:** Pindahkan `tax_id` (NPWP/NIK) ke identitas inti **semua kontak** di `ContactFormModal.tsx`, `ContactDetailModal.tsx`, `app/contacts/page.tsx`, `POST /api/contacts` (jangan paksa `null` saat `is_vendor = false`), `PATCH /api/contacts/[id]`, dan `maskVendorFields()` di `lib/contactHelper.ts`.
+>      - **Evaluasi sekalian:** Samakan field profil dasar ala Odoo (`res.partner`) termasuk `bank_accounts` universal (rekening refund Pelanggan & transfer Pemasok), sehingga tab Sales vs Purchase hanya memisahkan konfigurasi transaksi (Tier/Limit Kredit/Marketplace vs Termin/Akun AP).
+>    - **Cek Uji Coba & Paritas Pasca-Fase 2:** Pastikan hasil `SELECT * FROM public.v_contact_parity_audit WHERE NOT is_100_percent_synced;` tetap **0 baris** setelah penggunaan nyata `/contacts`.
+>    - **Graduasi Canary Beta → Staf:** Tanyakan apakah sudah siap mengubah `CONTACTS_BETA_OWNER_ADMIN_ONLY = false` di [lib/permissions.ts](file:///home/faiz-jazuli/shapeup-crm/lib/permissions.ts) (dan menghapus label `(Beta)` di `app/layout.tsx`) agar staf dapat mengakses `/contacts` sesuai RBAC granular.
+>    - **Roadmap Fase 3 (Fast-Track Switchover & B2B PIC):** Setelah masa soak test **3–7 hari** trafik nyata tetap `0 mismatch`:
+>      - Pindahkan **2 file `.upsert()`** (`lib/integrations/accurate/syncService.ts` dan `app/api/webhook/woo/process-queue/route.ts`) agar menembak `public.contacts`.
+>      - Re-point seluruh Foreign Key (`orders`, `loyalty`, `waba`, `kirimdev`, `purchases`) ke `contacts(id)`.
+>      - Ganti tabel fisik `customers` & `suppliers` menjadi **Updatable Compatibility Views** (`WITH (security_invoker = true)` + `INSTEAD OF` triggers), sambungkan `expenses.contact_id` & `ContactSelectCombobox` di `/purchases` & `/expenses`, lalu aktifkan UI hirarki B2B **Perusahaan → PIC (`parent_contact_id`)** dengan fleksibilitas 1 nomor WA lintas PT.
 
 ---
 
@@ -65,17 +67,21 @@ Dokumen skill ini menetapkan standar arsitektur dan aturan pengembangan modul **
 
 Saat membangun `/contacts` dan `/api/contacts/**`:
 
-1. **Canary Access (*Beta Rollout*):**
-   - Opsi default aman: tampilkan menu **`Kontak (Beta)`** (`/contacts`) terlebih dahulu khusus untuk **Owner & Admin** (`role === 'admin' || permissions.includes('full_access')`) selama masa uji coba sebelum dibuka ke staf sesuai RBAC.
-2. **Merge-Safe `metadata` & `address_data`:**
-   - `PATCH /api/contacts/[id]` **wajib menggabungkan** `metadata` (`{ ...(existing.metadata || {}), ...incoming }`) agar `marketplace_profiles`, `tags`, dan atribut CRM lama tidak pernah terhapus oleh trigger 2-arah.
+1. **Canary Access (*Beta Rollout*) & Edge Middleware:**
+   - Default aman saat rilis awal: menu **`Kontak (Beta)`** (`/contacts`) dikunci khusus **Owner & Admin** via `CONTACTS_BETA_OWNER_ADMIN_ONLY = true` di `lib/permissions.ts` selama uji coba sebelum dibuka ke staf sesuai RBAC granular.
+   - Rute `/contacts` wajib terdaftar di `isProtectedRoute` pada `middleware.ts`.
+2. **Clearable Merge-Safe `metadata` & `address_data`:**
+   - `PATCH /api/contacts/[id]` menggabungkan `metadata` secara aman dengan tetap mendukung penghapusan key spesifik yang dikirim bernilai `null` (`notes`, `company`, `job_title`, `lead_source`) dan pembaruan penuh `marketplace_profiles` via `replace_marketplace_profiles: true`, tanpa menyentuh key metadata internal lain (`is_guest`, integrasi).
 3. **Archive-Over-Delete di UI Fase 2:**
-   - UI `/contacts` hanya menyediakan aksi **Arsipkan (`archived_at`)**, tanpa tombol *Hard Delete*.
-4. **Dual-Cache Bridge 0ms (`high-cardinality-data`):**
-   - `lib/contactHelper.ts` & `lib/contactDirectoryStore.ts` wajib memakai *Chunked Range Fetching* dengan tie-breaker `.order('name').order('id')`, L0/L1/L2 cache **role-scoped** (`su_contact_dir_v1_${businessId}_${role}` dengan Quota Guard > 500 baris), DOM Windowing (`MAX_VISIBLE_ITEMS = 50`), pencarian HP simetris `08` $\leftrightarrow$ `628`, serta pembersihan `su_contact_dir_v1_` di `UserContext.tsx` saat `handleSwitchBusiness`.
+   - UI `/contacts` hanya menyediakan aksi **Arsipkan (`archived_at`)** & Pulihkan, tanpa endpoint `DELETE` maupun tombol *Hard Delete*.
+4. **Ringkasan 360° Anti-Truncate & Penanganan Duplikat `23505`:**
+   - Kalkulasi LTV/AR/AP pada `GET /api/contacts/[id]?with_summary=1` wajib memakai `fetchAllSupabaseRows()` + tie-breaker `(date/order_date DESC, id DESC)` (dilarang `.limit(100)`), serta `escapeIlikePattern()` sebelum `.ilike('vendor_name', ...)`.
+   - `POST`, `PATCH`, dan `/promote` wajib menangkap PostgreSQL error `23505` sebagai HTTP `409` berbahasa Indonesia; pada `PATCH`, cek duplikat HP hanya memblokir keras jika `nextIsCustomer === true` dan dipakai Pelanggan lain (`is_customer = true`). Dialog duplikat menyembunyikan tombol *"Tetap Buat Terpisah"* ketika `isCustomer && duplicateConflict.is_customer`.
+5. **Dual-Cache Bridge 0ms (`high-cardinality-data`):**
+   - `lib/contactHelper.ts` & `lib/contactDirectoryStore.ts` wajib memakai *Chunked Range Fetching* dengan tie-breaker `.order('name').order('id')`, L0/L1/L2 cache **role-scoped** (`su_contact_dir_v1_${businessId}_${role}` dengan Quota Guard > 500 baris), DOM Windowing (`MAX_VISIBLE_ITEMS = 50`), pencarian HP simetris `08` $\leftrightarrow$ `628`, serta pembersihan `su_contact_dir_v1_` & `cache_suppliers_` di `UserContext.tsx` saat `handleSwitchBusiness`.
    - Setiap mutasi di `/contacts` wajib menyiarkan update ke `notifyContactDirectoryUpdate()` **dan** menjembatani ke `notifyCustomerDirectoryUpdate()` (jika `is_customer`) serta `invalidateSuppliersCache()` (jika `is_vendor`).
-5. **RBAC Granular & Standar UX (`page-layout-ux` & `mobile-modal-ux`):**
-   - Pisahkan `canAccessCustomerContacts()` vs `canAccessVendorContacts()` di `lib/permissions.ts` dan terapkan *defense-in-depth* di UI maupun API `/api/contacts/**` (masking field sensitif vendor `bank_accounts`, `tax_id`, `purchases`, dan total AP dari staf yang hanya memiliki akses pelanggan).
+6. **RBAC Granular & Standar UX (`page-layout-ux` & `mobile-modal-ux`):**
+   - Pisahkan `canAccessCustomerContacts()` vs `canAccessVendorContacts()` di `lib/permissions.ts` dan terapkan *defense-in-depth* di UI maupun API `/api/contacts/**` (masking data transaksi sensitif vendor seperti `purchases`, `expenses`, total AP, `default_ap_account_id`, dan `bank_accounts` khusus vendor dari staf yang hanya memiliki akses pelanggan; sedangkan `tax_id`/NPWP diperlakukan sebagai identitas pajak universal).
    - Halaman `/contacts` wajib memakai `PageLayout` (`width="xl"`), `min-w-0`, `flex-wrap`, 2-row toolbar, dan kartu KPI `xl:grid-cols-4` (`tabular-nums truncate`).
    - Modal form & detail 360° wajib memakai `FullScreenModal`, unconditional hooks di puncak komponen, `prevIsOpenRef` *one-time transition guard*, dan `useModalBackHandler` pada setiap sub-modal.
 

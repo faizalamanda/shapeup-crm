@@ -226,6 +226,7 @@ export function invalidatePosCatalogCache(businessId?: string, broadcast = true)
       try {
         sessionStorage.removeItem(getL2Key(businessId))
         sessionStorage.removeItem(`su_pos_cat_v1_${businessId}`)
+        sessionStorage.removeItem(`su_products_data_${businessId}`)
       } catch {}
     }
     emitChange(businessId)
@@ -235,7 +236,7 @@ export function invalidatePosCatalogCache(businessId?: string, broadcast = true)
       try {
         for (let i = sessionStorage.length - 1; i >= 0; i--) {
           const k = sessionStorage.key(i)
-          if (k && (k.startsWith('su_pos_cat_v1_') || k.startsWith('su_pos_cat_v2_'))) {
+          if (k && (k.startsWith('su_pos_cat_v1_') || k.startsWith('su_pos_cat_v2_') || k.startsWith('su_products_data_'))) {
             sessionStorage.removeItem(k)
           }
         }
