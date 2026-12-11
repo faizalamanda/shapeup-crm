@@ -16,6 +16,7 @@ import {
   diffDays,
   DUPLICATE_PURCHASE_KEY,
   formatIDR,
+  getPurchaseBalance,
   Purchase,
   PURCHASE_VIEWS,
   PurchaseSummary,
@@ -207,7 +208,7 @@ export default function PurchasesPage() {
   const pageTotals = useMemo(
     () =>
       purchases.reduce(
-        (acc, p) => ({ total: acc.total + p.grand_total, balance: acc.balance + Math.max(0, p.grand_total - p.amount_paid) }),
+        (acc, p) => ({ total: acc.total + p.grand_total, balance: acc.balance + getPurchaseBalance(p) }),
         { total: 0, balance: 0 }
       ),
     [purchases]
@@ -329,7 +330,7 @@ export default function PurchasesPage() {
               /* Compact list (Zoho split view left pane & mobile cards) */
               <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100 overflow-hidden">
                 {purchases.map(p => {
-                  const balance = Math.max(0, p.grand_total - p.amount_paid)
+                  const balance = getPurchaseBalance(p)
                   const active = selectedId === p.id
                   return (
                     <button
@@ -379,7 +380,7 @@ export default function PurchasesPage() {
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-[13px] text-slate-700">
                       {purchases.map(p => {
-                        const balance = Math.max(0, p.grand_total - p.amount_paid)
+                        const balance = getPurchaseBalance(p)
                         return (
                           <tr key={p.id} onClick={() => openRow(p)} className="hover:bg-[#f8fafc] transition-colors cursor-pointer">
                             <td className="py-3 px-4 whitespace-nowrap text-slate-600">{formatDisplayDate(p.date, 'short', timezone)}</td>
@@ -517,12 +518,12 @@ type PaneProps = {
 }
 
 function PurchaseDetailPane({ purchase: p, timezone, onClose, onEdit, onReceive, onPay, onDuplicate, onDelete, onOpenFull, StatusBadge }: PaneProps) {
-  const balance = Math.max(0, p.grand_total - p.amount_paid)
+  const balance = getPurchaseBalance(p)
   const items = Array.isArray(p.items_json) ? p.items_json : []
   const btn = 'px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer'
   const isDraft = p.document_status === 'draft'
   const isVoid = p.document_status === 'void'
-  const canEdit = !isVoid && (isDraft || p.receipt_status === 'none' || p.payment_status === 'unpaid')
+  const canEdit = !isVoid && p.receipt_status !== 'partial' && (isDraft || (p.payment_status === 'unpaid' && (p.amount_paid || 0) === 0))
   const canReceive = !isDraft && !isVoid && p.receipt_status !== 'full'
   const canPay = !isDraft && !isVoid && p.payment_status !== 'paid'
 

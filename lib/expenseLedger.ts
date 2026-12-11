@@ -22,7 +22,7 @@ export async function ensureExpenseAccounts(
   supabase: SupabaseClient
 ): Promise<Record<string, string>> {
   let accountMap = expenseAccountCache[businessId]
-  if (accountMap && accountMap['105100'] && accountMap['201200']) {
+  if (accountMap && accountMap['105100'] && accountMap['201200'] && accountMap['102100']) {
     return accountMap
   }
 
@@ -34,6 +34,7 @@ export async function ensureExpenseAccounts(
     { code: '502000', name: 'Penyesuaian Persediaan', type: 'EXPENSE', sub_type: 'expense', business_id: businessId },
     { code: '503000', name: 'Beban Operasional', type: 'EXPENSE', sub_type: 'expense', business_id: businessId },
     { code: '102000', name: 'Persediaan Barang', type: 'ASSET', sub_type: 'current_assets', business_id: businessId },
+    { code: '102100', name: 'Persediaan Dalam Perjalanan', type: 'ASSET', sub_type: 'current_assets', business_id: businessId },
     { code: '503100', name: 'Beban Pemasaran & Promosi', type: 'EXPENSE', sub_type: 'expense', business_id: businessId },
     { code: '503200', name: 'Beban Utilitas (Listrik/Air/Internet)', type: 'EXPENSE', sub_type: 'expense', business_id: businessId },
     { code: '503300', name: 'Beban Gaji & Upah', type: 'EXPENSE', sub_type: 'expense', business_id: businessId },

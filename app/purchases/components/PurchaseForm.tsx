@@ -186,7 +186,9 @@ export function PurchaseForm({ purchaseId }: Props) {
         if (loadedTaxIds.length > 0) setShowTaxInput(true)
         if (p.document_status === 'void') {
           setLockedReason('Pembelian ini sudah di-void dan tidak dapat diubah.')
-        } else if (p.payment_status !== 'unpaid' && p.receipt_status !== 'none') {
+        } else if (p.receipt_status === 'partial') {
+          setLockedReason('Pembelian yang sudah diterima sebagian tidak dapat diubah langsung. Selesaikan penerimaan barang atau lakukan Void.')
+        } else if (p.document_status !== 'draft' && (p.payment_status !== 'unpaid' || (p.amount_paid || 0) > 0)) {
           setLockedReason('Pembelian ini sudah memiliki pembayaran sehingga tidak dapat diubah. Void pembayaran terlebih dahulu.')
         }
       } catch (err: unknown) {

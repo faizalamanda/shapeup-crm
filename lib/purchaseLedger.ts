@@ -83,7 +83,8 @@ export type PreparedPurchaseLedger = {
 export async function preparePurchaseLedgerData(
   input: PurchaseLedgerInput,
   businessId: string,
-  supabase: SupabaseClient
+  supabase: SupabaseClient,
+  options?: { useInTransitAccount?: boolean }
 ): Promise<
   | { ok: true; data: PreparedPurchaseLedger }
   | { ok: false; error: string; status: number }
@@ -160,7 +161,7 @@ export async function preparePurchaseLedgerData(
   ])
 
   const accHutang = accountMap['201000']
-  const accPersediaan = accountMap['102000']
+  const accPersediaan = options?.useInTransitAccount ? (accountMap['102100'] || accountMap['102000']) : accountMap['102000']
   const accBeban = accountMap['503000']
   const accPrepaidTax = accountMap['105100']
   const accTaxPayable = accountMap['201200']
@@ -417,7 +418,7 @@ export async function preparePurchaseReceiptLedgerData(
   const [{ data: purchase, error: pErr }, { data: pItems, error: piErr }, accountMap] = await Promise.all([
     supabase
       .from('purchases')
-      .select('id, subtotal, discount_amount, other_fees, grand_total, tax_total, document_status')
+      .select('id, transaction_id, subtotal, discount_amount, other_fees, grand_total, tax_total, document_status')
       .eq('id', purchaseId)
       .eq('business_id', businessId)
       .single(),
@@ -437,6 +438,7 @@ export async function preparePurchaseReceiptLedgerData(
 
   const accHutang = accountMap['201000']
   const accPersediaan = accountMap['102000']
+  const accInTransit = accountMap['102100']
   const accBeban = accountMap['503000']
   if (!accHutang || !accPersediaan || !accBeban) {
     return { ok: false, error: 'Akun akuntansi wajib belum tersedia', status: 500 }
@@ -486,9 +488,19 @@ export async function preparePurchaseReceiptLedgerData(
   }
 
   const journalLines: PurchaseJournalLine[] = []
-  if (physDebit > 0) journalLines.push({ account_id: accPersediaan, debit: physDebit, credit: 0 })
-  if (svcDebit > 0) journalLines.push({ account_id: accBeban, debit: svcDebit, credit: 0 })
-  if (receivedTotal > 0) journalLines.push({ account_id: accHutang, debit: 0, credit: receivedTotal })
+  if (purchase.transaction_id && accInTransit) {
+    // Payable (201000) & In-Transit (102100) were already posted on Simpan & Pesan:
+    // Reclassify received physical goods from 102100 -> 102000 Persediaan Barang
+    if (physDebit > 0) {
+      journalLines.push({ account_id: accPersediaan, debit: physDebit, credit: 0 })
+      journalLines.push({ account_id: accInTransit, debit: 0, credit: physDebit })
+    }
+  } else {
+    // Legacy order without prior order journal: recognize Inventory/Expense & AP on receipt
+    if (physDebit > 0) journalLines.push({ account_id: accPersediaan, debit: physDebit, credit: 0 })
+    if (svcDebit > 0) journalLines.push({ account_id: accBeban, debit: svcDebit, credit: 0 })
+    if (receivedTotal > 0) journalLines.push({ account_id: accHutang, debit: 0, credit: receivedTotal })
+  }
 
   if (journalLines.length > 0) {
     const check = validateBalancedJournalLines(journalLines)

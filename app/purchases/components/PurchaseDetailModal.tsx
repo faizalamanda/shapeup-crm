@@ -2,6 +2,8 @@
 import { useState, useEffect, useMemo } from 'react'
 import { supabase } from '@/lib/supabase'
 import { FullScreenModal } from '@/components/ui/FullScreenModal'
+import { useUserContext } from '@/components/UserContext'
+import { formatDisplayDate } from '@/lib/timeUtils'
 import { extractPurchaseTaxSummary } from '@/lib/taxEngine'
 
 type Account = {
@@ -54,6 +56,8 @@ interface PurchaseDetailModalProps {
 }
 
 export function PurchaseDetailModal({ purchase, accounts, onClose, onEdit }: PurchaseDetailModalProps) {
+  const { activeBusiness } = useUserContext()
+  const businessTimezone = activeBusiness?.timezone || 'Asia/Jakarta'
   const [mounted, setMounted] = useState(false)
   const [activeTab, setActiveTab] = useState<'details' | 'stock' | 'journal'>('details')
   
@@ -113,7 +117,7 @@ export function PurchaseDetailModal({ purchase, accounts, onClose, onEdit }: Pur
         setStockLoading(true)
         const { data, error } = await supabase
           .from('v_stock_moves_ledger')
-          .select('id, created_at, reference, type, qty, origin_location_id, system_stock, products ( name )')
+          .select('id, created_at, reference, type, qty, bucket, origin_location_id, system_stock, in_transit_stock, products ( name )')
           .eq('source_type', 'purchase')
           .eq('source_id', purchaseId)
           .order('created_at', { ascending: false })
@@ -228,7 +232,8 @@ export function PurchaseDetailModal({ purchase, accounts, onClose, onEdit }: Pur
   const canEdit =
     Boolean(onEdit) &&
     purchase.document_status !== 'void' &&
-    (purchase.document_status === 'draft' || purchase.receipt_status === 'none' || purchase.payment_status === 'unpaid')
+    purchase.receipt_status !== 'partial' &&
+    (purchase.document_status === 'draft' || (purchase.payment_status === 'unpaid' && (purchase.amount_paid || 0) === 0))
 
   const modalFooter = (
     <div className="flex justify-end gap-2 w-full">
@@ -409,29 +414,47 @@ export function PurchaseDetailModal({ purchase, accounts, onClose, onEdit }: Pur
                         <tr className="bg-slate-50 border-b border-slate-200 text-slate-400 font-bold uppercase text-[9px] tracking-wider">
                           <th className="py-2.5 px-4">Waktu</th>
                           <th className="py-2.5 px-4">Produk</th>
+                          <th className="py-2.5 px-4">Lokasi</th>
                           <th className="py-2.5 px-4">Referensi</th>
                           <th className="py-2.5 px-4 text-right">Mutasi</th>
-                          <th className="py-2.5 px-4 text-right">Saldo Sistem</th>
+                          <th className="py-2.5 px-4 text-right">Saldo</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-150 text-slate-700">
                         {stockMoves.map((m: any) => {
-                          const isAddition = m.type === 'receipt' || (m.type === 'adjustment' && !m.origin_location_id);
-                          const qtyText = isAddition ? `+${m.qty}` : `-${m.qty}`;
-                          const qtyColor = isAddition ? 'text-emerald-600' : 'text-rose-600';
+                          const isTransit = m.bucket === 'in_transit'
+                          const signedQty =
+                            m.type === 'transfer'
+                              ? -Math.abs(Number(m.qty || 0))
+                              : m.type === 'adjustment'
+                                ? Number(m.qty || 0)
+                                : m.type === 'receipt'
+                                  ? Math.abs(Number(m.qty || 0))
+                                  : -Math.abs(Number(m.qty || 0))
+                          const qtyText = signedQty > 0 ? `+${signedQty}` : `${signedQty}`
+                          const qtyColor = signedQty >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                          const runningBalance = isTransit ? m.in_transit_stock : m.system_stock
                           return (
                             <tr key={m.id} className="hover:bg-slate-50/50">
                               <td className="py-2.5 px-4 whitespace-nowrap text-[10px]">
-                                {new Date(m.created_at).toLocaleString('id-ID', {
-                                  day: '2-digit', month: 'short', year: 'numeric',
-                                  hour: '2-digit', minute: '2-digit'
-                                })}
+                                {formatDisplayDate(m.created_at, 'datetime', businessTimezone)}
                               </td>
                               <td className="py-2.5 px-4 font-bold text-slate-800">{m.products?.name}</td>
+                              <td className="py-2.5 px-4 whitespace-nowrap">
+                                <span
+                                  className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                                    isTransit
+                                      ? 'bg-indigo-50 text-indigo-700 border-indigo-100'
+                                      : 'bg-emerald-50 text-emerald-700 border-emerald-100'
+                                  }`}
+                                >
+                                  {isTransit ? 'Dalam Perjalanan' : 'Gudang Utama'}
+                                </span>
+                              </td>
                               <td className="py-2.5 px-4 text-slate-500 font-mono text-[10px]">{m.reference || '-'}</td>
-                              <td className={`py-2.5 px-4 text-right font-black ${qtyColor}`}>{qtyText}</td>
-                              <td className="py-2.5 px-4 text-right font-black text-slate-900 bg-slate-50/50 border-l border-slate-100">
-                                {m.system_stock}
+                              <td className={`py-2.5 px-4 text-right font-black tabular-nums ${qtyColor}`}>{qtyText}</td>
+                              <td className="py-2.5 px-4 text-right font-black tabular-nums text-slate-900 bg-slate-50/50 border-l border-slate-100">
+                                {runningBalance ?? 0}
                               </td>
                             </tr>
                           )

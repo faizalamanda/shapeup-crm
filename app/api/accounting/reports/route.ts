@@ -123,7 +123,7 @@ export async function GET(req: NextRequest) {
           const dueSoonDate = new Date(Date.UTC(ty, (tm || 1) - 1, (td || 1) + 7))
           const dueSoonEndStr = dueSoonDate.toISOString().slice(0, 10)
 
-          const [accounts, ledgerRes, ordersRes, purchasesRes, expensesRes] = await Promise.all([
+          const [accounts, ledgerRes, ordersRes, purchasesRes, purchaseGlRes, expensesRes] = await Promise.all([
             getBusinessAccountsCached(businessId, supabaseAdmin),
             supabaseAdmin.rpc('get_ledger_balances', {
               p_business_id: businessId,
@@ -139,10 +139,14 @@ export async function GET(req: NextRequest) {
               .or('payment_status.in.(unpaid,partial),payment_status.is.null'),
             supabaseAdmin
               .from('purchases')
-              .select('grand_total, amount_paid, payment_status, due_date')
+              .select('id, grand_total, amount_paid, payment_status, due_date')
               .eq('business_id', businessId)
               .eq('document_status', 'ordered')
               .in('payment_status', ['unpaid', 'partial']),
+            supabaseAdmin
+              .from('v_purchase_ledger_balances')
+              .select('purchase_id, gl_payable_balance')
+              .eq('business_id', businessId),
             supabaseAdmin
               .from('expenses')
               .select('amount, amount_paid, outstanding_amount, payment_status, due_date')
@@ -268,8 +272,17 @@ export async function GET(req: NextRequest) {
             }
           }
 
+          const purchaseGlMap = new Map<string, number>()
+          if (!purchaseGlRes.error && Array.isArray(purchaseGlRes.data)) {
+            for (const g of purchaseGlRes.data) {
+              purchaseGlMap.set(g.purchase_id, Number(g.gl_payable_balance || 0))
+            }
+          }
+
           for (const p of purchasesRes.data || []) {
-            const remaining = Math.max(0, Number(p.grand_total || 0) - Number(p.amount_paid || 0))
+            const remaining = purchaseGlMap.has(p.id)
+              ? purchaseGlMap.get(p.id)!
+              : Math.max(0, Number(p.grand_total || 0) - Number(p.amount_paid || 0))
             accumulateAp(remaining, p.due_date ? String(p.due_date).slice(0, 10) : null, 'purchase')
           }
 

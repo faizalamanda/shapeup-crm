@@ -43,6 +43,8 @@ export type Purchase = {
   other_fees: number
   grand_total: number
   amount_paid: number
+  /** Single Source of Truth balance from GL COA 201000 (v_purchase_ledger_balances) */
+  gl_payable_balance?: number
   document_status?: DocumentStatus
   receipt_status?: ReceiptStatus
   payment_status: 'unpaid' | 'partial' | 'paid'
@@ -95,6 +97,15 @@ export const formatIDR = (val: number) =>
   new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(
     Math.round(Number(val) || 0)
   )
+
+/** Recognized payable balance: GL 201000 Single Source of Truth with safe fallback. */
+export function getPurchaseBalance(p: Pick<Purchase, 'gl_payable_balance' | 'document_status' | 'grand_total' | 'amount_paid'>): number {
+  if (p.document_status === 'draft' || p.document_status === 'void') return 0
+  if (typeof p.gl_payable_balance === 'number' && Number.isFinite(p.gl_payable_balance)) {
+    return Math.max(0, p.gl_payable_balance)
+  }
+  return Math.max(0, p.grand_total - p.amount_paid)
+}
 
 /** Adds days to a YYYY-MM-DD string using pure calendar math (no timezone shift). */
 export function addDaysToDateString(date: string, days: number): string {

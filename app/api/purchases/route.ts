@@ -24,30 +24,42 @@ export async function GET(req: Request) {
     // Client sends today's date in the business timezone; fallback to server default timezone
     const today = /^\d{4}-\d{2}-\d{2}$/.test(todayParam) ? todayParam : getLocalDateString()
 
-    // Zoho-style summary cards (chunked to bypass PostgREST 1,000-row cap)
+    // Zoho-style summary cards (Single Source of Truth from GL 201000 via v_purchase_ledger_balances)
     if (url.searchParams.get('summary') === 'true') {
-      const openRows = await fetchAllSupabaseRows<{ grand_total: number; amount_paid: number; due_date: string | null }>(
-        (from, to) =>
-          supabase
-            .from('purchases')
-            .select('grand_total, amount_paid, due_date')
-            .eq('business_id', businessId)
-            .eq('document_status', 'ordered')
-            .neq('payment_status', 'paid')
-            .order('id', { ascending: true })
-            .range(from, to)
-      )
+      const [openRows, glRes] = await Promise.all([
+        fetchAllSupabaseRows<{ id: string; grand_total: number; amount_paid: number; due_date: string | null }>(
+          (from, to) =>
+            supabase
+              .from('purchases')
+              .select('id, grand_total, amount_paid, due_date')
+              .eq('business_id', businessId)
+              .eq('document_status', 'ordered')
+              .neq('payment_status', 'paid')
+              .order('id', { ascending: true })
+              .range(from, to)
+        ),
+        supabase
+          .from('v_purchase_ledger_balances')
+          .select('purchase_id, gl_payable_balance')
+          .eq('business_id', businessId)
+      ])
+      const glMap = new Map<string, number>()
+      if (!glRes.error && Array.isArray(glRes.data)) {
+        for (const row of glRes.data) {
+          glMap.set(row.purchase_id, Number(row.gl_payable_balance || 0))
+        }
+      }
       const soonLimit = new Date(Date.UTC(+today.slice(0, 4), +today.slice(5, 7) - 1, +today.slice(8, 10) + 7))
         .toISOString()
         .slice(0, 10)
       const summary = { totalPayable: 0, overdueAmount: 0, overdueCount: 0, dueSoonAmount: 0, dueSoonCount: 0, paidThisMonth: 0 }
       for (const r of openRows) {
-        const remaining = Math.max(0, Number(r.grand_total || 0) - Number(r.amount_paid || 0))
+        const remaining = glMap.has(r.id) ? glMap.get(r.id)! : Math.max(0, Number(r.grand_total || 0) - Number(r.amount_paid || 0))
         summary.totalPayable += remaining
-        if (r.due_date && r.due_date < today) {
+        if (remaining > 0 && r.due_date && r.due_date < today) {
           summary.overdueAmount += remaining
           summary.overdueCount++
-        } else if (r.due_date && r.due_date <= soonLimit) {
+        } else if (remaining > 0 && r.due_date && r.due_date <= soonLimit) {
           summary.dueSoonAmount += remaining
           summary.dueSoonCount++
         }
@@ -72,22 +84,33 @@ export async function GET(req: Request) {
       if (!isUuid(id)) {
         return NextResponse.json({ error: 'Invalid purchase ID' }, { status: 400 })
       }
-      const { data: purchase, error: fetchErr } = await supabase
-        .from('purchases')
-        .select(`
-          *,
-          suppliers(id, name),
-          purchase_items(*),
-          purchase_receipts(*, purchase_receipt_items(*))
-        `)
-        .eq('business_id', businessId)
-        .eq('id', id)
-        .single()
+      const [{ data: purchase, error: fetchErr }, { data: glRow, error: glErr }] = await Promise.all([
+        supabase
+          .from('purchases')
+          .select(`
+            *,
+            suppliers(id, name),
+            purchase_items(*),
+            purchase_receipts(*, purchase_receipt_items(*))
+          `)
+          .eq('business_id', businessId)
+          .eq('id', id)
+          .single(),
+        supabase
+          .from('v_purchase_ledger_balances')
+          .select('gl_payable_balance')
+          .eq('business_id', businessId)
+          .eq('purchase_id', id)
+          .maybeSingle()
+      ])
 
       if (fetchErr) {
         return NextResponse.json({ error: fetchErr.message }, { status: 500 })
       }
-      return NextResponse.json(purchase)
+      return NextResponse.json({
+        ...purchase,
+        gl_payable_balance: !glErr && glRow ? Number(glRow.gl_payable_balance || 0) : undefined
+      })
     }
 
     if (all) {
@@ -175,8 +198,29 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: fetchErr.message }, { status: 500 })
     }
 
+    const rows = purchases || []
+    const ids = rows.map(r => r.id)
+    const glMap = new Map<string, number>()
+    if (ids.length > 0) {
+      const { data: glRows, error: glErr } = await supabase
+        .from('v_purchase_ledger_balances')
+        .select('purchase_id, gl_payable_balance')
+        .eq('business_id', businessId)
+        .in('purchase_id', ids)
+      if (!glErr && Array.isArray(glRows)) {
+        for (const g of glRows) {
+          glMap.set(g.purchase_id, Number(g.gl_payable_balance || 0))
+        }
+      }
+    }
+
+    const enriched = rows.map(r => ({
+      ...r,
+      gl_payable_balance: glMap.has(r.id) ? glMap.get(r.id)! : undefined
+    }))
+
     return NextResponse.json({
-      data: purchases || [],
+      data: enriched,
       totalCount: count || 0,
       page,
       limit,
@@ -199,12 +243,13 @@ export async function POST(req: Request) {
   const { businessId, supabase } = ctx
 
   try {
-    const prepared = await preparePurchaseLedgerData(body, businessId, supabase)
+    const docMode = typeof body.document_status === 'string' ? body.document_status : 'ordered_and_received'
+    const prepared = await preparePurchaseLedgerData(body, businessId, supabase, {
+      useInTransitAccount: docMode === 'ordered'
+    })
     if (!prepared.ok) {
       return NextResponse.json({ error: prepared.error }, { status: prepared.status })
     }
-
-    const docMode = typeof body.document_status === 'string' ? body.document_status : 'ordered_and_received'
 
     const wasManualNumber = typeof body.purchase_number === 'string' && body.purchase_number.trim().length > 0
     const isDuplicateErr = (msg?: string, code?: string) =>
@@ -316,14 +361,25 @@ export async function PUT(req: Request) {
       return NextResponse.json({ error: 'Pembelian yang sudah di-void tidak dapat diubah.' }, { status: 400 })
     }
 
-    const prepared = await preparePurchaseLedgerData(body, businessId, supabase)
+    // Block editing any non-draft purchase that already has payments or partial receipts
+    if (oldPurchase.document_status !== 'draft' && (oldPurchase.payment_status !== 'unpaid' || (oldPurchase.amount_paid || 0) > 0)) {
+      return NextResponse.json({ error: 'Pembelian tidak dapat diubah karena sudah memiliki riwayat pembayaran/cicilan. Edit hanya dapat dilakukan pada pembelian yang belum terbayar.' }, { status: 400 })
+    }
+    if (oldPurchase.receipt_status === 'partial') {
+      return NextResponse.json({ error: 'Pembelian yang sudah diterima sebagian tidak dapat diubah langsung. Selesaikan penerimaan barang atau lakukan Void.' }, { status: 400 })
+    }
+
+    const isDraftOrUnreceived = oldPurchase.document_status === 'draft' || oldPurchase.receipt_status === 'none'
+    const targetDocStatus = body.document_status === 'ordered' ? 'ordered' : oldPurchase.document_status === 'ordered' ? 'ordered' : 'draft'
+    const prepared = await preparePurchaseLedgerData(body, businessId, supabase, {
+      useInTransitAccount: isDraftOrUnreceived && targetDocStatus === 'ordered'
+    })
     if (!prepared.ok) {
       return NextResponse.json({ error: prepared.error }, { status: prepared.status })
     }
 
     // Draft or unreceived order can be freely edited via save_purchase_draft_v1
-    if (oldPurchase.document_status === 'draft' || oldPurchase.receipt_status === 'none') {
-      const targetDocStatus = body.document_status === 'ordered' ? 'ordered' : oldPurchase.document_status === 'ordered' ? 'ordered' : 'draft'
+    if (isDraftOrUnreceived) {
       const { error: rpcErr } = await supabase.rpc('save_purchase_draft_v1', {
         payload: {
           ...prepared.data,
