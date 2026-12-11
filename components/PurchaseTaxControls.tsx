@@ -18,6 +18,7 @@ interface PurchaseTaxControlsProps {
   taxCalc: PurchaseTaxCalculationResult
   contextLabel?: 'Pembelian' | 'Pengeluaran'
   disabled?: boolean
+  defaultExpanded?: boolean
   onChangeSelectedTaxIds: (ids: string[]) => void
   onChangeTaxMode: (mode: TaxMode) => void
   onChangeTaxCreditable: (creditable: boolean) => void
@@ -40,12 +41,13 @@ export function PurchaseTaxControls({
   taxCalc,
   contextLabel = 'Pembelian',
   disabled = false,
+  defaultExpanded = false,
   onChangeSelectedTaxIds,
   onChangeTaxMode,
   onChangeTaxCreditable,
   onTaxCreated
 }: PurchaseTaxControlsProps) {
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(defaultExpanded)
   const [showQuickAdd, setShowQuickAdd] = useState(false)
   const [newName, setNewName] = useState('')
   const [newRate, setNewRate] = useState('11')

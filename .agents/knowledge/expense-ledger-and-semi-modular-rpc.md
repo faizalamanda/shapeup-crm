@@ -48,3 +48,11 @@ Seluruh endpoint pengeluaran (`POST /api/expenses`, `PUT /api/expenses`, `POST /
   - `pay_purchase_v1(payload jsonb)` — pembayaran ACID di `POST /api/purchases/[id]/pay` (menggantikan rollback manual `transactions.delete()`).
   - `void_purchase_v1(p_business_id, p_purchase_id, p_reason)` — hapus fisik hanya untuk `draft`; untuk `ordered` wajib posting jurnal pembalik + `stock_moves` kompensasi negatif (append-only).
 - **Filter Lintas Modul:** Laporan AP Aging (`app/api/accounting/reports/route.ts`), ringkasan kontak pemasok (`app/api/contacts/[id]/route.ts`), dan laporan produk (`app/reports/product-performance/page.tsx`) wajib memfilter `document_status = 'ordered'` / mengecualikan `draft` dan `void`.
+
+### 5. Referensi Kode COA Default Database (`seed_default_coa_for_business` & `lib/coa.ts`)
+- **Asset:** `101000` Kas POS, `101100` Bank Utama, `101200` Bank/QRIS POS, `101300` Kas Kecil, `102000` Persediaan Barang Dagangan, `102100` Persediaan Karantina & Retur (RMA), `102200` Persediaan Dalam Perjalanan (Pembelian `ordered`), `103000` Piutang Usaha, `105000` Beban Dibayar di Muka, `105100` Pajak Dibayar di Muka (PPN Masukan / PPh 23), `120000` Peralatan & Inventaris, `129000` Akumulasi Penyusutan.
+- **Liability:** `201000` Hutang Usaha, `201100` Hutang Gaji & Upah, `201200` Hutang Pajak (PPN/PPh), `202000` Pendapatan Diterima di Muka, `210000` Hutang Bank / Pinjaman.
+- **Equity:** `301000` Modal Pemilik, `302000` Prive, `303000` Laba Ditahan.
+- **Revenue:** `401000` Penjualan POS, `401100` Potongan & Retur Penjualan, `402000` Pendapatan Ongkir, `403000` Pendapatan Lain-lain.
+- **Expense:** `501000` HPP, `502000` Penyesuaian Persediaan, `502100` Beban Kerusakan Retur, `503000`–`503900` Beban Operasional, `504000` Bunga & Admin Bank, `505000` Penyusutan, `506000` Beban PPh.
+- **Aturan Isolasi Pajak Saat Terima Barang:** `preparePurchaseReceiptLedgerData()` wajib membaca saldo debit aktual `102200` dari `journal_lines` pesanan (bukan dari `grand_total`) agar `105100` PKP tidak masuk ke `102000`/WAC. Seluruh RPC `SECURITY DEFINER` wajib memakai `SET search_path = public`.

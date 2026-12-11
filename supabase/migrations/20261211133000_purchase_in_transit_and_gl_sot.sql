@@ -803,3 +803,9 @@ BEGIN
   RETURN jsonb_build_object('success', true, 'purchase_id', v_purchase_id, 'transaction_id', v_main_tx_id);
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- 8. Idempotent COA backfill for 102200 (Persediaan Dalam Perjalanan) across existing businesses
+INSERT INTO public.accounts (code, name, type, sub_type, business_id)
+SELECT '102200', 'Persediaan Dalam Perjalanan', 'ASSET', 'current_assets', id
+FROM public.businesses
+ON CONFLICT (business_id, code) DO NOTHING;

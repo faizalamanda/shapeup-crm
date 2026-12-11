@@ -895,6 +895,7 @@ export function PurchaseForm({ purchaseId }: Props) {
                       taxCreditable={taxCreditable}
                       taxCalc={taxCalc}
                       contextLabel="Pembelian"
+                      defaultExpanded
                       onChangeSelectedTaxIds={setTaxIds}
                       onChangeTaxMode={setTaxMode}
                       onChangeTaxCreditable={setTaxCreditable}

@@ -39,3 +39,16 @@ Setiap modul lain (AP Aging di `app/api/accounting/reports/route.ts`, Kontak Pem
 - **Form (`app/purchases/new` & `[id]/edit`):** Halaman penuh (`PurchaseForm.tsx`) dengan *Success Modal* ("Buat Lagi" / "Selesai") dan aksi **Duplikat** via `localStorage` (`duplicatePurchaseData`).
 - **Modal (`RecordPaymentModal`, `ReceiveGoodsModal`):** Wajib menggunakan `useModalBackHandler` dan *one-time transition guard* `prevIsOpenRef`.
 
+
+## 5. Daftar COA Standar (Wajib Dirujuk Sebelum Menambah Akun Baru)
+Agar tidak terjadi bentrok kode akun (seperti `102100` milik RMA vs `102200` milik Pembelian), berikut daftar lengkap COA default (`seed_default_coa_for_business` + `lib/coa.ts`):
+- **ASSET (`100000–199999`):** `101000` Kas POS (Tunai), `101100` Rekening Bank Utama, `101200` Bank / QRIS POS, `101300` Kas Kecil / Petty Cash, `102000` Persediaan Barang Dagangan, `102100` Persediaan Karantina & Retur (RMA), `102200` Persediaan Dalam Perjalanan (Pembelian `ordered`), `103000` Piutang Usaha, `105000` Beban Dibayar di Muka, `105100` Pajak Dibayar di Muka (PPN Masukan / PPh 23), `120000` Peralatan & Inventaris Kantor, `129000` Akumulasi Penyusutan Aset Tetap.
+- **LIABILITY (`200000–299999`):** `201000` Hutang Usaha, `201100` Hutang Gaji & Upah, `201200` Hutang Pajak (PPN/PPh), `202000` Pendapatan Diterima di Muka, `210000` Hutang Bank / Pinjaman Usaha.
+- **EQUITY (`300000–399999`):** `301000` Modal Pemilik, `302000` Prive / Penarikan Pemilik, `303000` Laba Ditahan.
+- **REVENUE (`400000–499999`):** `401000` Pendapatan Penjualan POS, `401100` Potongan & Retur Penjualan, `402000` Pendapatan Ongkir, `403000` Pendapatan Lain-lain & Biaya Admin.
+- **EXPENSE (`500000–599999`):** `501000` Harga Pokok Penjualan (HPP), `502000` Penyesuaian Persediaan, `502100` Beban Kerusakan & Penyusutan Retur, `503000` Beban Operasional, `503100`–`503900` Beban Operasional Terperinci, `504000` Beban Bunga & Administrasi Bank, `505000` Beban Penyusutan Aset Tetap, `506000` Beban Pajak Penghasilan (PPh).
+
+## 6. Update Terbaru (11 Des 2026)
+- **Isolasi Pajak & Reklasifikasi `102200 → 102000`:** `preparePurchaseReceiptLedgerData()` membaca saldo debit aktual `102200` dari `journal_lines` transaksi pesanan (dikurangi penerimaan sebelumnya), sehingga `105100` PKP tidak pernah bocor ke Persediaan/WAC dan `102200` lunas tepat Rp 0 saat penerimaan final.
+- **Progressive Disclosure Ringkasan Tagihan:** `PurchaseForm.tsx` memakai pil `+ Pajak` (`defaultExpanded`), `+ Diskon`, `+ Biaya Lainnya` di header `Ringkasan Tagihan` ala Wave/Invoice.
+- **Hardening RPC:** Seluruh fungsi `SECURITY DEFINER` di `20261211133000` wajib menyertakan `SET search_path = public`.

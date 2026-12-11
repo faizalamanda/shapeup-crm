@@ -475,28 +475,81 @@ export async function preparePurchaseReceiptLedgerData(
     return { ok: false, error: 'Masukkan minimal 1 barang dengan jumlah > 0', status: 400 }
   }
 
-  // Allocate proportional grand_total (preserving discount/tax/fees ratio across partial receipts)
-  const orderSubtotal = Math.max(1, Number(purchase.subtotal) || (physRaw + svcRaw))
-  const receivedSubtotal = physRaw + svcRaw
-  const ratio = Math.min(1, receivedSubtotal / orderSubtotal)
-  const receivedTotal = Math.round(Number(purchase.grand_total) * ratio)
+  const journalLines: PurchaseJournalLine[] = []
   let physDebit = 0
   let svcDebit = 0
-  if (receivedSubtotal > 0) {
-    physDebit = Math.round((receivedTotal * physRaw) / receivedSubtotal)
-    svcDebit = receivedTotal - physDebit
-  }
 
-  const journalLines: PurchaseJournalLine[] = []
   if (purchase.transaction_id && accInTransit) {
-    // Payable (201000) & In-Transit (102100) were already posted on Simpan & Pesan:
-    // Reclassify received physical goods from 102100 -> 102000 Persediaan Barang
+    // Payable (201000), PPN Masukan (105100), & In-Transit (102200) were already posted on Simpan & Pesan.
+    // Query exact GL debit on 102200 (or legacy 102100) from purchase.transaction_id and prior posted receipts
+    // so creditable PPN NEVER leaks into 102000/WAC and 102200 clears to exact Rp 0 on final receipt.
+    const accLegacyQuarantine = accountMap['102100']
+    const transitAccountIds = [accInTransit, accLegacyQuarantine].filter((id): id is string => Boolean(id))
+
+    const [{ data: mainLines }, { data: prevReceipts }] = await Promise.all([
+      supabase
+        .from('journal_lines')
+        .select('account_id, debit')
+        .eq('transaction_id', purchase.transaction_id)
+        .in('account_id', transitAccountIds),
+      supabase
+        .from('purchase_receipts')
+        .select('transaction_id')
+        .eq('purchase_id', purchaseId)
+        .eq('business_id', businessId)
+        .eq('status', 'posted')
+    ])
+
+    let activeTransitAccId = accInTransit
+    let totalInTransitDebited = 0
+    for (const ml of mainLines || []) {
+      const d = Number(ml.debit || 0)
+      if (d > 0) {
+        totalInTransitDebited += d
+        activeTransitAccId = ml.account_id
+      }
+    }
+
+    let alreadyReclassified = 0
+    const prevTxIds = (prevReceipts || []).map(r => r.transaction_id).filter((id): id is string => Boolean(id))
+    if (prevTxIds.length > 0) {
+      const { data: prevLines } = await supabase
+        .from('journal_lines')
+        .select('credit')
+        .in('transaction_id', prevTxIds)
+        .eq('account_id', activeTransitAccId)
+      for (const pl of prevLines || []) {
+        alreadyReclassified += Number(pl.credit || 0)
+      }
+    }
+
+    const remainingInTransit = Math.max(0, Math.round(totalInTransitDebited - alreadyReclassified))
+    const totalOrderPhysRaw = pItems.reduce((s, it) => s + (it.is_physical ? Number(it.quantity) * Number(it.unit_price) : 0), 0)
+    const recvByItem = new Map(validLines.map(l => [l.purchase_item_id, l.quantity]))
+    const isFinalPhysicalReceipt = pItems.every(
+      it => !it.is_physical || Number(it.qty_received) + (recvByItem.get(it.id) || 0) >= Number(it.quantity)
+    )
+
+    if (physRaw > 0 && remainingInTransit > 0) {
+      physDebit = isFinalPhysicalReceipt
+        ? remainingInTransit
+        : Math.min(remainingInTransit, Math.round((totalInTransitDebited * physRaw) / Math.max(1, totalOrderPhysRaw)))
+    }
+
     if (physDebit > 0) {
       journalLines.push({ account_id: accPersediaan, debit: physDebit, credit: 0 })
-      journalLines.push({ account_id: accInTransit, debit: 0, credit: physDebit })
+      journalLines.push({ account_id: activeTransitAccId, debit: 0, credit: physDebit })
     }
   } else {
     // Legacy order without prior order journal: recognize Inventory/Expense & AP on receipt
+    const orderSubtotal = Math.max(1, Number(purchase.subtotal) || (physRaw + svcRaw))
+    const receivedSubtotal = physRaw + svcRaw
+    const ratio = Math.min(1, receivedSubtotal / orderSubtotal)
+    const receivedTotal = Math.round(Number(purchase.grand_total) * ratio)
+    if (receivedSubtotal > 0) {
+      physDebit = Math.round((receivedTotal * physRaw) / receivedSubtotal)
+      svcDebit = receivedTotal - physDebit
+    }
     if (physDebit > 0) journalLines.push({ account_id: accPersediaan, debit: physDebit, credit: 0 })
     if (svcDebit > 0) journalLines.push({ account_id: accBeban, debit: svcDebit, credit: 0 })
     if (receivedTotal > 0) journalLines.push({ account_id: accHutang, debit: 0, credit: receivedTotal })
