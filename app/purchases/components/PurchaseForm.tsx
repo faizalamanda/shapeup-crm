@@ -428,7 +428,7 @@ export function PurchaseForm({ purchaseId }: Props) {
           invalidateAccountingReportCache(activeBizId)
           if (savedPurchase?.id) upsertPurchaseInCache(activeBizId, savedPurchase as Purchase, true)
         }
-        router.push('/purchases')
+        setShowSuccess(true)
       } catch (err: unknown) {
         alert(err instanceof Error ? err.message : 'Gagal memperbarui pembelian')
       } finally {
@@ -517,11 +517,7 @@ export function PurchaseForm({ purchaseId }: Props) {
         invalidateAccountingReportCache(activeBizId)
         if (savedPurchase?.id) upsertPurchaseInCache(activeBizId, savedPurchase as Purchase, isEdit)
       }
-      if (isEdit) {
-        router.push('/purchases')
-      } else {
-        setShowSuccess(true)
-      }
+      setShowSuccess(true)
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : 'Gagal menyimpan pembelian')
     } finally {
@@ -1173,24 +1169,47 @@ export function PurchaseForm({ purchaseId }: Props) {
                   <path strokeLinecap="round" strokeLinejoin="round" d="m4.5 12.75 6 6 9-13.5" />
                 </svg>
               </div>
-              <h2 className="text-sm font-semibold text-slate-900">Pembelian tersimpan</h2>
-              <p className="text-xs text-slate-500">Data pembelian berhasil dicatat ke sistem.</p>
+              <h2 className="text-sm font-semibold text-slate-900">
+                {isEdit ? 'Perubahan pembelian tersimpan' : 'Pembelian tersimpan'}
+              </h2>
+              <p className="text-xs text-slate-500">
+                {isEdit ? 'Pembaruan data pembelian telah disinkronkan.' : 'Data pembelian berhasil dicatat ke sistem.'}
+              </p>
               <div className="flex flex-col gap-2">
-                <button
-                  onClick={() => {
-                    setShowSuccess(false)
-                    resetForCreate()
-                  }}
-                  className="w-full px-4 py-2 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-medium text-[13px] rounded-md cursor-pointer"
-                >
-                  Buat Pembelian Lagi
-                </button>
-                <button
-                  onClick={() => router.push('/purchases')}
-                  className="w-full px-4 py-2 border border-slate-200 text-slate-600 font-medium text-[13px] rounded-md hover:bg-slate-50 cursor-pointer"
-                >
-                  Selesai &amp; Kembali
-                </button>
+                {!isEdit ? (
+                  <>
+                    <button
+                      onClick={() => {
+                        setShowSuccess(false)
+                        resetForCreate()
+                      }}
+                      className="w-full px-4 py-2 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-medium text-[13px] rounded-md cursor-pointer"
+                    >
+                      Buat Pembelian Lagi
+                    </button>
+                    <button
+                      onClick={() => router.push('/purchases')}
+                      className="w-full px-4 py-2 border border-slate-200 text-slate-600 font-medium text-[13px] rounded-md hover:bg-slate-50 cursor-pointer"
+                    >
+                      Selesai &amp; Kembali
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      onClick={() => router.push('/purchases')}
+                      className="w-full px-4 py-2 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-medium text-[13px] rounded-md cursor-pointer"
+                    >
+                      Selesai &amp; Kembali ke Daftar
+                    </button>
+                    <button
+                      onClick={() => setShowSuccess(false)}
+                      className="w-full px-4 py-2 border border-slate-200 text-slate-600 font-medium text-[13px] rounded-md hover:bg-slate-50 cursor-pointer"
+                    >
+                      Tetap di Halaman Ini
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           </div>,

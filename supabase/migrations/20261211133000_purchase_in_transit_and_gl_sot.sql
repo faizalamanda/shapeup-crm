@@ -272,7 +272,7 @@ BEGIN
     v_idx := v_idx + 1;
   END LOOP;
 
-  -- When ordered: post journal (102100 In-Transit / 201000 AP) & record in_transit stock_moves
+  -- When ordered: post journal (102200 In-Transit / 201000 AP); stock_moves is posted only on Terima Barang
   IF v_doc_status = 'ordered' AND payload ? 'journal_lines' AND jsonb_array_length(payload->'journal_lines') > 0 THEN
     IF v_existing_tx_id IS NOT NULL THEN
       v_tx_id := v_existing_tx_id;
@@ -291,24 +291,6 @@ BEGIN
     FOR v_jl IN SELECT * FROM jsonb_array_elements(payload->'journal_lines') LOOP
       INSERT INTO public.journal_lines (transaction_id, account_id, debit, credit)
       VALUES (v_tx_id, (v_jl->>'account_id')::UUID, (v_jl->>'debit')::NUMERIC, (v_jl->>'credit')::NUMERIC);
-    END LOOP;
-
-    -- Refresh unreceived in_transit stock moves for this order (none received yet)
-    DELETE FROM public.stock_moves
-    WHERE business_id = v_business_id AND source_type = 'purchase' AND source_id = v_purchase_id AND bucket = 'in_transit';
-
-    v_move_timestamp := COALESCE(NULLIF(payload->>'move_timestamp', '')::TIMESTAMPTZ, now());
-    FOR v_item IN SELECT * FROM jsonb_array_elements(COALESCE(payload->'physical_items_aggregated', '[]'::jsonb)) LOOP
-      INSERT INTO public.stock_moves (
-        business_id, product_id, reference, qty, unit_cost, type, source_type, source_id, bucket, status, created_at
-      ) VALUES (
-        v_business_id,
-        (v_item->>'product_id')::UUID,
-        payload->>'purchase_number',
-        (v_item->>'qty')::NUMERIC,
-        CASE WHEN (v_item->>'qty')::NUMERIC > 0 THEN (v_item->>'net_cost')::NUMERIC / (v_item->>'qty')::NUMERIC ELSE 0 END,
-        'receipt', 'purchase', v_purchase_id, 'in_transit', 'done', v_move_timestamp
-      );
     END LOOP;
   END IF;
 
@@ -418,11 +400,6 @@ BEGIN
     );
   END LOOP;
 
-  SELECT EXISTS (
-    SELECT 1 FROM public.stock_moves
-    WHERE business_id = v_business_id AND source_type = 'purchase' AND source_id = v_purchase_id AND bucket = 'in_transit'
-  ) INTO v_has_in_transit;
-
   v_move_timestamp := COALESCE(NULLIF(payload->>'move_timestamp', '')::TIMESTAMPTZ, now());
   FOR v_item IN SELECT * FROM jsonb_array_elements(COALESCE(payload->'physical_items_aggregated', '[]'::jsonb)) LOOP
     SELECT stock_quantity, cost_price INTO v_current_qty, v_current_cost
@@ -445,20 +422,6 @@ BEGIN
     UPDATE public.products
     SET cost_price = v_new_cost
     WHERE id = (v_item->>'product_id')::UUID AND business_id = v_business_id;
-
-    -- Append-only transfer out of in_transit bucket (if order recorded in_transit)
-    IF v_has_in_transit THEN
-      INSERT INTO public.stock_moves (
-        business_id, product_id, reference, qty, unit_cost, type, source_type, source_id, bucket, status, created_at
-      ) VALUES (
-        v_business_id,
-        (v_item->>'product_id')::UUID,
-        v_receipt_number,
-        (v_item->>'qty')::NUMERIC,
-        CASE WHEN (v_item->>'qty')::NUMERIC > 0 THEN (v_item->>'net_cost')::NUMERIC / (v_item->>'qty')::NUMERIC ELSE 0 END,
-        'transfer', 'purchase', v_purchase_id, 'in_transit', 'done', v_move_timestamp
-      );
-    END IF;
 
     -- Receipt into main warehouse bucket (updates on-hand stock)
     INSERT INTO public.stock_moves (
@@ -608,25 +571,6 @@ BEGIN
     ) VALUES (
       p_business_id, v_sm.product_id, 'VOID-' || v_p.purchase_number, -v_sm.net_qty, v_sm.unit_cost,
       'adjustment', 'purchase', p_purchase_id, 'main', 'done', now()
-    );
-  END LOOP;
-
-  -- Compensating transfer out of in_transit bucket for any unreceived quantity (append-only)
-  FOR v_sm IN
-    SELECT
-      product_id,
-      SUM(CASE WHEN type = 'receipt' THEN qty ELSE -qty END) AS net_in_transit,
-      MAX(unit_cost) AS unit_cost
-    FROM public.stock_moves
-    WHERE business_id = p_business_id AND source_type = 'purchase' AND source_id = p_purchase_id AND bucket = 'in_transit' AND status = 'done'
-    GROUP BY product_id
-    HAVING SUM(CASE WHEN type = 'receipt' THEN qty ELSE -qty END) > 0
-  LOOP
-    INSERT INTO public.stock_moves (
-      business_id, product_id, reference, qty, unit_cost, type, source_type, source_id, bucket, status, created_at
-    ) VALUES (
-      p_business_id, v_sm.product_id, 'VOID-' || v_p.purchase_number, v_sm.net_in_transit, v_sm.unit_cost,
-      'transfer', 'purchase', p_purchase_id, 'in_transit', 'done', now()
     );
   END LOOP;
 

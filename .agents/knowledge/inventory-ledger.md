@@ -91,3 +91,7 @@ Migrasi schema untuk kolom/constraint ledger harus diterapkan sebelum code write
 >   - **Tahap 2B:** Konsumsi layer **FIFO** & **Negative Stock Vacuum** (koreksi otomatis HPP Rp 0 ketika barang dijual sebelum PO bahan diinput).
 > - **Fase 3 (Deferred — Granularitas & Konversi):**
 >   - Konversi UoM Pembelian $\leftrightarrow$ Resep (`1 kg = 1000 gr`, `1 L = 1000 ml`), Multi-level Sub-recipes (bahan setengah jadi), dan dukungan `variant_id` pada `product_recipes`.
+
+## Zoho Inventory Pattern: `stock_moves` Hanya Untuk Mutasi Fisik Nyata
+- Pesanan pembelian (`document_status = 'ordered'`) yang barangnya belum diterima **dilarang** dicatat ke `stock_moves` (termasuk `bucket = 'in_transit'`), agar *Movement History* hanya berisi mutasi fisik gudang (`bucket = 'main'` saat *Terima Barang* atau `quarantine` untuk retur).
+- Jika ingin menampilkan proyeksi *"Akan Datang / To be Received"* di katalog produk seperti Zoho Inventory, agregasikan `SUM(quantity - qty_received)` dari `purchase_items` (`document_status = 'ordered'`), sementara jurnal akuntansi tetap berjalan melalui COA `102200 Persediaan Dalam Perjalanan`.

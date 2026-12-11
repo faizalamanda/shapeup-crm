@@ -2,7 +2,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useModalBackHandler } from '@/hooks/useModalBackHandler'
-import { Account, formatIDR, Purchase } from '../lib/purchaseTypes'
+import { Account, formatIDR, getPurchaseBalance, Purchase } from '../lib/purchaseTypes'
+
+export type PaymentSuccessPayload = {
+  purchaseId: string
+  paidCash: number
+  writeOff: number
+  amount_paid: number
+  payment_status: 'unpaid' | 'partial' | 'paid'
+}
 
 type Props = {
   isOpen: boolean
@@ -11,7 +19,7 @@ type Props = {
   businessId: string | null
   today: string
   onClose: () => void
-  onPaid: () => void
+  onPaid: (result: PaymentSuccessPayload) => void
 }
 
 const inputCls =
@@ -26,6 +34,7 @@ export function RecordPaymentModal({ isOpen, purchase, accounts, businessId, tod
   const [writeOffAccountId, setWriteOffAccountId] = useState('')
   const [notes, setNotes] = useState('')
   const [loading, setLoading] = useState(false)
+  const [successInfo, setSuccessInfo] = useState<PaymentSuccessPayload | null>(null)
   const [mounted, setMounted] = useState(false)
   const prevIsOpenRef = useRef(false)
   const isSubmittingRef = useRef(false)
@@ -36,12 +45,13 @@ export function RecordPaymentModal({ isOpen, purchase, accounts, businessId, tod
   // One-time transition guard: reset only on closed → open
   useEffect(() => {
     if (isOpen && !prevIsOpenRef.current && purchase) {
-      setAmount(String(Math.max(0, purchase.grand_total - purchase.amount_paid)))
+      setAmount(String(getPurchaseBalance(purchase)))
       setAccountId('')
       setDate(today)
       setWriteOff('0')
       setWriteOffAccountId('')
       setNotes('')
+      setSuccessInfo(null)
     }
     prevIsOpenRef.current = isOpen
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -49,7 +59,7 @@ export function RecordPaymentModal({ isOpen, purchase, accounts, businessId, tod
 
   if (!isOpen || !purchase || !mounted) return null
 
-  const remaining = purchase.grand_total - purchase.amount_paid
+  const remaining = getPurchaseBalance(purchase)
   const paymentAccounts = accounts.filter(a => a.type === 'ASSET' && a.code.startsWith('101'))
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -68,6 +78,7 @@ export function RecordPaymentModal({ isOpen, purchase, accounts, businessId, tod
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(businessId ? { 'x-business-id': businessId } : {}) },
         body: JSON.stringify({
+          business_id: businessId || undefined,
           amount: amt,
           payment_method_account_id: accountId,
           date,
@@ -76,11 +87,20 @@ export function RecordPaymentModal({ isOpen, purchase, accounts, businessId, tod
           notes: notes.trim() || null
         })
       })
+      const data = await res.json().catch(() => null)
       if (!res.ok) {
-        const err = await res.json().catch(() => null)
-        throw new Error(err?.error || 'Gagal mencatat pembayaran')
+        throw new Error(data?.error || 'Gagal mencatat pembayaran')
       }
-      onPaid()
+      const payload: PaymentSuccessPayload = {
+        purchaseId: purchase.id,
+        paidCash: amt,
+        writeOff: wo,
+        amount_paid: Number(data?.amount_paid ?? purchase.amount_paid + amt + wo),
+        payment_status: data?.payment_status || (purchase.amount_paid + amt + wo >= purchase.grand_total - 0.01 ? 'paid' : 'partial')
+      }
+      // Inject directly into parent UI & cache immediately (0ms, no reload)
+      onPaid(payload)
+      setSuccessInfo(payload)
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : 'Gagal mencatat pembayaran')
     } finally {
@@ -93,92 +113,131 @@ export function RecordPaymentModal({ isOpen, purchase, accounts, businessId, tod
     <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-200">
       <div className="bg-white rounded-lg shadow-lg border border-slate-200 max-w-md w-full overflow-hidden">
         <div className="bg-[#f8fafc] border-b border-slate-200 px-6 py-4 flex justify-between items-center">
-          <h2 className="text-sm font-semibold text-slate-800">Catat Pembayaran</h2>
+          <h2 className="text-sm font-semibold text-slate-800">{successInfo ? 'Pembayaran Tersimpan' : 'Catat Pembayaran'}</h2>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-600 text-sm cursor-pointer" aria-label="Tutup">
             ✕
           </button>
         </div>
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
-          <div className="bg-[#f8fafc] p-3.5 rounded-md border border-slate-200 text-xs text-slate-600 space-y-1.5 tabular-nums">
-            <div className="flex justify-between">
-              <span>No. Pembelian</span>
-              <span className="font-medium text-slate-900">{purchase.purchase_number}</span>
-            </div>
-            <div className="flex justify-between">
-              <span>Total</span>
-              <span className="font-medium text-slate-900">{formatIDR(purchase.grand_total)}</span>
-            </div>
-            <div className="flex justify-between">
-              <span>Sudah Dibayar</span>
-              <span className="font-medium text-emerald-700">{formatIDR(purchase.amount_paid)}</span>
-            </div>
-            <div className="flex justify-between border-t border-slate-200 pt-1.5 text-[13px] font-semibold text-red-600">
-              <span>Sisa Tagihan</span>
-              <span>{formatIDR(remaining)}</span>
-            </div>
-          </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className={labelCls}>Tanggal *</label>
-              <input type="date" required className={inputCls} value={date} onChange={e => setDate(e.target.value)} />
+        {successInfo ? (
+          <div className="p-6 text-center space-y-4">
+            <div className="mx-auto w-11 h-11 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center">
+              <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="m4.5 12.75 6 6 9-13.5" />
+              </svg>
             </div>
             <div>
-              <label className={labelCls}>Kas/Bank *</label>
-              <select required className={inputCls} value={accountId} onChange={e => setAccountId(e.target.value)}>
-                <option value="">-- Pilih --</option>
-                {paymentAccounts.map(a => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
+              <h3 className="text-sm font-semibold text-slate-900">Pembayaran Berhasil Dicatat</h3>
+              <p className="text-xs text-slate-500 mt-1">
+                {purchase.purchase_number} · {formatIDR(successInfo.paidCash)}
+                {successInfo.payment_status === 'paid' ? ' (Lunas)' : ' (Dibayar Sebagian)'}
+              </p>
             </div>
-            <div>
-              <label className={labelCls}>Jumlah (Rp) *</label>
-              <input type="number" required min="1" max={remaining} className={inputCls} value={amount} onChange={e => setAmount(e.target.value)} />
-            </div>
-            <div>
-              <label className={labelCls}>Selisih / Write-off (+/-)</label>
-              <input type="number" className={inputCls} value={writeOff} onChange={e => setWriteOff(e.target.value)} />
-            </div>
-          </div>
-
-          {(parseFloat(writeOff) || 0) !== 0 && (
-            <div>
-              <label className={labelCls}>Akun Write-off *</label>
-              <select required className={inputCls} value={writeOffAccountId} onChange={e => setWriteOffAccountId(e.target.value)}>
-                <option value="">-- Pilih Akun Selisih --</option>
-                {accounts.map(a => (
-                  <option key={a.id} value={a.id}>
-                    ({a.code}) {a.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          <div>
-            <label className={labelCls}>Catatan</label>
-            <textarea rows={2} className={inputCls + ' resize-none'} placeholder="No. referensi transfer, dll." value={notes} onChange={e => setNotes(e.target.value)} />
-          </div>
-
-          <div className="pt-4 border-t border-slate-100 flex justify-end gap-2">
-            <button type="button" onClick={onClose} className="px-4 py-2 border border-slate-200 text-slate-600 font-medium text-[13px] rounded-md hover:bg-slate-50 cursor-pointer">
-              Batal
-            </button>
             <button
-              type="submit"
-              disabled={loading}
-              className="px-4 py-2 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-medium text-[13px] rounded-md shadow-xs disabled:opacity-50 cursor-pointer"
+              type="button"
+              onClick={onClose}
+              className="w-full px-4 py-2 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-medium text-[13px] rounded-md cursor-pointer"
             >
-              {loading ? 'Menyimpan...' : 'Simpan Pembayaran'}
+              Selesai
             </button>
           </div>
-        </form>
+        ) : (
+          <form onSubmit={handleSubmit} className="p-6 space-y-4">
+            <div className="bg-[#f8fafc] p-3.5 rounded-md border border-slate-200 text-xs text-slate-600 space-y-1.5 tabular-nums">
+              <div className="flex justify-between">
+                <span>No. Pembelian</span>
+                <span className="font-medium text-slate-900">{purchase.purchase_number}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Total</span>
+                <span className="font-medium text-slate-900">{formatIDR(purchase.grand_total)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Sudah Dibayar</span>
+                <span className="font-medium text-emerald-700">{formatIDR(purchase.amount_paid)}</span>
+              </div>
+              <div className="flex justify-between border-t border-slate-200 pt-1.5 text-[13px] font-semibold text-red-600">
+                <span>Sisa Tagihan</span>
+                <span>{formatIDR(remaining)}</span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className={labelCls}>Tanggal *</label>
+                <input type="date" required className={inputCls} value={date} onChange={e => setDate(e.target.value)} />
+              </div>
+              <div>
+                <label className={labelCls}>Kas/Bank *</label>
+                <select required className={inputCls} value={accountId} onChange={e => setAccountId(e.target.value)}>
+                  <option value="">-- Pilih --</option>
+                  {paymentAccounts.map(a => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className={labelCls}>Jumlah (Rp) *</label>
+                <input
+                  type="number"
+                  required
+                  min="1"
+                  max={remaining}
+                  className={inputCls + ' text-right tabular-nums'}
+                  value={amount}
+                  onFocus={e => e.currentTarget.select()}
+                  onChange={e => setAmount(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>Selisih / Write-off (+/-)</label>
+                <input
+                  type="number"
+                  className={inputCls + ' text-right tabular-nums'}
+                  value={writeOff}
+                  onFocus={e => e.currentTarget.select()}
+                  onChange={e => setWriteOff(e.target.value)}
+                />
+              </div>
+            </div>
+
+            {(parseFloat(writeOff) || 0) !== 0 && (
+              <div>
+                <label className={labelCls}>Akun Write-off *</label>
+                <select required className={inputCls} value={writeOffAccountId} onChange={e => setWriteOffAccountId(e.target.value)}>
+                  <option value="">-- Pilih Akun Selisih --</option>
+                  {accounts.map(a => (
+                    <option key={a.id} value={a.id}>
+                      ({a.code}) {a.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label className={labelCls}>Catatan</label>
+              <textarea rows={2} className={inputCls + ' resize-none'} placeholder="No. referensi transfer, dll." value={notes} onChange={e => setNotes(e.target.value)} />
+            </div>
+
+            <div className="pt-4 border-t border-slate-100 flex justify-end gap-2">
+              <button type="button" onClick={onClose} className="px-4 py-2 border border-slate-200 text-slate-600 font-medium text-[13px] rounded-md hover:bg-slate-50 cursor-pointer">
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={loading}
+                className="px-4 py-2 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-medium text-[13px] rounded-md shadow-xs disabled:opacity-50 cursor-pointer"
+              >
+                {loading ? 'Menyimpan...' : 'Simpan Pembayaran'}
+              </button>
+            </div>
+          </form>
+        )}
       </div>
     </div>,
     document.body
   )
 }
-

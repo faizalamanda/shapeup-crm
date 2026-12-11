@@ -335,3 +335,8 @@ Di sistem ritel kelas dunia (Shopify Admin & Odoo ERP), pelaporan stok dan stok 
 
 
 
+
+## Zoho Inventory Pattern: Physical Stock (`stock_moves`) vs Projected Incoming Stock
+- **Jangan Catat `stock_moves` untuk PO / Pesanan Belum Diterima:** Pembelian yang baru berstatus `ordered` (*Dipesan*) **TIDAK BOLEH** dimasukkan ke `stock_moves` (termasuk `bucket = 'in_transit'`). *Movement History* (`stock_moves` & `v_stock_moves_ledger`) harus tetap bersih hanya mencatat mutasi fisik gudang nyata (`bucket = 'main'` saat *Terima Barang*, atau `quarantine` untuk retur fisik).
+- **Proyeksi "Akan Datang / Dipesan" (Incoming Stock):** Jika UI produk/inventori membutuhkan informasi jumlah barang yang sedang dipesan dari pemasok (seperti *To be Received* di Zoho Inventory), hitung secara dinamis dari `SUM(quantity - qty_received)` pada `purchase_items` yang `document_status = 'ordered'`, **bukan** dari `stock_moves`.
+- **Akuntansi Tetap Terpisah:** Pengakuan nilai Persediaan Dalam Perjalanan di Buku Besar (`Dr 102200 Persediaan Dalam Perjalanan / Cr 201000 Hutang Usaha`) tetap berjalan di `journal_lines` tanpa mencemari tabel `stock_moves`.

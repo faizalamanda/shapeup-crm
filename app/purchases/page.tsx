@@ -8,13 +8,14 @@ import { getLocalDateString, formatDisplayDate } from '@/lib/timeUtils'
 import { Pagination } from '../components/Pagination'
 import { invalidateAccountingReportCache } from '../accounting/utils'
 import { PurchaseDetailModal } from './components/PurchaseDetailModal'
-import { RecordPaymentModal } from './components/RecordPaymentModal'
-import { ReceiveGoodsModal } from './components/ReceiveGoodsModal'
+import { PaymentSuccessPayload, RecordPaymentModal } from './components/RecordPaymentModal'
+import { ReceiveGoodsModal, ReceiveSuccessPayload } from './components/ReceiveGoodsModal'
 import {
   getCachedPurchasesList,
   getCachedPurchaseSummary,
   setCachedPurchasesList,
-  setCachedPurchaseSummary
+  setCachedPurchaseSummary,
+  upsertPurchaseInCache
 } from './lib/purchaseCache'
 import {
   Account,
@@ -171,9 +172,58 @@ export default function PurchasesPage() {
       .then(({ data }) => data && setAccounts(data))
   }, [activeBizId, bizLoading])
 
-  const silentRefresh = () => {
-    if (activeBizId) invalidateAccountingReportCache(activeBizId)
-    fetchPurchases({ silent: true })
+  const handleInjectReceived = (res: ReceiveSuccessPayload) => {
+    let updatedItem: Purchase | null = null
+    setPurchases(prev =>
+      prev.map(item => {
+        if (item.id !== res.purchaseId) return item
+        updatedItem = { ...item, receipt_status: res.receipt_status }
+        return updatedItem
+      })
+    )
+    if (activeBizId) {
+      invalidateAccountingReportCache(activeBizId)
+      if (updatedItem) upsertPurchaseInCache(activeBizId, updatedItem, true)
+    }
+  }
+
+  const handleInjectPaid = (res: PaymentSuccessPayload) => {
+    const cleared = res.paidCash + res.writeOff
+    let updatedItem: Purchase | null = null
+    let wasOverdue = false
+    let prevRem = 0
+    setPurchases(prev =>
+      prev.map(item => {
+        if (item.id !== res.purchaseId) return item
+        prevRem = getPurchaseBalance(item)
+        wasOverdue = Boolean(item.due_date && item.due_date < today && prevRem > 0)
+        const nextBalance = Math.max(0, prevRem - cleared)
+        updatedItem = {
+          ...item,
+          amount_paid: res.amount_paid,
+          payment_status: res.payment_status,
+          gl_payable_balance: nextBalance
+        }
+        return updatedItem
+      })
+    )
+    setSummary(prev => {
+      if (!prev) return prev
+      const delta = Math.min(prevRem, cleared)
+      const next: PurchaseSummary = {
+        ...prev,
+        totalPayable: Math.max(0, prev.totalPayable - delta),
+        paidThisMonth: prev.paidThisMonth + res.paidCash,
+        overdueAmount: wasOverdue ? Math.max(0, prev.overdueAmount - delta) : prev.overdueAmount,
+        overdueCount: wasOverdue && res.payment_status === 'paid' ? Math.max(0, prev.overdueCount - 1) : prev.overdueCount
+      }
+      if (activeBizId) setCachedPurchaseSummary(activeBizId, next)
+      return next
+    })
+    if (activeBizId) {
+      invalidateAccountingReportCache(activeBizId)
+      if (updatedItem) upsertPurchaseInCache(activeBizId, updatedItem, true)
+    }
   }
 
   const selected = useMemo(() => purchases.find(p => p.id === selectedId) || null, [purchases, selectedId])
@@ -216,10 +266,14 @@ export default function PurchasesPage() {
         throw new Error(err?.error || 'Gagal membatalkan pembelian')
       }
       if (selectedId === p.id) setSelectedId(null)
-      setPurchases(prev =>
-        isDraft ? prev.filter(item => item.id !== p.id) : prev.map(item => (item.id === p.id ? { ...item, document_status: 'void', gl_payable_balance: 0 } : item))
-      )
-      silentRefresh()
+      const nextList = isDraft
+        ? purchases.filter(item => item.id !== p.id)
+        : purchases.map(item => (item.id === p.id ? { ...item, document_status: 'void' as const, gl_payable_balance: 0 } : item))
+      setPurchases(nextList)
+      if (activeBizId) {
+        invalidateAccountingReportCache(activeBizId)
+        setCachedPurchasesList(activeBizId, listCacheKey, nextList, isDraft ? Math.max(0, totalCount - 1) : totalCount)
+      }
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : 'Gagal membatalkan pembelian')
     }
@@ -492,10 +546,7 @@ export default function PurchasesPage() {
         businessId={activeBizId}
         today={today}
         onClose={() => setReceivePurchase(null)}
-        onReceived={() => {
-          setReceivePurchase(null)
-          silentRefresh()
-        }}
+        onReceived={handleInjectReceived}
       />
 
       <RecordPaymentModal
@@ -505,10 +556,7 @@ export default function PurchasesPage() {
         businessId={activeBizId}
         today={today}
         onClose={() => setPayPurchase(null)}
-        onPaid={() => {
-          setPayPurchase(null)
-          silentRefresh()
-        }}
+        onPaid={handleInjectPaid}
       />
 
       {detailModalPurchase && (

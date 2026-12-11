@@ -9,9 +9,9 @@ description: Arsitektur Pembelian Gaya Zoho (3-Dimension Lifecycle), Penerimaan 
 Tabel `public.purchases` memisahkan status menjadi 3 kolom independen:
 1. `document_status` (`'draft' | 'ordered' | 'void'`): Diubah oleh aksi pengguna.
    - `draft` **TIDAK** memposting jurnal atau `stock_moves`.
-   - `ordered` (*Simpan & Pesan*) memposting jurnal `Dr 102200 Persediaan Dalam Perjalanan / Cr 201000 Hutang Usaha` dan `stock_moves(bucket = 'in_transit', type = 'receipt')` sehingga tagihan langsung muncul di Buku Besar & *Movement History* tanpa menambah stok siap jual (`bucket = 'main'`).
+   - `ordered` (*Simpan & Pesan*) memposting jurnal `Dr 102200 Persediaan Dalam Perjalanan / Cr 201000 Hutang Usaha` (+ `105100` jika pajak PKP) agar tagihan langsung muncul di Buku Besar, **tanpa** membuat `stock_moves` (mutasi stok fisik hanya dicatat di `bucket = 'main'` saat Terima Barang).
    - `void` menandakan dokumen dibatalkan (append-only, tanpa `DELETE`).
-2. `receipt_status` (`'none' | 'partial' | 'full'`): Dihitung sistem dari perbandingan `purchase_items.qty_received` vs `quantity`. Saat *Terima Barang*, jurnal mereklasifikasi `Dr 102000 Persediaan Barang / Cr 102200 Persediaan Dalam Perjalanan` dan memindahkan `stock_moves` secara *append-only* dari `bucket = 'in_transit'` (`type = 'transfer'`) ke `bucket = 'main'` (`type = 'receipt'`).
+2. `receipt_status` (`'none' | 'partial' | 'full'`): Dihitung sistem dari perbandingan `purchase_items.qty_received` vs `quantity`. Saat *Terima Barang*, jurnal mereklasifikasi `Dr 102000 Persediaan Barang / Cr 102200 Persediaan Dalam Perjalanan` dan mencatat `stock_moves` langsung ke `bucket = 'main'` (`type = 'receipt'`).
 3. `payment_status` (`'unpaid' | 'partial' | 'paid'`): Dihitung sistem dari `amount_paid` vs `grand_total`.
 
 **Single Source of Truth (`v_purchase_ledger_balances`):**
@@ -28,7 +28,7 @@ Semua mutasi pembelian dieksekusi dalam 1 blok transaksi PostgreSQL (`2026121110
 - `receive_purchase_goods_v1`: Penerimaan barang sebagian/penuh (`purchase_receipts` + `purchase_receipt_items`), jurnal Dr Persediaan/Beban / Cr Hutang Usaha, update WAC, dan `stock_moves` (`bucket = 'main'`).
 - `create_purchase_transaction_v1`: Alur instan *Simpan & Terima Barang* sekaligus (`ordered` + `full`).
 - `pay_purchase_v1`: Pencatatan pembayaran/DP (`is_advance = true` jika `receipt_status = 'none'`). **DILARANG** rollback manual `transactions.delete()` di API Route.
-- `void_purchase_v1`: Hapus fisik **hanya** untuk `draft`; untuk `ordered`, wajib posting jurnal pembalik (gunakan variabel terpisah `v_main_rev_tx_id`, `v_rec_rev_tx_id`, `v_pay_rev_tx_id` agar `purchases.reversal_transaction_id` tidak tertimpa) + `stock_moves` kompensasi negatif (`main` & sisa `in_transit`, append-only).
+- `void_purchase_v1`: Hapus fisik **hanya** untuk `draft`; untuk `ordered`, wajib posting jurnal pembalik (gunakan variabel terpisah `v_main_rev_tx_id`, `v_rec_rev_tx_id`, `v_pay_rev_tx_id` agar `purchases.reversal_transaction_id` tidak tertimpa) + `stock_moves` kompensasi negatif di `bucket = 'main'` (append-only).
 - **Aturan Edit (`PUT /api/purchases`, Audit-Safe Immutability):**
   - `draft`: bebas edit seluruh field (0 jurnal/stok) dan bisa transisi `draft → ordered`.
   - `ordered` (sudah berjurnal): **hanya metadata non-finansial** (`due_date`, `payment_terms`, `supplier_reference`, `notes`, `attachment_url`) yang boleh diubah tanpa menyentuh jurnal/stok/WAC; koreksi barang, qty, harga, pemasok, atau pajak **wajib lewat Void + Duplikat**.
