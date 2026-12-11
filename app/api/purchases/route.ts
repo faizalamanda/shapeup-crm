@@ -206,14 +206,30 @@ export async function POST(req: Request) {
 
     const docMode = typeof body.document_status === 'string' ? body.document_status : 'ordered_and_received'
 
+    const wasManualNumber = typeof body.purchase_number === 'string' && body.purchase_number.trim().length > 0
+    const isDuplicateErr = (msg?: string, code?: string) =>
+      code === '23505' || Boolean(msg && (msg.includes('23505') || msg.includes('purchases_business_id_purchase_number_key') || msg.toLowerCase().includes('duplicate key')))
+
     if (docMode === 'draft' || docMode === 'ordered') {
-      const { data: rpcRes, error: rpcErr } = await supabase.rpc('save_purchase_draft_v1', {
-        payload: {
-          ...prepared.data,
-          document_status: docMode
-        }
+      let { data: rpcRes, error: rpcErr } = await supabase.rpc('save_purchase_draft_v1', {
+        payload: { ...prepared.data, document_status: docMode }
       })
+      if (rpcErr && !wasManualNumber && isDuplicateErr(rpcErr.message, rpcErr.code)) {
+        const retryPayload = { ...prepared.data, purchase_number: `PUR-${Date.now().toString().slice(-6)}`, document_status: docMode }
+        const retry = await supabase.rpc('save_purchase_draft_v1', { payload: retryPayload })
+        rpcRes = retry.data
+        rpcErr = retry.error
+      }
       if (rpcErr) {
+        if (wasManualNumber && isDuplicateErr(rpcErr.message, rpcErr.code)) {
+          return NextResponse.json(
+            {
+              code: 'DUPLICATE_PURCHASE_NUMBER',
+              error: `Nomor pembelian "${prepared.data.purchase_number}" sudah digunakan. Silakan gunakan nomor lain atau kosongkan agar dibuat otomatis.`
+            },
+            { status: 409 }
+          )
+        }
         return NextResponse.json({ error: `Failed to save purchase: ${rpcErr.message}` }, { status: 500 })
       }
       const { data: purchase } = await supabase
@@ -225,11 +241,28 @@ export async function POST(req: Request) {
     }
 
     // Eksekusi Single-Transaction RPC (Zero Tolerance ACID Compliance)
-    const { data: rpcRes, error: rpcErr } = await supabase.rpc('create_purchase_transaction_v1', {
+    let { data: rpcRes, error: rpcErr } = await supabase.rpc('create_purchase_transaction_v1', {
       payload: prepared.data
     })
 
+    if (rpcErr && !wasManualNumber && isDuplicateErr(rpcErr.message, rpcErr.code)) {
+      const retry = await supabase.rpc('create_purchase_transaction_v1', {
+        payload: { ...prepared.data, purchase_number: `PUR-${Date.now().toString().slice(-6)}` }
+      })
+      rpcRes = retry.data
+      rpcErr = retry.error
+    }
+
     if (rpcErr) {
+      if (wasManualNumber && isDuplicateErr(rpcErr.message, rpcErr.code)) {
+        return NextResponse.json(
+          {
+            code: 'DUPLICATE_PURCHASE_NUMBER',
+            error: `Nomor pembelian "${prepared.data.purchase_number}" sudah digunakan. Silakan gunakan nomor lain atau kosongkan agar dibuat otomatis.`
+          },
+          { status: 409 }
+        )
+      }
       console.error(`[Purchases API] RPC Error: ${rpcErr.message}`)
       return NextResponse.json({ error: `Failed to process purchase: ${rpcErr.message}` }, { status: 500 })
     }

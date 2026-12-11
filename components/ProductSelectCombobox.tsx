@@ -1,6 +1,7 @@
 "use client"
 
-import { useState, useEffect, useRef, useMemo } from 'react'
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import { rankProductsByQuery } from '@/lib/productSearchHelper'
 
 export type ProductComboboxItem = {
@@ -52,7 +53,32 @@ export function ProductSelectCombobox({
 }: ProductSelectComboboxProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
+  const [dropdownStyle, setDropdownStyle] = useState<{ top: number; left: number; width: number } | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
+  const dropdownRef = useRef<HTMLDivElement>(null)
+
+  const updatePosition = useCallback(() => {
+    if (!containerRef.current) return
+    const rect = containerRef.current.getBoundingClientRect()
+    const spaceBelow = window.innerHeight - rect.bottom
+    const openUpward = spaceBelow < 240 && rect.top > 240
+    setDropdownStyle({
+      top: openUpward ? Math.max(8, rect.top - 244) : rect.bottom + 4,
+      left: rect.left,
+      width: Math.max(rect.width, 280)
+    })
+  }, [])
+
+  useEffect(() => {
+    if (!isOpen) return
+    updatePosition()
+    window.addEventListener('scroll', updatePosition, true)
+    window.addEventListener('resize', updatePosition)
+    return () => {
+      window.removeEventListener('scroll', updatePosition, true)
+      window.removeEventListener('resize', updatePosition)
+    }
+  }, [isOpen, updatePosition])
 
   // Find stored product match (variant-aware)
   const selectedProduct = products.find(p => {
@@ -73,7 +99,12 @@ export function ProductSelectCombobox({
   // Close dropdown on outside click & reset search query if no product selected
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(target) &&
+        (!dropdownRef.current || !dropdownRef.current.contains(target))
+      ) {
         setIsOpen(false)
         setSearchQuery('')
         // Strict-select mode: if no valid product is linked (no ID) and custom names
@@ -158,9 +189,13 @@ export function ProductSelectCombobox({
         </div>
       </div>
 
-      {/* Dropdown list */}
-      {isOpen && !disabled && (
-        <div className="absolute left-0 right-0 mt-1 max-h-56 overflow-y-auto bg-white border border-gray-200 rounded-lg shadow-lg z-50 divide-y divide-gray-100 animate-in fade-in zoom-in-95 duration-100">
+      {/* Dropdown list via Portal so table overflow-x-auto never clips it */}
+      {isOpen && !disabled && dropdownStyle && typeof document !== 'undefined' && createPortal(
+        <div
+          ref={dropdownRef}
+          style={{ position: 'fixed', top: dropdownStyle.top, left: dropdownStyle.left, width: dropdownStyle.width, zIndex: 9999 }}
+          className="max-h-60 overflow-y-auto bg-white border border-gray-200 rounded-lg shadow-xl divide-y divide-gray-100 animate-in fade-in zoom-in-95 duration-100"
+        >
           {visibleProducts.length > 0 ? (
             <>
               {visibleProducts.map(p => {
@@ -240,7 +275,8 @@ export function ProductSelectCombobox({
               ➕ {searchQuery.trim() ? `Tambah "${searchQuery.trim()}" sebagai Produk Baru` : 'Tambah Produk Baru'}
             </button>
           )}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   )

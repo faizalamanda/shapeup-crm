@@ -88,12 +88,33 @@ export async function preparePurchaseLedgerData(
   | { ok: true; data: PreparedPurchaseLedger }
   | { ok: false; error: string; status: number }
 > {
-  const purchaseNumber = typeof input.purchase_number === 'string' ? input.purchase_number.trim() : ''
+  let purchaseNumber = typeof input.purchase_number === 'string' ? input.purchase_number.trim() : ''
   const dateStr = typeof input.date === 'string' ? input.date.trim() : ''
   const rawItems = Array.isArray(input.items) ? input.items : []
 
-  if (!purchaseNumber || !dateStr || rawItems.length === 0) {
+  if (!dateStr || rawItems.length === 0) {
     return { ok: false, error: 'Missing required fields', status: 400 }
+  }
+
+  // Auto-generate collision-free purchase number when left blank
+  if (!purchaseNumber) {
+    const { data: recentRows } = await supabase
+      .from('purchases')
+      .select('purchase_number')
+      .eq('business_id', businessId)
+      .ilike('purchase_number', 'PUR-%')
+      .order('created_at', { ascending: false })
+      .limit(50)
+
+    let maxSeq = 0
+    for (const r of recentRows || []) {
+      const m = /^PUR-(\d+)$/i.exec(String(r.purchase_number || '').trim())
+      if (m) {
+        const n = parseInt(m[1], 10)
+        if (Number.isFinite(n) && n > maxSeq && n < 10000000) maxSeq = n
+      }
+    }
+    purchaseNumber = `PUR-${String(maxSeq + 1).padStart(5, '0')}`
   }
 
   const sanitizedItems: PurchaseItemInput[] = rawItems.map((raw: Record<string, unknown>) => ({

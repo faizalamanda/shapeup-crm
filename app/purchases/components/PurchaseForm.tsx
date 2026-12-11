@@ -1,6 +1,7 @@
 "use client"
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { createPortal } from 'react-dom'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { PageLayout } from '@/components/ui/PageLayout'
@@ -39,6 +40,7 @@ type Product = {
 }
 
 type ComboProduct = ProductComboboxItem & { type?: 'physical' | 'service' }
+type SaveMode = 'draft' | 'ordered' | 'ordered_and_received'
 
 const emptyItem = (): PurchaseItem => ({ name: '', quantity: 1, price: 0, is_physical: true })
 
@@ -65,6 +67,8 @@ export function PurchaseForm({ purchaseId }: Props) {
   const [saving, setSaving] = useState(false)
   const [mounted, setMounted] = useState(false)
   const [showSuccess, setShowSuccess] = useState(false)
+  const [duplicateModalMsg, setDuplicateModalMsg] = useState<string | null>(null)
+  const [pendingSaveMode, setPendingSaveMode] = useState<SaveMode>('ordered_and_received')
   const [lockedReason, setLockedReason] = useState('')
 
   // Form state
@@ -80,6 +84,7 @@ export function PurchaseForm({ purchaseId }: Props) {
   const [items, setItems] = useState<PurchaseItem[]>([emptyItem()])
   const [discount, setDiscount] = useState('0')
   const [fees, setFees] = useState('0')
+  const [recordInitialPayment, setRecordInitialPayment] = useState(false)
   const [amountPaid, setAmountPaid] = useState('0')
   const [paymentAccountId, setPaymentAccountId] = useState('')
   const [attachmentUrl, setAttachmentUrl] = useState('')
@@ -90,18 +95,20 @@ export function PurchaseForm({ purchaseId }: Props) {
   const [uploadProgress, setUploadProgress] = useState('')
   const [compressing, setCompressing] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const numberInputRef = useRef<HTMLInputElement>(null)
   const isSubmittingRef = useRef(false)
 
   const [isQuickAddSupplierOpen, setIsQuickAddSupplierOpen] = useState(false)
   const [quickAddSupplierQuery, setQuickAddSupplierQuery] = useState('')
 
   useModalBackHandler(showSuccess, () => setShowSuccess(false))
+  useModalBackHandler(Boolean(duplicateModalMsg), () => setDuplicateModalMsg(null))
 
   useEffect(() => setMounted(true), [])
 
   const resetForCreate = useCallback(() => {
     setSupplierId('')
-    setPurchaseNumber(`PUR-${Date.now().toString().slice(-6)}`)
+    setPurchaseNumber('')
     setSupplierReference('')
     setNotes('')
     setDate(todayStr)
@@ -110,6 +117,7 @@ export function PurchaseForm({ purchaseId }: Props) {
     setItems([emptyItem()])
     setDiscount('0')
     setFees('0')
+    setRecordInitialPayment(false)
     setAmountPaid('0')
     setPaymentAccountId('')
     setAttachmentUrl('')
@@ -119,7 +127,6 @@ export function PurchaseForm({ purchaseId }: Props) {
     setUploadProgress('')
   }, [todayStr])
 
-  // Initialize create form (+ duplicate payload from localStorage)
   useEffect(() => {
     if (isEdit) return
     resetForCreate()
@@ -143,7 +150,6 @@ export function PurchaseForm({ purchaseId }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isEdit])
 
-  // Load existing purchase for edit (fires immediately; API reads auth from cookie)
   useEffect(() => {
     if (!purchaseId) return
     let cancelled = false
@@ -188,7 +194,6 @@ export function PurchaseForm({ purchaseId }: Props) {
     }
   }, [purchaseId])
 
-  // Lookups: suppliers, products (chunked), accounts, taxes
   useEffect(() => {
     if (bizLoading || !activeBizId) return
     let cancelled = false
@@ -260,7 +265,6 @@ export function PurchaseForm({ purchaseId }: Props) {
 
   const paymentAccounts = useMemo(() => accounts.filter(a => a.type === 'ASSET' && a.code.startsWith('101')), [accounts])
 
-  // Payment terms → auto due date
   const applyTerm = (term: PaymentTerm, baseDate: string) => {
     setPaymentTerm(term)
     const def = PAYMENT_TERMS.find(t => t.key === term)
@@ -304,7 +308,6 @@ export function PurchaseForm({ purchaseId }: Props) {
             }
           : it
       )
-      // Spreadsheet feel: auto-append a blank row when the last row gets a product
       if (idx === prev.length - 1) next.push(emptyItem())
       return next
     })
@@ -312,7 +315,6 @@ export function PurchaseForm({ purchaseId }: Props) {
 
   const removeItem = (idx: number) => setItems(prev => (prev.length === 1 ? prev : prev.filter((_, i) => i !== idx)))
 
-  // Attachment upload with compression
   const compressImage = (file: File): Promise<Blob> =>
     new Promise((resolve, reject) => {
       const reader = new FileReader()
@@ -372,10 +374,9 @@ export function PurchaseForm({ purchaseId }: Props) {
     }
   }
 
-  const submitWithMode = async (docMode: 'draft' | 'ordered' | 'ordered_and_received') => {
+  const submitWithMode = async (docMode: SaveMode, overrideNumber?: string) => {
     if (isSubmittingRef.current || lockedReason) return
 
-    // Ignore trailing blank rows produced by spreadsheet auto-append
     const filled = items.filter(i => i.product_id || i.name.trim())
     if (filled.length === 0) {
       alert('Tambahkan minimal 1 barang pembelian.')
@@ -394,7 +395,7 @@ export function PurchaseForm({ purchaseId }: Props) {
       alert('Total potongan pajak tidak boleh melebihi total tagihan pembelian!')
       return
     }
-    const paid = docMode === 'ordered_and_received' ? (parseFloat(amountPaid) || 0) : 0
+    const paid = docMode === 'ordered_and_received' && recordInitialPayment ? parseFloat(amountPaid) || 0 : 0
     if (!isEdit && paid > 0 && !paymentAccountId) {
       alert('Pilih Kas/Bank untuk uang muka/pembayaran awal!')
       return
@@ -404,13 +405,16 @@ export function PurchaseForm({ purchaseId }: Props) {
       return
     }
 
+    const effectiveNumber = overrideNumber !== undefined ? overrideNumber : purchaseNumber.trim()
+
+    setPendingSaveMode(docMode)
     isSubmittingRef.current = true
     setSaving(true)
     try {
       const payload = {
         business_id: activeBizId || undefined,
         supplier_id: supplierId || null,
-        purchase_number: purchaseNumber.trim(),
+        purchase_number: effectiveNumber,
         supplier_reference: supplierReference.trim() || null,
         payment_terms: paymentTerm,
         notes: notes.trim() || null,
@@ -441,6 +445,10 @@ export function PurchaseForm({ purchaseId }: Props) {
       })
       if (!res.ok) {
         const errData = await res.json().catch(() => null)
+        if (res.status === 409 || errData?.code === 'DUPLICATE_PURCHASE_NUMBER') {
+          setDuplicateModalMsg(errData?.error || `Nomor pembelian "${effectiveNumber}" sudah digunakan.`)
+          return
+        }
         throw new Error(errData?.error || 'Gagal menyimpan pembelian')
       }
       if (activeBizId) invalidateAccountingReportCache(activeBizId)
@@ -465,24 +473,32 @@ export function PurchaseForm({ purchaseId }: Props) {
 
   const disabled = Boolean(lockedReason)
 
+  const breadcrumb = (
+    <nav className="flex items-center gap-1.5 text-xs text-slate-500">
+      <Link href="/purchases" className="text-blue-600 hover:underline font-medium">
+        Pembelian
+      </Link>
+      <span>/</span>
+      <span>{isEdit ? purchaseNumber || 'Edit' : 'Baru'}</span>
+    </nav>
+  )
+
   if (loadingPurchase) {
     return (
-      <PageLayout title="Edit Pembelian" width="full">
-        <div className="bg-white border border-gray-200 rounded-xl p-8 text-center text-xs font-bold text-gray-400 uppercase tracking-widest">
-          Memuat data pembelian...
-        </div>
+      <PageLayout title="Edit Pembelian" eyebrow={breadcrumb} width="lg" mobileBackFallback="/purchases">
+        <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-xs text-slate-400">Memuat data pembelian...</div>
       </PageLayout>
     )
   }
 
   if (loadError) {
     return (
-      <PageLayout title="Edit Pembelian" width="full">
-        <div className="bg-red-50 border border-red-200 rounded-xl p-6 text-sm text-red-700 font-semibold">
+      <PageLayout title="Edit Pembelian" eyebrow={breadcrumb} width="lg" mobileBackFallback="/purchases">
+        <div className="bg-red-50 border border-red-200 rounded-lg p-6 text-sm text-red-700 font-medium">
           {loadError}
-          <button onClick={() => router.push('/purchases')} className="ml-3 underline cursor-pointer">
+          <Link href="/purchases" className="ml-3 underline">
             Kembali ke daftar
-          </button>
+          </Link>
         </div>
       </PageLayout>
     )
@@ -490,268 +506,295 @@ export function PurchaseForm({ purchaseId }: Props) {
 
   return (
     <PageLayout
-      title={isEdit ? `Edit Pembelian ${purchaseNumber}` : 'Pembelian Baru'}
-      description="Catat pembelian barang dari pemasok. Stok & jurnal hutang diperbarui otomatis saat disimpan."
-      width="full"
+      title={isEdit ? `Edit ${purchaseNumber}` : 'Pembelian Baru'}
+      eyebrow={breadcrumb}
+      width="lg"
+      mobileBackFallback="/purchases"
     >
       <form onSubmit={handleSubmit} className="space-y-5 pb-24">
         {lockedReason && (
           <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-xs font-medium text-amber-800">{lockedReason}</div>
         )}
 
-        <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_360px] gap-5 items-start">
-          {/* LEFT: header + item grid */}
-          <div className="space-y-5 min-w-0">
-            <section className="bg-white border border-slate-200 rounded-lg p-5">
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                <div className="lg:col-span-2">
-                  <div className="flex justify-between items-center mb-1.5">
-                    <label className={labelCls + ' !mb-0'}>Pemasok</label>
-                    {!disabled && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setQuickAddSupplierQuery('')
-                          setIsQuickAddSupplierOpen(true)
-                        }}
-                        className="text-xs font-medium text-blue-600 hover:text-blue-700 cursor-pointer"
-                      >
-                        + Pemasok Baru
-                      </button>
-                    )}
-                  </div>
-                  <SupplierSelectCombobox
-                    suppliers={suppliers}
-                    selectedSupplierId={supplierId}
-                    onSelectSupplier={id => setSupplierId(id)}
-                    onAddNewSupplier={q => {
-                      setQuickAddSupplierQuery(q || '')
-                      setIsQuickAddSupplierOpen(true)
-                    }}
-                    placeholder="Cari & pilih pemasok..."
-                  />
-                </div>
-                <div>
-                  <label className={labelCls}>No. Pembelian *</label>
-                  <input type="text" required disabled={disabled} className={inputCls} value={purchaseNumber} onChange={e => setPurchaseNumber(e.target.value)} />
-                </div>
-                <div>
-                  <label className={labelCls}>Tanggal Pembelian *</label>
-                  <input
-                    type="date"
-                    required
-                    disabled={disabled}
-                    className={inputCls}
-                    value={date}
-                    onChange={e => {
-                      setDate(e.target.value)
-                      if (paymentTerm !== 'custom') applyTerm(paymentTerm, e.target.value)
-                    }}
-                  />
-                </div>
-                <div>
-                  <label className={labelCls}>Termin Pembayaran</label>
-                  <select disabled={disabled} className={inputCls} value={paymentTerm} onChange={e => applyTerm(e.target.value as PaymentTerm, date)}>
-                    {PAYMENT_TERMS.map(t => (
-                      <option key={t.key} value={t.key}>
-                        {t.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className={labelCls}>Jatuh Tempo</label>
-                  <input
-                    type="date"
-                    disabled={disabled}
-                    className={inputCls}
-                    value={dueDate}
-                    onChange={e => {
-                      setDueDate(e.target.value)
-                      setPaymentTerm('custom')
-                    }}
-                  />
-                </div>
-                <div>
-                  <label className={labelCls}>Ref. Pemasok (No. Faktur/SJ)</label>
-                  <input
-                    type="text"
-                    disabled={disabled}
-                    placeholder="Opsional..."
-                    className={inputCls}
-                    value={supplierReference}
-                    onChange={e => setSupplierReference(e.target.value)}
-                  />
-                </div>
-                <div className="md:col-span-2">
-                  <label className={labelCls}>Catatan Internal</label>
-                  <input
-                    type="text"
-                    disabled={disabled}
-                    placeholder="Catatan pengiriman, syarat, dll..."
-                    className={inputCls}
-                    value={notes}
-                    onChange={e => setNotes(e.target.value)}
-                  />
-                </div>
-              </div>
-            </section>
-
-            {/* Item grid */}
-            <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-              <div className="px-5 py-3 border-b border-slate-200 bg-[#f8fafc] flex justify-between items-center">
-                <h3 className="text-xs font-semibold text-slate-700">Rincian Barang</h3>
-                <span className="text-[11px] text-slate-400">Baris baru ditambahkan otomatis</span>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse min-w-[720px]">
-                  <thead>
-                    <tr className="bg-[#f8fafc] border-b border-slate-200 text-[11.5px] font-medium text-slate-500">
-                      <th className="py-2.5 px-3 w-10">#</th>
-                      <th className="py-2.5 px-3">Produk</th>
-                      <th className="py-2.5 px-3 w-20 text-center">Fisik</th>
-                      <th className="py-2.5 px-3 w-24 text-right">Qty</th>
-                      <th className="py-2.5 px-3 w-36 text-right">Harga Satuan</th>
-                      <th className="py-2.5 px-3 w-36 text-right">Jumlah</th>
-                      <th className="py-2.5 px-3 w-10" />
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-[13px]">
-                    {items.map((item, idx) => (
-                      <tr key={idx} className="align-middle hover:bg-slate-50/60">
-                        <td className="p-3 text-slate-400 tabular-nums">{idx + 1}</td>
-                        <td className="p-2">
-                          <ProductSelectCombobox
-                            products={comboboxProducts}
-                            selectedProductId={item.product_id || null}
-                            selectedVariantId={item.variant_id || null}
-                            selectedProductName={item.name}
-                            showCostPrice
-                            placeholder="Ketik nama / SKU produk..."
-                            onSelectProduct={p => selectProduct(idx, p as ComboProduct)}
-                            onClearProduct={() => selectProduct(idx, null)}
-                          />
-                        </td>
-                        <td className="p-2 text-center">
-                          <input
-                            type="checkbox"
-                            disabled={disabled}
-                            checked={item.is_physical}
-                            onChange={e => updateItem(idx, { is_physical: e.target.checked })}
-                            className="rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                          />
-                        </td>
-                        <td className="p-2">
-                          <input
-                            type="number"
-                            min="1"
-                            disabled={disabled}
-                            className={inputCls + ' text-right tabular-nums'}
-                            value={item.quantity}
-                            onChange={e => updateItem(idx, { quantity: parseInt(e.target.value) || 0 })}
-                          />
-                        </td>
-                        <td className="p-2">
-                          <input
-                            type="number"
-                            min="0"
-                            disabled={disabled}
-                            className={inputCls + ' text-right tabular-nums'}
-                            value={item.price}
-                            onChange={e => updateItem(idx, { price: parseFloat(e.target.value) || 0 })}
-                          />
-                        </td>
-                        <td className="p-3 text-right font-medium text-slate-900 tabular-nums whitespace-nowrap">{formatIDR(item.quantity * item.price)}</td>
-                        <td className="p-2 text-center">
-                          <button
-                            type="button"
-                            onClick={() => removeItem(idx)}
-                            disabled={disabled || items.length === 1}
-                            className="text-red-500 hover:text-red-700 text-xs font-bold px-1.5 py-1 disabled:opacity-30 cursor-pointer"
-                            aria-label="Hapus baris"
-                          >
-                            ✕
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              {!disabled && (
-                <div className="px-5 py-3 border-t border-slate-100 bg-[#f8fafc]">
+        {/* 1. Header fields (1-column Zoho sheet) */}
+        <section className="bg-white border border-slate-200 rounded-lg p-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="lg:col-span-2">
+              <div className="flex justify-between items-center mb-1.5">
+                <label className={labelCls + ' !mb-0'}>Pemasok</label>
+                {!disabled && (
                   <button
                     type="button"
-                    onClick={() => setItems(prev => [...prev, emptyItem()])}
+                    onClick={() => {
+                      setQuickAddSupplierQuery('')
+                      setIsQuickAddSupplierOpen(true)
+                    }}
                     className="text-xs font-medium text-blue-600 hover:text-blue-700 cursor-pointer"
                   >
-                    + Tambah Baris
+                    + Pemasok Baru
                   </button>
-                </div>
-              )}
-            </section>
-
-            {/* Attachment */}
-            <section className="bg-white border border-slate-200 rounded-lg p-5">
-              <label className={labelCls + ' flex justify-between'}>
-                <span>Nota Pembelian / Surat Jalan</span>
-                <span className="text-[11px] text-slate-400 font-normal">(Otomatis dikompres)</span>
-              </label>
-              <div className="flex gap-2 items-center">
-                <input type="file" accept="image/*,application/pdf" ref={fileInputRef} onChange={handleFileChange} className="hidden" />
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={compressing || disabled}
-                  className="px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 font-medium text-xs rounded-md transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  {compressing ? 'Mengolah...' : 'Pilih Lampiran'}
-                </button>
-                {attachmentUrl && (
-                  <a
-                    href={attachmentUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-xs font-medium text-blue-600 hover:underline"
-                  >
-                    Lihat lampiran
-                  </a>
                 )}
               </div>
-              {uploadProgress && <p className="text-[11px] text-slate-500 mt-1.5">{uploadProgress}</p>}
+              <SupplierSelectCombobox
+                suppliers={suppliers}
+                selectedSupplierId={supplierId}
+                onSelectSupplier={id => setSupplierId(id)}
+                onAddNewSupplier={q => {
+                  setQuickAddSupplierQuery(q || '')
+                  setIsQuickAddSupplierOpen(true)
+                }}
+                placeholder="Cari & pilih pemasok..."
+              />
+            </div>
+            <div>
+              <label className={labelCls}>
+                No. Pembelian <span className="text-slate-400 font-normal">(opsional)</span>
+              </label>
+              <input
+                ref={numberInputRef}
+                type="text"
+                disabled={disabled}
+                placeholder="Otomatis saat disimpan"
+                className={inputCls}
+                value={purchaseNumber}
+                onChange={e => setPurchaseNumber(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>Tanggal Pembelian *</label>
+              <input
+                type="date"
+                required
+                disabled={disabled}
+                className={inputCls}
+                value={date}
+                onChange={e => {
+                  setDate(e.target.value)
+                  if (paymentTerm !== 'custom') applyTerm(paymentTerm, e.target.value)
+                }}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>Termin Pembayaran</label>
+              <select disabled={disabled} className={inputCls} value={paymentTerm} onChange={e => applyTerm(e.target.value as PaymentTerm, date)}>
+                {PAYMENT_TERMS.map(t => (
+                  <option key={t.key} value={t.key}>
+                    {t.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className={labelCls}>Jatuh Tempo</label>
+              <input
+                type="date"
+                disabled={disabled}
+                className={inputCls}
+                value={dueDate}
+                onChange={e => {
+                  setDueDate(e.target.value)
+                  setPaymentTerm('custom')
+                }}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>Ref. Pemasok (No. Faktur/SJ)</label>
+              <input
+                type="text"
+                disabled={disabled}
+                placeholder="Opsional..."
+                className={inputCls}
+                value={supplierReference}
+                onChange={e => setSupplierReference(e.target.value)}
+              />
+            </div>
+          </div>
+        </section>
+
+        {/* 2. Full-width Spreadsheet Item Grid */}
+        <section className="bg-white border border-slate-200 rounded-lg">
+          <div className="px-5 py-3 border-b border-slate-200 bg-[#f8fafc] rounded-t-lg flex justify-between items-center">
+            <h3 className="text-xs font-semibold text-slate-700">Rincian Barang</h3>
+            <span className="text-[11px] text-slate-400">Baris baru ditambahkan otomatis</span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse min-w-[720px]">
+              <thead>
+                <tr className="bg-[#f8fafc] border-b border-slate-200 text-[11.5px] font-medium text-slate-500">
+                  <th className="py-2.5 px-3 w-10">#</th>
+                  <th className="py-2.5 px-3">Produk</th>
+                  <th className="py-2.5 px-3 w-20 text-center">Fisik</th>
+                  <th className="py-2.5 px-3 w-28 text-right">Qty</th>
+                  <th className="py-2.5 px-3 w-40 text-right">Harga Satuan</th>
+                  <th className="py-2.5 px-3 w-40 text-right">Jumlah</th>
+                  <th className="py-2.5 px-3 w-10" />
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-[13px]">
+                {items.map((item, idx) => (
+                  <tr key={idx} className="align-middle hover:bg-slate-50/60">
+                    <td className="p-3 text-slate-400 tabular-nums">{idx + 1}</td>
+                    <td className="p-2">
+                      <ProductSelectCombobox
+                        products={comboboxProducts}
+                        selectedProductId={item.product_id || null}
+                        selectedVariantId={item.variant_id || null}
+                        selectedProductName={item.name}
+                        showCostPrice
+                        placeholder="Ketik nama / SKU produk..."
+                        onSelectProduct={p => selectProduct(idx, p as ComboProduct)}
+                        onClearProduct={() => selectProduct(idx, null)}
+                      />
+                    </td>
+                    <td className="p-2 text-center">
+                      <input
+                        type="checkbox"
+                        disabled={disabled}
+                        checked={item.is_physical}
+                        onChange={e => updateItem(idx, { is_physical: e.target.checked })}
+                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                      />
+                    </td>
+                    <td className="p-2">
+                      <input
+                        type="number"
+                        min="1"
+                        disabled={disabled}
+                        className={inputCls + ' text-right tabular-nums'}
+                        value={item.quantity}
+                        onFocus={e => e.currentTarget.select()}
+                        onChange={e => updateItem(idx, { quantity: parseInt(e.target.value) || 0 })}
+                      />
+                    </td>
+                    <td className="p-2">
+                      <input
+                        type="number"
+                        min="0"
+                        disabled={disabled}
+                        className={inputCls + ' text-right tabular-nums'}
+                        value={item.price}
+                        onFocus={e => e.currentTarget.select()}
+                        onChange={e => updateItem(idx, { price: parseFloat(e.target.value) || 0 })}
+                      />
+                    </td>
+                    <td className="p-3 text-right font-medium text-slate-900 tabular-nums whitespace-nowrap">{formatIDR(item.quantity * item.price)}</td>
+                    <td className="p-2 text-center">
+                      <button
+                        type="button"
+                        onClick={() => removeItem(idx)}
+                        disabled={disabled || items.length === 1}
+                        className="text-red-500 hover:text-red-700 text-xs font-medium px-1.5 py-1 disabled:opacity-30 cursor-pointer"
+                        aria-label="Hapus baris"
+                      >
+                        ✕
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {!disabled && (
+            <div className="px-5 py-3 border-t border-slate-100 bg-[#f8fafc] rounded-b-lg">
+              <button
+                type="button"
+                onClick={() => setItems(prev => [...prev, emptyItem()])}
+                className="text-xs font-medium text-blue-600 hover:text-blue-700 cursor-pointer"
+              >
+                + Tambah Baris
+              </button>
+            </div>
+          )}
+        </section>
+
+        {/* 3. Bottom 2-column split (Notes/Tax/Attachment on left, Totals & Initial Payment on right) */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+          {/* Left: Notes, Attachment, Wide Tax Controls */}
+          <div className="space-y-4">
+            <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+              <div>
+                <label className={labelCls}>Catatan Internal</label>
+                <textarea
+                  rows={2}
+                  disabled={disabled}
+                  placeholder="Catatan pengiriman, syarat pembayaran, dll..."
+                  className={inputCls + ' resize-none'}
+                  value={notes}
+                  onChange={e => setNotes(e.target.value)}
+                />
+              </div>
+
+              <div>
+                <label className={labelCls + ' flex justify-between'}>
+                  <span>Nota Pembelian / Surat Jalan</span>
+                  <span className="text-[11px] text-slate-400 font-normal">(Otomatis dikompres)</span>
+                </label>
+                <div className="flex gap-2 items-center">
+                  <input type="file" accept="image/*,application/pdf" ref={fileInputRef} onChange={handleFileChange} className="hidden" />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={compressing || disabled}
+                    className="px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 font-medium text-xs rounded-md transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {compressing ? 'Mengolah...' : 'Pilih Lampiran'}
+                  </button>
+                  {attachmentUrl && (
+                    <a href={attachmentUrl} target="_blank" rel="noopener noreferrer" className="text-xs font-medium text-blue-600 hover:underline">
+                      Lihat lampiran
+                    </a>
+                  )}
+                </div>
+                {uploadProgress && <p className="text-[11px] text-slate-500 mt-1.5">{uploadProgress}</p>}
+              </div>
             </section>
+
+            {activeBizId && !disabled && (
+              <PurchaseTaxControls
+                businessId={activeBizId}
+                availableTaxes={availableTaxes}
+                selectedTaxIds={taxIds}
+                taxMode={taxMode}
+                taxCreditable={taxCreditable}
+                taxCalc={taxCalc}
+                contextLabel="Pembelian"
+                onChangeSelectedTaxIds={setTaxIds}
+                onChangeTaxMode={setTaxMode}
+                onChangeTaxCreditable={setTaxCreditable}
+                onTaxCreated={t => setAvailableTaxes(prev => [...prev, t])}
+              />
+            )}
           </div>
 
-          {/* RIGHT: sticky totals panel */}
-          <aside className="xl:sticky xl:top-4 space-y-4">
+          {/* Right: Totals & Clean Initial Payment Toggle */}
+          <div className="space-y-4">
             <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-              <h3 className="text-xs font-semibold text-slate-700">Ringkasan</h3>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className={labelCls}>Diskon (Rp)</label>
-                  <input type="number" min="0" disabled={disabled} className={inputCls} value={discount} onChange={e => setDiscount(e.target.value)} />
+                  <input
+                    type="number"
+                    min="0"
+                    disabled={disabled}
+                    className={inputCls + ' text-right tabular-nums'}
+                    value={discount}
+                    onFocus={e => e.currentTarget.select()}
+                    onChange={e => setDiscount(e.target.value)}
+                  />
                 </div>
                 <div>
-                  <label className={labelCls}>Ongkir / Lainnya</label>
-                  <input type="number" min="0" disabled={disabled} className={inputCls} value={fees} onChange={e => setFees(e.target.value)} />
+                  <label className={labelCls}>Biaya Ongkir / Lainnya</label>
+                  <input
+                    type="number"
+                    min="0"
+                    disabled={disabled}
+                    className={inputCls + ' text-right tabular-nums'}
+                    value={fees}
+                    onFocus={e => e.currentTarget.select()}
+                    onChange={e => setFees(e.target.value)}
+                  />
                 </div>
               </div>
-
-              {activeBizId && !disabled && (
-                <PurchaseTaxControls
-                  businessId={activeBizId}
-                  availableTaxes={availableTaxes}
-                  selectedTaxIds={taxIds}
-                  taxMode={taxMode}
-                  taxCreditable={taxCreditable}
-                  taxCalc={taxCalc}
-                  contextLabel="Pembelian"
-                  onChangeSelectedTaxIds={setTaxIds}
-                  onChangeTaxMode={setTaxMode}
-                  onChangeTaxCreditable={setTaxCreditable}
-                  onTaxCreated={t => setAvailableTaxes(prev => [...prev, t])}
-                />
-              )}
 
               <div className="bg-[#f8fafc] p-4 rounded-md border border-slate-200 space-y-2 text-[13px] tabular-nums">
                 <div className="flex justify-between text-slate-500">
@@ -782,38 +825,74 @@ export function PurchaseForm({ purchaseId }: Props) {
                     <span>+{formatIDR(parseFloat(fees))}</span>
                   </div>
                 )}
-                <div className="flex justify-between text-sm text-slate-900 font-semibold pt-2 border-t border-slate-200">
+                <div className="flex justify-between text-base text-slate-900 font-semibold pt-2 border-t border-slate-200">
                   <span>Total</span>
                   <span>{formatIDR(grandTotal)}</span>
                 </div>
               </div>
-            </section>
 
-            {!isEdit && (
-              <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-                <h3 className="text-xs font-semibold text-slate-700">Pembayaran Awal (Opsional)</h3>
-                <div>
-                  <label className={labelCls}>Uang Muka / Dibayar (Rp)</label>
-                  <input type="number" min="0" max={grandTotal} className={inputCls + ' tabular-nums'} value={amountPaid} onChange={e => setAmountPaid(e.target.value)} />
+              {!isEdit && (
+                <div className="pt-2 border-t border-slate-100 space-y-3">
+                  <label className="flex items-center gap-2 text-[13px] font-medium text-slate-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={recordInitialPayment}
+                      onChange={e => {
+                        const checked = e.target.checked
+                        setRecordInitialPayment(checked)
+                        if (checked && (parseFloat(amountPaid) || 0) <= 0 && grandTotal > 0) {
+                          setAmountPaid(String(grandTotal))
+                        }
+                      }}
+                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                    />
+                    <span>Catat pembayaran awal / uang muka sekarang</span>
+                  </label>
+
+                  {recordInitialPayment && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 bg-[#f8fafc] border border-slate-200 rounded-md">
+                      <div>
+                        <div className="flex justify-between items-center mb-1.5">
+                          <label className={labelCls + ' !mb-0'}>Jumlah Dibayar (Rp)</label>
+                          <button
+                            type="button"
+                            onClick={() => setAmountPaid(String(grandTotal))}
+                            className="text-[11px] font-medium text-blue-600 hover:underline cursor-pointer"
+                          >
+                            Lunas
+                          </button>
+                        </div>
+                        <input
+                          type="number"
+                          min="0"
+                          max={grandTotal}
+                          className={inputCls + ' text-right tabular-nums'}
+                          value={amountPaid}
+                          onFocus={e => e.currentTarget.select()}
+                          onChange={e => setAmountPaid(e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls}>Dibayar dari (Kas/Bank) *</label>
+                        <select className={inputCls} value={paymentAccountId} onChange={e => setPaymentAccountId(e.target.value)}>
+                          <option value="">-- Pilih Kas/Bank --</option>
+                          {paymentAccounts.map(a => (
+                            <option key={a.id} value={a.id}>
+                              {a.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-2 flex justify-between text-xs font-semibold text-red-600 pt-1.5 border-t border-slate-200 tabular-nums">
+                        <span>Sisa Tagihan</span>
+                        <span>{formatIDR(Math.max(0, grandTotal - (parseFloat(amountPaid) || 0)))}</span>
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <div>
-                  <label className={labelCls}>Dibayar dari (Kas/Bank)</label>
-                  <select className={inputCls} value={paymentAccountId} onChange={e => setPaymentAccountId(e.target.value)} disabled={(parseFloat(amountPaid) || 0) <= 0}>
-                    <option value="">-- Pilih Kas/Bank --</option>
-                    {paymentAccounts.map(a => (
-                      <option key={a.id} value={a.id}>
-                        {a.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="flex justify-between text-xs font-semibold text-red-600 pt-2 border-t border-slate-100 tabular-nums">
-                  <span>Sisa Tagihan</span>
-                  <span>{formatIDR(Math.max(0, grandTotal - (parseFloat(amountPaid) || 0)))}</span>
-                </div>
-              </section>
-            )}
-          </aside>
+              )}
+            </section>
+          </div>
         </div>
 
         {/* Sticky action bar */}
@@ -887,6 +966,53 @@ export function PurchaseForm({ purchaseId }: Props) {
         }}
       />
 
+      {/* Duplicate Purchase Number Notification Modal */}
+      {duplicateModalMsg &&
+        mounted &&
+        createPortal(
+          <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+            <div className="bg-white rounded-lg shadow-lg border border-slate-200 max-w-sm w-full p-6 space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z" />
+                  </svg>
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">Nomor Pembelian Sudah Ada</h2>
+                  <p className="text-xs text-slate-600 mt-1">{duplicateModalMsg}</p>
+                </div>
+              </div>
+              <div className="flex flex-col gap-2 pt-1">
+                {!isEdit && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDuplicateModalMsg(null)
+                      setPurchaseNumber('')
+                      submitWithMode(pendingSaveMode, '')
+                    }}
+                    className="w-full px-4 py-2 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-medium text-[13px] rounded-md cursor-pointer"
+                  >
+                    Kosongkan &amp; Buat Nomor Otomatis
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDuplicateModalMsg(null)
+                    setTimeout(() => numberInputRef.current?.focus(), 50)
+                  }}
+                  className="w-full px-4 py-2 border border-slate-200 text-slate-700 font-medium text-[13px] rounded-md hover:bg-slate-50 cursor-pointer"
+                >
+                  Ubah Nomor Manual
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
       {showSuccess &&
         mounted &&
         createPortal(
@@ -923,4 +1049,3 @@ export function PurchaseForm({ purchaseId }: Props) {
     </PageLayout>
   )
 }
-
