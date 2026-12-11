@@ -9,6 +9,7 @@ import { SupplierSelectCombobox } from '@/components/SupplierSelectCombobox'
 import { ProductSelectCombobox, ProductComboboxItem } from '@/components/ProductSelectCombobox'
 import { fetchAllBusinessProducts } from '@/lib/chunkedQueryHelper'
 import QuickAddSupplierModal from '@/components/QuickAddSupplierModal'
+import ProductModal, { SavedProductResult } from '@/components/ProductModal'
 import { useModalBackHandler } from '@/hooks/useModalBackHandler'
 import { useUserContext } from '@/components/UserContext'
 import { PurchaseTaxControls } from '@/components/PurchaseTaxControls'
@@ -104,9 +105,14 @@ export function PurchaseForm({ purchaseId }: Props) {
 
   const [isQuickAddSupplierOpen, setIsQuickAddSupplierOpen] = useState(false)
   const [quickAddSupplierQuery, setQuickAddSupplierQuery] = useState('')
+  const [isQuickAddProductOpen, setIsQuickAddProductOpen] = useState(false)
+  const [quickAddProductRowIdx, setQuickAddProductRowIdx] = useState<number | null>(null)
+  const [quickAddProductQuery, setQuickAddProductQuery] = useState('')
+  const [variantCreatedPrompt, setVariantCreatedPrompt] = useState<{ productName: string; variantCount: number } | null>(null)
 
   useModalBackHandler(showSuccess, () => setShowSuccess(false))
   useModalBackHandler(Boolean(duplicateModalMsg), () => setDuplicateModalMsg(null))
+  useModalBackHandler(Boolean(variantCreatedPrompt), () => setVariantCreatedPrompt(null))
 
   useEffect(() => setMounted(true), [])
 
@@ -334,6 +340,52 @@ export function PurchaseForm({ purchaseId }: Props) {
       if (idx === prev.length - 1) next.push(emptyItem())
       return next
     })
+  }
+
+  const handleQuickAddProductSuccess = (savedProduct?: SavedProductResult) => {
+    if (!savedProduct?.id) return
+
+    const savedVariants = (savedProduct.product_variants || []).filter(v => Boolean(v?.id))
+    const productType: 'physical' | 'service' = savedProduct.stock_type === 'unavailable' ? 'service' : 'physical'
+    const normalizedProduct: Product = {
+      id: savedProduct.id,
+      name: savedProduct.name,
+      sku: savedProduct.sku || null,
+      price: Number(savedProduct.price || 0),
+      cost_price: Number(savedProduct.cost_price ?? 0),
+      type: productType,
+      stock_quantity: savedProduct.stock_quantity ?? 0,
+      stock_type: savedProduct.stock_type || 'tracked',
+      product_variants: savedVariants
+    }
+
+    setProducts(prev => {
+      const next = prev.filter(p => p.id !== normalizedProduct.id)
+      return [...next, normalizedProduct].sort((a, b) => a.name.localeCompare(b.name))
+    })
+
+    if (savedVariants.length > 0) {
+      setVariantCreatedPrompt({
+        productName: normalizedProduct.name,
+        variantCount: savedVariants.length
+      })
+      return
+    }
+
+    if (quickAddProductRowIdx !== null) {
+      selectProduct(quickAddProductRowIdx, {
+        id: normalizedProduct.id,
+        variant_id: null,
+        name: normalizedProduct.name,
+        price: normalizedProduct.price,
+        sku: normalizedProduct.sku,
+        cost_price: savedProduct.cost_price ?? null,
+        stock_quantity: normalizedProduct.stock_quantity,
+        stock_type: normalizedProduct.stock_type,
+        is_variant: false,
+        type: normalizedProduct.type
+      })
+    }
   }
 
   const removeItem = (idx: number) => setItems(prev => (prev.length === 1 ? prev : prev.filter((_, i) => i !== idx)))
@@ -714,6 +766,15 @@ export function PurchaseForm({ purchaseId }: Props) {
                         placeholder="Ketik nama / SKU produk..."
                         onSelectProduct={p => selectProduct(idx, p as ComboProduct)}
                         onClearProduct={() => selectProduct(idx, null)}
+                        onAddNewProduct={
+                          financialDisabled
+                            ? undefined
+                            : query => {
+                                setQuickAddProductRowIdx(idx)
+                                setQuickAddProductQuery(query)
+                                setIsQuickAddProductOpen(true)
+                              }
+                        }
                       />
                     </td>
                     <td className="p-2 text-center">
@@ -1210,6 +1271,52 @@ export function PurchaseForm({ purchaseId }: Props) {
                     </button>
                   </>
                 )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+      {activeBizId && isQuickAddProductOpen && (
+        <ProductModal
+          key={`purchase-new-product-${quickAddProductRowIdx ?? 'row'}`}
+          isOpen={isQuickAddProductOpen}
+          onClose={() => setIsQuickAddProductOpen(false)}
+          onSave={handleQuickAddProductSuccess}
+          product={null}
+          businessId={activeBizId}
+          initialName={quickAddProductQuery}
+        />
+      )}
+
+      {variantCreatedPrompt &&
+        mounted &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[99999] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="bg-white rounded-lg border border-slate-200 shadow-xl max-w-md w-full p-6 space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center text-base shrink-0">
+                  🏷️
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-sm font-semibold text-slate-900">Produk Bervarian Berhasil Dibuat</h3>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Produk <strong>&ldquo;{variantCreatedPrompt.productName}&rdquo;</strong> berhasil disimpan dengan{' '}
+                    <strong>{variantCreatedPrompt.variantCount} varian</strong>. Silakan pilih varian yang diinginkan pada kolom Produk.
+                  </p>
+                </div>
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setVariantCreatedPrompt(null)}
+                  className="px-4 py-2 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-medium text-[13px] rounded-md cursor-pointer"
+                >
+                  Mengerti
+                </button>
               </div>
             </div>
           </div>,
