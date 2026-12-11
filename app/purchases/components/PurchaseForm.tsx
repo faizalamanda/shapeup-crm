@@ -473,19 +473,19 @@ export function PurchaseForm({ purchaseId }: Props) {
 
   const disabled = Boolean(lockedReason)
 
-  const breadcrumb = (
-    <nav className="flex items-center gap-1.5 text-xs text-slate-500">
-      <Link href="/purchases" className="text-blue-600 hover:underline font-medium">
+  const headerTitle = (
+    <span className="flex items-center gap-2 text-lg sm:text-xl font-semibold text-slate-900">
+      <Link href="/purchases" className="text-slate-400 hover:text-blue-600 font-medium transition-colors">
         Pembelian
       </Link>
-      <span>/</span>
+      <span className="text-slate-300 font-normal">/</span>
       <span>{isEdit ? purchaseNumber || 'Edit' : 'Baru'}</span>
-    </nav>
+    </span>
   )
 
   if (loadingPurchase) {
     return (
-      <PageLayout title="Edit Pembelian" eyebrow={breadcrumb} width="lg" mobileBackFallback="/purchases">
+      <PageLayout title={headerTitle} width="lg" mobileBackFallback="/purchases">
         <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-xs text-slate-400">Memuat data pembelian...</div>
       </PageLayout>
     )
@@ -493,7 +493,7 @@ export function PurchaseForm({ purchaseId }: Props) {
 
   if (loadError) {
     return (
-      <PageLayout title="Edit Pembelian" eyebrow={breadcrumb} width="lg" mobileBackFallback="/purchases">
+      <PageLayout title={headerTitle} width="lg" mobileBackFallback="/purchases">
         <div className="bg-red-50 border border-red-200 rounded-lg p-6 text-sm text-red-700 font-medium">
           {loadError}
           <Link href="/purchases" className="ml-3 underline">
@@ -506,8 +506,7 @@ export function PurchaseForm({ purchaseId }: Props) {
 
   return (
     <PageLayout
-      title={isEdit ? `Edit ${purchaseNumber}` : 'Pembelian Baru'}
-      eyebrow={breadcrumb}
+      title={headerTitle}
       width="lg"
       mobileBackFallback="/purchases"
     >
@@ -707,64 +706,63 @@ export function PurchaseForm({ purchaseId }: Props) {
           )}
         </section>
 
-        {/* 3. Bottom 2-column split (Notes/Tax/Attachment on left, Totals & Initial Payment on right) */}
+        {/* 2b. Taxes directly below items (full width) */}
+        {activeBizId && !disabled && (
+          <PurchaseTaxControls
+            businessId={activeBizId}
+            availableTaxes={availableTaxes}
+            selectedTaxIds={taxIds}
+            taxMode={taxMode}
+            taxCreditable={taxCreditable}
+            taxCalc={taxCalc}
+            contextLabel="Pembelian"
+            onChangeSelectedTaxIds={setTaxIds}
+            onChangeTaxMode={setTaxMode}
+            onChangeTaxCreditable={setTaxCreditable}
+            onTaxCreated={t => setAvailableTaxes(prev => [...prev, t])}
+          />
+        )}
+
+        {/* 3. Bottom 2-column split (Notes/Attachment on left, Totals & Initial Payment on right — Zoho style) */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
-          {/* Left: Notes, Attachment, Wide Tax Controls */}
-          <div className="space-y-4">
-            <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-              <div>
-                <label className={labelCls}>Catatan Internal</label>
-                <textarea
-                  rows={2}
-                  disabled={disabled}
-                  placeholder="Catatan pengiriman, syarat pembayaran, dll..."
-                  className={inputCls + ' resize-none'}
-                  value={notes}
-                  onChange={e => setNotes(e.target.value)}
-                />
-              </div>
-
-              <div>
-                <label className={labelCls + ' flex justify-between'}>
-                  <span>Nota Pembelian / Surat Jalan</span>
-                  <span className="text-[11px] text-slate-400 font-normal">(Otomatis dikompres)</span>
-                </label>
-                <div className="flex gap-2 items-center">
-                  <input type="file" accept="image/*,application/pdf" ref={fileInputRef} onChange={handleFileChange} className="hidden" />
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={compressing || disabled}
-                    className="px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 font-medium text-xs rounded-md transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    {compressing ? 'Mengolah...' : 'Pilih Lampiran'}
-                  </button>
-                  {attachmentUrl && (
-                    <a href={attachmentUrl} target="_blank" rel="noopener noreferrer" className="text-xs font-medium text-blue-600 hover:underline">
-                      Lihat lampiran
-                    </a>
-                  )}
-                </div>
-                {uploadProgress && <p className="text-[11px] text-slate-500 mt-1.5">{uploadProgress}</p>}
-              </div>
-            </section>
-
-            {activeBizId && !disabled && (
-              <PurchaseTaxControls
-                businessId={activeBizId}
-                availableTaxes={availableTaxes}
-                selectedTaxIds={taxIds}
-                taxMode={taxMode}
-                taxCreditable={taxCreditable}
-                taxCalc={taxCalc}
-                contextLabel="Pembelian"
-                onChangeSelectedTaxIds={setTaxIds}
-                onChangeTaxMode={setTaxMode}
-                onChangeTaxCreditable={setTaxCreditable}
-                onTaxCreated={t => setAvailableTaxes(prev => [...prev, t])}
+          {/* Left: Notes & Attachment */}
+          <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+            <div>
+              <label className={labelCls}>Catatan Internal</label>
+              <textarea
+                rows={3}
+                disabled={disabled}
+                placeholder="Catatan pengiriman, syarat pembayaran, dll..."
+                className={inputCls + ' resize-none'}
+                value={notes}
+                onChange={e => setNotes(e.target.value)}
               />
-            )}
-          </div>
+            </div>
+
+            <div>
+              <label className={labelCls + ' flex justify-between'}>
+                <span>Nota Pembelian / Surat Jalan</span>
+                <span className="text-[11px] text-slate-400 font-normal">(Otomatis dikompres)</span>
+              </label>
+              <div className="flex gap-2 items-center">
+                <input type="file" accept="image/*,application/pdf" ref={fileInputRef} onChange={handleFileChange} className="hidden" />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={compressing || disabled}
+                  className="px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 font-medium text-xs rounded-md transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {compressing ? 'Mengolah...' : 'Pilih Lampiran'}
+                </button>
+                {attachmentUrl && (
+                  <a href={attachmentUrl} target="_blank" rel="noopener noreferrer" className="text-xs font-medium text-blue-600 hover:underline">
+                    Lihat lampiran
+                  </a>
+                )}
+              </div>
+              {uploadProgress && <p className="text-[11px] text-slate-500 mt-1.5">{uploadProgress}</p>}
+            </div>
+          </section>
 
           {/* Right: Totals & Clean Initial Payment Toggle */}
           <div className="space-y-4">

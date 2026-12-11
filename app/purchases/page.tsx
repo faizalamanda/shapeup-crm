@@ -252,17 +252,46 @@ export default function PurchasesPage() {
 
   return (
     <PageLayout
-      title="Pembelian"
-      eyebrow={activeBusiness?.name || undefined}
+      title={
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <select
+            value={view}
+            onChange={e => setView(e.target.value as PurchaseView)}
+            className="bg-transparent text-xl font-semibold text-slate-900 outline-none cursor-pointer pr-1 hover:text-blue-600 transition-colors"
+            aria-label="Filter Tampilan"
+          >
+            {PURCHASE_VIEWS.map(v => (
+              <option key={v.key} value={v.key} className="text-sm font-medium">
+                {v.label}
+              </option>
+            ))}
+          </select>
+          <span className="text-xs font-normal text-slate-400 tabular-nums">({totalCount})</span>
+        </div>
+      }
       width="full"
       actions={
-        <button
-          onClick={() => router.push('/purchases/new')}
-          className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-medium text-[13px] rounded-md shadow-xs transition-colors cursor-pointer"
-        >
-          <PlusIcon />
-          <span>Baru</span>
-        </button>
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
+          <div className="relative sm:w-64">
+            <span className="absolute left-3 top-2.5">
+              <SearchIcon />
+            </span>
+            <input
+              type="text"
+              placeholder="Cari no., ref., atau pemasok..."
+              className="w-full py-1.5 pl-8 pr-3 border border-slate-200 rounded-md text-[13px] text-slate-800 bg-white outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 placeholder:text-slate-400"
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+            />
+          </div>
+          <button
+            onClick={() => router.push('/purchases/new')}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-1.5 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-medium text-[13px] rounded-md shadow-xs transition-colors cursor-pointer shrink-0"
+          >
+            <PlusIcon />
+            <span>Baru</span>
+          </button>
+        </div>
       }
     >
       <div className="space-y-4">
@@ -274,45 +303,13 @@ export default function PurchasesPage() {
               type="button"
               onClick={k.onClick}
               disabled={!k.onClick}
-              className="text-left px-4 py-3 hover:bg-slate-50/80 transition-colors disabled:hover:bg-white cursor-pointer disabled:cursor-default min-w-0"
+              className="text-left px-4 py-2.5 hover:bg-slate-50/80 transition-colors disabled:hover:bg-white cursor-pointer disabled:cursor-default min-w-0"
             >
-              <div className="text-[11.5px] font-medium text-slate-500 truncate">{k.label}</div>
-              <div className={`text-[17px] font-semibold mt-0.5 tabular-nums truncate ${k.tone}`}>{summary ? formatIDR(k.value || 0) : '—'}</div>
+              <div className="text-[11px] font-medium text-slate-500 truncate">{k.label}</div>
+              <div className={`text-base font-semibold mt-0.5 tabular-nums truncate ${k.tone}`}>{summary ? formatIDR(k.value || 0) : '—'}</div>
               <div className="text-[11px] text-slate-400 truncate">{k.sub}</div>
             </button>
           ))}
-        </div>
-
-        {/* Zoho-style View selector + Search toolbar */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <select
-              value={view}
-              onChange={e => setView(e.target.value as PurchaseView)}
-              className="pl-3 pr-8 py-1.5 border border-slate-200 rounded-md text-[13px] font-semibold text-slate-800 bg-white outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 cursor-pointer"
-              aria-label="Filter Tampilan"
-            >
-              {PURCHASE_VIEWS.map(v => (
-                <option key={v.key} value={v.key}>
-                  {v.label}
-                </option>
-              ))}
-            </select>
-            <span className="text-xs text-slate-400 tabular-nums">{totalCount} transaksi</span>
-          </div>
-
-          <div className="relative w-full sm:w-72">
-            <span className="absolute left-3 top-2.5">
-              <SearchIcon />
-            </span>
-            <input
-              type="text"
-              placeholder="Cari no. pembelian, ref. pemasok, atau nama..."
-              className="w-full py-1.5 pl-8 pr-3 border border-slate-200 rounded-md text-[13px] text-slate-800 bg-white outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 placeholder:text-slate-400"
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-            />
-          </div>
         </div>
 
         <div className={splitMode ? 'grid grid-cols-[360px_minmax(0,1fr)] gap-4 items-start' : ''}>
