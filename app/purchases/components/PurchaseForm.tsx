@@ -91,6 +91,7 @@ export function PurchaseForm({ purchaseId }: Props) {
   const [taxIds, setTaxIds] = useState<string[]>([])
   const [taxMode, setTaxMode] = useState<TaxMode>('exclusive')
   const [taxCreditable, setTaxCreditable] = useState(true)
+  const [showTaxInput, setShowTaxInput] = useState(false)
 
   const [uploadProgress, setUploadProgress] = useState('')
   const [compressing, setCompressing] = useState(false)
@@ -124,6 +125,7 @@ export function PurchaseForm({ purchaseId }: Props) {
     setTaxIds([])
     setTaxMode('exclusive')
     setTaxCreditable(true)
+    setShowTaxInput(false)
     setUploadProgress('')
   }, [todayStr])
 
@@ -140,9 +142,11 @@ export function PurchaseForm({ purchaseId }: Props) {
         if (Array.isArray(dup.items_json) && dup.items_json.length > 0) setItems(dup.items_json)
         setDiscount(String(dup.discount_amount || 0))
         setFees(String(dup.other_fees || 0))
-        setTaxIds(taxSum.taxLines.map(l => l.tax_id).filter((id): id is string => Boolean(id)))
+        const loadedTaxIds = taxSum.taxLines.map(l => l.tax_id).filter((id): id is string => Boolean(id))
+        setTaxIds(loadedTaxIds)
         setTaxMode(taxSum.isInclusive ? 'inclusive' : 'exclusive')
         setTaxCreditable(taxSum.isCreditable)
+        if (loadedTaxIds.length > 0) setShowTaxInput(true)
       }
     } catch {
       /* ignore malformed duplicate payload */
@@ -175,9 +179,11 @@ export function PurchaseForm({ purchaseId }: Props) {
         setFees(String(p.other_fees || 0))
         setAmountPaid(String(p.amount_paid || 0))
         setAttachmentUrl(p.attachment_url || '')
-        setTaxIds(taxSum.taxLines.map(l => l.tax_id).filter((id): id is string => Boolean(id)))
+        const loadedTaxIds = taxSum.taxLines.map(l => l.tax_id).filter((id): id is string => Boolean(id))
+        setTaxIds(loadedTaxIds)
         setTaxMode(taxSum.isInclusive ? 'inclusive' : 'exclusive')
         setTaxCreditable(taxSum.isCreditable)
+        if (loadedTaxIds.length > 0) setShowTaxInput(true)
         if (p.document_status === 'void') {
           setLockedReason('Pembelian ini sudah di-void dan tidak dapat diubah.')
         } else if (p.payment_status !== 'unpaid' && p.receipt_status !== 'none') {
@@ -485,7 +491,7 @@ export function PurchaseForm({ purchaseId }: Props) {
 
   if (loadingPurchase) {
     return (
-      <PageLayout title={headerTitle} width="lg" mobileBackFallback="/purchases">
+      <PageLayout title={headerTitle} showBackButton={false} width="lg" mobileBackFallback="/purchases">
         <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-xs text-slate-400">Memuat data pembelian...</div>
       </PageLayout>
     )
@@ -493,7 +499,7 @@ export function PurchaseForm({ purchaseId }: Props) {
 
   if (loadError) {
     return (
-      <PageLayout title={headerTitle} width="lg" mobileBackFallback="/purchases">
+      <PageLayout title={headerTitle} showBackButton={false} width="lg" mobileBackFallback="/purchases">
         <div className="bg-red-50 border border-red-200 rounded-lg p-6 text-sm text-red-700 font-medium">
           {loadError}
           <Link href="/purchases" className="ml-3 underline">
@@ -507,6 +513,7 @@ export function PurchaseForm({ purchaseId }: Props) {
   return (
     <PageLayout
       title={headerTitle}
+      showBackButton={false}
       width="lg"
       mobileBackFallback="/purchases"
     >
@@ -706,24 +713,7 @@ export function PurchaseForm({ purchaseId }: Props) {
           )}
         </section>
 
-        {/* 2b. Taxes directly below items (full width) */}
-        {activeBizId && !disabled && (
-          <PurchaseTaxControls
-            businessId={activeBizId}
-            availableTaxes={availableTaxes}
-            selectedTaxIds={taxIds}
-            taxMode={taxMode}
-            taxCreditable={taxCreditable}
-            taxCalc={taxCalc}
-            contextLabel="Pembelian"
-            onChangeSelectedTaxIds={setTaxIds}
-            onChangeTaxMode={setTaxMode}
-            onChangeTaxCreditable={setTaxCreditable}
-            onTaxCreated={t => setAvailableTaxes(prev => [...prev, t])}
-          />
-        )}
-
-        {/* 3. Bottom 2-column split (Notes/Attachment on left, Totals & Initial Payment on right — Zoho style) */}
+        {/* 3. Bottom 2-column split (Notes/Attachment on left, Totals & Initial Payment on right — Zoho/Wave style) */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
           {/* Left: Notes & Attachment */}
           <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
@@ -823,6 +813,55 @@ export function PurchaseForm({ purchaseId }: Props) {
                     <span>+{formatIDR(parseFloat(fees))}</span>
                   </div>
                 )}
+
+                {/* Wave-style inline tax toggle & controls inside Totals card */}
+                {activeBizId && !disabled && (
+                  <div className="pt-1">
+                    {!showTaxInput ? (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => setShowTaxInput(true)}
+                          className="text-xs font-medium text-blue-600 hover:underline cursor-pointer"
+                        >
+                          + Tambah Pajak
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="pt-2 border-t border-slate-200 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-medium text-slate-500">Pajak Pembelian</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTaxIds([])
+                              setTaxMode('exclusive')
+                              setShowTaxInput(false)
+                            }}
+                            className="text-xs text-slate-400 hover:text-red-600 cursor-pointer"
+                            title="Hapus & sembunyikan pajak"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                        <PurchaseTaxControls
+                          businessId={activeBizId}
+                          availableTaxes={availableTaxes}
+                          selectedTaxIds={taxIds}
+                          taxMode={taxMode}
+                          taxCreditable={taxCreditable}
+                          taxCalc={taxCalc}
+                          contextLabel="Pembelian"
+                          onChangeSelectedTaxIds={setTaxIds}
+                          onChangeTaxMode={setTaxMode}
+                          onChangeTaxCreditable={setTaxCreditable}
+                          onTaxCreated={t => setAvailableTaxes(prev => [...prev, t])}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="flex justify-between text-base text-slate-900 font-semibold pt-2 border-t border-slate-200">
                   <span>Total</span>
                   <span>{formatIDR(grandTotal)}</span>

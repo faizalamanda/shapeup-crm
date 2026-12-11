@@ -252,46 +252,17 @@ export default function PurchasesPage() {
 
   return (
     <PageLayout
-      title={
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <select
-            value={view}
-            onChange={e => setView(e.target.value as PurchaseView)}
-            className="bg-transparent text-xl font-semibold text-slate-900 outline-none cursor-pointer pr-1 hover:text-blue-600 transition-colors"
-            aria-label="Filter Tampilan"
-          >
-            {PURCHASE_VIEWS.map(v => (
-              <option key={v.key} value={v.key} className="text-sm font-medium">
-                {v.label}
-              </option>
-            ))}
-          </select>
-          <span className="text-xs font-normal text-slate-400 tabular-nums">({totalCount})</span>
-        </div>
-      }
+      title="Pembelian"
+      showBackButton={false}
       width="full"
       actions={
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
-          <div className="relative sm:w-64">
-            <span className="absolute left-3 top-2.5">
-              <SearchIcon />
-            </span>
-            <input
-              type="text"
-              placeholder="Cari no., ref., atau pemasok..."
-              className="w-full py-1.5 pl-8 pr-3 border border-slate-200 rounded-md text-[13px] text-slate-800 bg-white outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 placeholder:text-slate-400"
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-            />
-          </div>
-          <button
-            onClick={() => router.push('/purchases/new')}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-1.5 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-medium text-[13px] rounded-md shadow-xs transition-colors cursor-pointer shrink-0"
-          >
-            <PlusIcon />
-            <span>Baru</span>
-          </button>
-        </div>
+        <button
+          onClick={() => router.push('/purchases/new')}
+          className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-medium text-[13px] rounded-md shadow-xs transition-colors cursor-pointer"
+        >
+          <PlusIcon />
+          <span>Baru</span>
+        </button>
       }
     >
       <div className="space-y-4">
@@ -310,6 +281,38 @@ export default function PurchasesPage() {
               <div className="text-[11px] text-slate-400 truncate">{k.sub}</div>
             </button>
           ))}
+        </div>
+
+        {/* View selector + Search bar directly above table */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <select
+              value={view}
+              onChange={e => setView(e.target.value as PurchaseView)}
+              className="pl-3 pr-8 py-1.5 border border-slate-200 rounded-md text-[13px] font-semibold text-slate-800 bg-white outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 cursor-pointer"
+              aria-label="Filter Tampilan"
+            >
+              {PURCHASE_VIEWS.map(v => (
+                <option key={v.key} value={v.key}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+            <span className="text-xs text-slate-400 tabular-nums">{totalCount} transaksi</span>
+          </div>
+
+          <div className="relative w-full sm:w-72">
+            <span className="absolute left-3 top-2.5">
+              <SearchIcon />
+            </span>
+            <input
+              type="text"
+              placeholder="Cari no., ref., atau pemasok..."
+              className="w-full py-1.5 pl-8 pr-3 border border-slate-200 rounded-md text-[13px] text-slate-800 bg-white outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 placeholder:text-slate-400"
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+            />
+          </div>
         </div>
 
         <div className={splitMode ? 'grid grid-cols-[360px_minmax(0,1fr)] gap-4 items-start' : ''}>
