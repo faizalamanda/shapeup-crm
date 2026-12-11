@@ -29,7 +29,10 @@ Semua mutasi pembelian dieksekusi dalam 1 blok transaksi PostgreSQL (`2026121110
 - `create_purchase_transaction_v1`: Alur instan *Simpan & Terima Barang* sekaligus (`ordered` + `full`).
 - `pay_purchase_v1`: Pencatatan pembayaran/DP (`is_advance = true` jika `receipt_status = 'none'`). **DILARANG** rollback manual `transactions.delete()` di API Route.
 - `void_purchase_v1`: Hapus fisik **hanya** untuk `draft`; untuk `ordered`, wajib posting jurnal pembalik (gunakan variabel terpisah `v_main_rev_tx_id`, `v_rec_rev_tx_id`, `v_pay_rev_tx_id` agar `purchases.reversal_transaction_id` tidak tertimpa) + `stock_moves` kompensasi negatif (`main` & sisa `in_transit`, append-only).
-- **Aturan Edit (`PUT /api/purchases`):** Hanya `draft` atau `ordered` yang **belum memiliki pembayaran (`payment_status === 'unpaid' && amount_paid === 0`)** yang boleh diedit. Pembelian yang sudah memiliki DP/cicilan atau berstatus `void` wajib dikunci dari edit.
+- **Aturan Edit (`PUT /api/purchases`, Audit-Safe Immutability):**
+  - `draft`: bebas edit seluruh field (0 jurnal/stok) dan bisa transisi `draft → ordered`.
+  - `ordered` (sudah berjurnal): **hanya metadata non-finansial** (`due_date`, `payment_terms`, `supplier_reference`, `notes`, `attachment_url`) yang boleh diubah tanpa menyentuh jurnal/stok/WAC; koreksi barang, qty, harga, pemasok, atau pajak **wajib lewat Void + Duplikat**.
+  - `void`: terkunci penuh dari edit.
 
 ## 3. Aturan Query Lintas Modul
 Setiap modul lain (AP Aging di `app/api/accounting/reports/route.ts`, Kontak Pemasok di `app/api/contacts/[id]/route.ts`, Laporan Produk) **WAJIB** mengecualikan `draft` dan `void` (`.eq('document_status', 'ordered')` atau `.neq('document_status', 'void')`).
@@ -52,3 +55,5 @@ Agar tidak terjadi bentrok kode akun (seperti `102100` milik RMA vs `102200` mil
 - **Isolasi Pajak & Reklasifikasi `102200 → 102000`:** `preparePurchaseReceiptLedgerData()` membaca saldo debit aktual `102200` dari `journal_lines` transaksi pesanan (dikurangi penerimaan sebelumnya), sehingga `105100` PKP tidak pernah bocor ke Persediaan/WAC dan `102200` lunas tepat Rp 0 saat penerimaan final.
 - **Progressive Disclosure Ringkasan Tagihan:** `PurchaseForm.tsx` memakai pil `+ Pajak` (`defaultExpanded`), `+ Diskon`, `+ Biaya Lainnya` di header `Ringkasan Tagihan` ala Wave/Invoice.
 - **Hardening RPC:** Seluruh fungsi `SECURITY DEFINER` di `20261211133000` wajib menyertakan `SET search_path = public`.
+- **Cache SWR 0ms & View-Aware Upsert (`app/purchases/lib/purchaseCache.ts`):** Daftar & lookup menggunakan L1 RAM + L2 `sessionStorage` + `includeSummary=1`. `upsertPurchaseInCache()` memvalidasi kecocokan `view` sebelum menyisipkan/memperbarui baris cache, dan mutasi di list menggunakan `silentRefresh` (tanpa spinner).
+- **Fallback Data Lama:** Data lama tanpa `document_status`/`receipt_status` diperlakukan sebagai `ordered` + `full`; `PUT /api/purchases` memakai `document_status !== 'draft'` agar data lama otomatis masuk jalur *metadata-only edit*.

@@ -15,6 +15,7 @@ import { PurchaseTaxControls } from '@/components/PurchaseTaxControls'
 import { BusinessTaxRate, calculatePurchaseTaxes, extractPurchaseTaxSummary, TaxMode } from '@/lib/taxEngine'
 import { getLocalDateString } from '@/lib/timeUtils'
 import { invalidateAccountingReportCache } from '../../accounting/utils'
+import { getCachedPurchaseLookups, setCachedPurchaseLookups, upsertPurchaseInCache } from '../lib/purchaseCache'
 import {
   Account,
   addDaysToDateString,
@@ -194,10 +195,6 @@ export function PurchaseForm({ purchaseId }: Props) {
         if (loadedTaxIds.length > 0) setShowTaxInput(true)
         if (p.document_status === 'void') {
           setLockedReason('Pembelian ini sudah di-void dan tidak dapat diubah.')
-        } else if (p.receipt_status === 'partial') {
-          setLockedReason('Pembelian yang sudah diterima sebagian tidak dapat diubah langsung. Selesaikan penerimaan barang atau lakukan Void.')
-        } else if (p.document_status !== 'draft' && (p.payment_status !== 'unpaid' || (p.amount_paid || 0) > 0)) {
-          setLockedReason('Pembelian ini sudah memiliki pembayaran sehingga tidak dapat diubah. Void pembayaran terlebih dahulu.')
         }
       } catch (err: unknown) {
         if (!cancelled) setLoadError(err instanceof Error ? err.message : 'Gagal memuat pembelian')
@@ -212,6 +209,12 @@ export function PurchaseForm({ purchaseId }: Props) {
 
   useEffect(() => {
     if (bizLoading || !activeBizId) return
+    const cached = getCachedPurchaseLookups(activeBizId)
+    if (cached) {
+      setSuppliers(cached.suppliers)
+      setAccounts(cached.accounts)
+      setAvailableTaxes(cached.taxes)
+    }
     let cancelled = false
     ;(async () => {
       try {
@@ -230,10 +233,14 @@ export function PurchaseForm({ purchaseId }: Props) {
             .catch(() => null)
         ])
         if (cancelled) return
-        if (supRes.ok) setSuppliers(await supRes.json())
+        const nextSuppliers = supRes.ok ? await supRes.json() : cached?.suppliers || []
+        const nextAccounts = accRes.data || cached?.accounts || []
+        const nextTaxes = taxRes?.taxes && Array.isArray(taxRes.taxes) ? taxRes.taxes : cached?.taxes || []
+        if (supRes.ok) setSuppliers(nextSuppliers)
         if (prodData) setProducts(prodData)
-        if (accRes.data) setAccounts(accRes.data)
-        if (taxRes?.taxes && Array.isArray(taxRes.taxes)) setAvailableTaxes(taxRes.taxes)
+        if (accRes.data) setAccounts(nextAccounts)
+        if (taxRes?.taxes && Array.isArray(taxRes.taxes)) setAvailableTaxes(nextTaxes)
+        setCachedPurchaseLookups(activeBizId, { suppliers: nextSuppliers, accounts: nextAccounts, taxes: nextTaxes })
       } catch (err) {
         console.error('Error fetching purchase lookups:', err)
       }
@@ -393,6 +400,44 @@ export function PurchaseForm({ purchaseId }: Props) {
   const submitWithMode = async (docMode: SaveMode, overrideNumber?: string) => {
     if (isSubmittingRef.current || lockedReason) return
 
+    const isMetaOnly = isEdit && existingDocStatus === 'ordered'
+
+    if (isMetaOnly) {
+      isSubmittingRef.current = true
+      setSaving(true)
+      try {
+        const res = await fetch(`/api/purchases?id=${purchaseId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', ...(activeBizId ? { 'x-business-id': activeBizId } : {}) },
+          body: JSON.stringify({
+            business_id: activeBizId || undefined,
+            metadata_only: true,
+            due_date: dueDate || null,
+            payment_terms: paymentTerm,
+            supplier_reference: supplierReference.trim() || null,
+            notes: notes.trim() || null,
+            attachment_url: attachmentUrl || null
+          })
+        })
+        if (!res.ok) {
+          const errData = await res.json().catch(() => null)
+          throw new Error(errData?.error || 'Gagal memperbarui metadata pembelian')
+        }
+        const savedPurchase = await res.json().catch(() => null)
+        if (activeBizId) {
+          invalidateAccountingReportCache(activeBizId)
+          if (savedPurchase?.id) upsertPurchaseInCache(activeBizId, savedPurchase as Purchase, true)
+        }
+        router.push('/purchases')
+      } catch (err: unknown) {
+        alert(err instanceof Error ? err.message : 'Gagal memperbarui pembelian')
+      } finally {
+        isSubmittingRef.current = false
+        setSaving(false)
+      }
+      return
+    }
+
     const filled = items.filter(i => i.product_id || i.name.trim())
     if (filled.length === 0) {
       alert('Tambahkan minimal 1 barang pembelian.')
@@ -467,7 +512,11 @@ export function PurchaseForm({ purchaseId }: Props) {
         }
         throw new Error(errData?.error || 'Gagal menyimpan pembelian')
       }
-      if (activeBizId) invalidateAccountingReportCache(activeBizId)
+      const savedPurchase = await res.json().catch(() => null)
+      if (activeBizId) {
+        invalidateAccountingReportCache(activeBizId)
+        if (savedPurchase?.id) upsertPurchaseInCache(activeBizId, savedPurchase as Purchase, isEdit)
+      }
       if (isEdit) {
         router.push('/purchases')
       } else {
@@ -488,6 +537,8 @@ export function PurchaseForm({ purchaseId }: Props) {
   }
 
   const disabled = Boolean(lockedReason)
+  const isMetadataOnlyEdit = isEdit && existingDocStatus === 'ordered'
+  const financialDisabled = disabled || isMetadataOnlyEdit
 
   const headerTitle = (
     <span className="flex items-center gap-2 text-lg sm:text-xl font-semibold text-slate-900">
@@ -531,6 +582,11 @@ export function PurchaseForm({ purchaseId }: Props) {
         {lockedReason && (
           <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-xs font-medium text-amber-800">{lockedReason}</div>
         )}
+        {!lockedReason && isMetadataOnlyEdit && (
+          <div className="bg-blue-50 border border-blue-200 rounded-lg px-4 py-3 text-xs font-medium text-blue-800">
+            Pembelian ini sudah berjurnal. Hanya Jatuh Tempo, Termin, Ref. Pemasok, Catatan, dan Lampiran yang dapat diubah. Untuk koreksi barang atau harga, gunakan Void lalu Duplikat.
+          </div>
+        )}
 
         {/* 1. Header fields (1-column Zoho sheet) */}
         <section className="bg-white border border-slate-200 rounded-lg p-5">
@@ -538,7 +594,7 @@ export function PurchaseForm({ purchaseId }: Props) {
             <div className="lg:col-span-2">
               <div className="flex justify-between items-center mb-1.5">
                 <label className={labelCls + ' !mb-0'}>Pemasok</label>
-                {!disabled && (
+                {!financialDisabled && (
                   <button
                     type="button"
                     onClick={() => {
@@ -554,6 +610,7 @@ export function PurchaseForm({ purchaseId }: Props) {
               <SupplierSelectCombobox
                 suppliers={suppliers}
                 selectedSupplierId={supplierId}
+                disabled={financialDisabled}
                 onSelectSupplier={id => setSupplierId(id)}
                 onAddNewSupplier={q => {
                   setQuickAddSupplierQuery(q || '')
@@ -569,7 +626,7 @@ export function PurchaseForm({ purchaseId }: Props) {
               <input
                 ref={numberInputRef}
                 type="text"
-                disabled={disabled}
+                disabled={financialDisabled}
                 placeholder="Otomatis saat disimpan"
                 className={inputCls}
                 value={purchaseNumber}
@@ -581,7 +638,7 @@ export function PurchaseForm({ purchaseId }: Props) {
               <input
                 type="date"
                 required
-                disabled={disabled}
+                disabled={financialDisabled}
                 className={inputCls}
                 value={date}
                 onChange={e => {
@@ -656,6 +713,7 @@ export function PurchaseForm({ purchaseId }: Props) {
                         selectedProductId={item.product_id || null}
                         selectedVariantId={item.variant_id || null}
                         selectedProductName={item.name}
+                        disabled={financialDisabled}
                         showCostPrice
                         placeholder="Ketik nama / SKU produk..."
                         onSelectProduct={p => selectProduct(idx, p as ComboProduct)}
@@ -665,7 +723,7 @@ export function PurchaseForm({ purchaseId }: Props) {
                     <td className="p-2 text-center">
                       <input
                         type="checkbox"
-                        disabled={disabled}
+                        disabled={financialDisabled}
                         checked={item.is_physical}
                         onChange={e => updateItem(idx, { is_physical: e.target.checked })}
                         className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
@@ -675,7 +733,7 @@ export function PurchaseForm({ purchaseId }: Props) {
                       <input
                         type="number"
                         min="1"
-                        disabled={disabled}
+                        disabled={financialDisabled}
                         className={inputCls + ' text-right tabular-nums'}
                         value={item.quantity}
                         onFocus={e => e.currentTarget.select()}
@@ -686,7 +744,7 @@ export function PurchaseForm({ purchaseId }: Props) {
                       <input
                         type="number"
                         min="0"
-                        disabled={disabled}
+                        disabled={financialDisabled}
                         className={inputCls + ' text-right tabular-nums'}
                         value={item.price}
                         onFocus={e => e.currentTarget.select()}
@@ -698,7 +756,7 @@ export function PurchaseForm({ purchaseId }: Props) {
                       <button
                         type="button"
                         onClick={() => removeItem(idx)}
-                        disabled={disabled || items.length === 1}
+                        disabled={financialDisabled || items.length === 1}
                         className="text-red-500 hover:text-red-700 text-xs font-medium px-1.5 py-1 disabled:opacity-30 cursor-pointer"
                         aria-label="Hapus baris"
                       >
@@ -710,7 +768,7 @@ export function PurchaseForm({ purchaseId }: Props) {
               </tbody>
             </table>
           </div>
-          {!disabled && (
+          {!financialDisabled && (
             <div className="px-5 py-3 border-t border-slate-100 bg-[#f8fafc] rounded-b-lg">
               <button
                 type="button"
@@ -770,7 +828,7 @@ export function PurchaseForm({ purchaseId }: Props) {
               {/* Header row with progressive disclosure pills */}
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-600">Ringkasan Tagihan</span>
-                {!disabled && (
+                {!financialDisabled && (
                   <div className="flex flex-wrap items-center justify-end gap-1.5">
                     {activeBizId && !showTaxInput && (
                       <button
@@ -817,13 +875,13 @@ export function PurchaseForm({ purchaseId }: Props) {
                       <input
                         type="number"
                         min="0"
-                        disabled={disabled}
+                        disabled={financialDisabled}
                         className="w-36 px-3 py-1.5 border border-slate-200 rounded-md text-[13px] text-right text-slate-800 outline-none focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 bg-white tabular-nums"
                         value={discount}
                         onFocus={e => e.currentTarget.select()}
                         onChange={e => setDiscount(e.target.value)}
                       />
-                      {!disabled && (
+                      {!financialDisabled && (
                         <button
                           type="button"
                           onClick={() => {
@@ -847,13 +905,13 @@ export function PurchaseForm({ purchaseId }: Props) {
                       <input
                         type="number"
                         min="0"
-                        disabled={disabled}
+                        disabled={financialDisabled}
                         className="w-36 px-3 py-1.5 border border-slate-200 rounded-md text-[13px] text-right text-slate-800 outline-none focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 bg-white tabular-nums"
                         value={fees}
                         onFocus={e => e.currentTarget.select()}
                         onChange={e => setFees(e.target.value)}
                       />
-                      {!disabled && (
+                      {!financialDisabled && (
                         <button
                           type="button"
                           onClick={() => {
@@ -870,7 +928,7 @@ export function PurchaseForm({ purchaseId }: Props) {
                   </div>
                 )}
 
-                {activeBizId && !disabled && showTaxInput && (
+                {activeBizId && !financialDisabled && showTaxInput && (
                   <div className="pt-2.5 border-t border-slate-100 space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Pajak Pembelian</span>

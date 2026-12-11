@@ -56,3 +56,8 @@ Seluruh endpoint pengeluaran (`POST /api/expenses`, `PUT /api/expenses`, `POST /
 - **Revenue:** `401000` Penjualan POS, `401100` Potongan & Retur Penjualan, `402000` Pendapatan Ongkir, `403000` Pendapatan Lain-lain.
 - **Expense:** `501000` HPP, `502000` Penyesuaian Persediaan, `502100` Beban Kerusakan Retur, `503000`–`503900` Beban Operasional, `504000` Bunga & Admin Bank, `505000` Penyusutan, `506000` Beban PPh.
 - **Aturan Isolasi Pajak Saat Terima Barang:** `preparePurchaseReceiptLedgerData()` wajib membaca saldo debit aktual `102200` dari `journal_lines` pesanan (bukan dari `grand_total`) agar `105100` PKP tidak masuk ke `102000`/WAC. Seluruh RPC `SECURITY DEFINER` wajib memakai `SET search_path = public`.
+- **Optimasi Performa & Cache SWR (`app/purchases/lib/purchaseCache.ts`):**
+  - L1 RAM + L2 `sessionStorage` untuk daftar, 4 kartu KPI (`includeSummary=1` dalam 1 request paralel), dan lookup form (`suppliers`, `accounts`, `taxes`).
+  - `upsertPurchaseInCache()` bersifat *view-aware* (memindah/menghapus baris dari cache `draft`/`unpaid` saat status berubah) dan mensinkronkan `sessionStorage` agar navigasi kembali dari form ke daftar selalu **0ms** tanpa reload/spinner.
+- **Audit-Safe Immutability & Fallback Data Lama:**
+  - `PUT /api/purchases` mengecek `oldPurchase.document_status !== 'draft'` (sehingga data lama otomatis terlindungi): dokumen `ordered`/terposting hanya memperbarui metadata non-finansial (`due_date`, `payment_terms`, `supplier_reference`, `notes`, `attachment_url`), sedangkan koreksi barang/harga wajib lewat Void + Duplikat.

@@ -5,6 +5,63 @@ import { isUuid } from '@/lib/utils'
 import { fetchAllSupabaseRows } from '@/lib/chunkedQueryHelper'
 import { getLocalDateString } from '@/lib/timeUtils'
 import { NextResponse } from 'next/server'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+async function computePurchaseSummary(supabase: SupabaseClient, businessId: string, today: string) {
+  const monthStart = `${today.slice(0, 7)}-01`
+  const [openRows, glRes, payRows] = await Promise.all([
+    fetchAllSupabaseRows<{ id: string; grand_total: number; amount_paid: number; due_date: string | null }>(
+      (from, to) =>
+        supabase
+          .from('purchases')
+          .select('id, grand_total, amount_paid, due_date')
+          .eq('business_id', businessId)
+          .eq('document_status', 'ordered')
+          .neq('payment_status', 'paid')
+          .order('id', { ascending: true })
+          .range(from, to)
+    ),
+    supabase
+      .from('v_purchase_ledger_balances')
+      .select('purchase_id, gl_payable_balance')
+      .eq('business_id', businessId),
+    fetchAllSupabaseRows<{ amount: number }>((from, to) =>
+      supabase
+        .from('purchase_payments')
+        .select('amount')
+        .eq('business_id', businessId)
+        .neq('status', 'void')
+        .gte('date', monthStart)
+        .lte('date', today)
+        .order('id', { ascending: true })
+        .range(from, to)
+    )
+  ])
+
+  const glMap = new Map<string, number>()
+  if (!glRes.error && Array.isArray(glRes.data)) {
+    for (const row of glRes.data) {
+      glMap.set(row.purchase_id, Number(row.gl_payable_balance || 0))
+    }
+  }
+  const soonLimit = new Date(Date.UTC(+today.slice(0, 4), +today.slice(5, 7) - 1, +today.slice(8, 10) + 7))
+    .toISOString()
+    .slice(0, 10)
+  const summary = { totalPayable: 0, overdueAmount: 0, overdueCount: 0, dueSoonAmount: 0, dueSoonCount: 0, paidThisMonth: 0 }
+  for (const r of openRows) {
+    const remaining = glMap.has(r.id) ? glMap.get(r.id)! : Math.max(0, Number(r.grand_total || 0) - Number(r.amount_paid || 0))
+    summary.totalPayable += remaining
+    if (remaining > 0 && r.due_date && r.due_date < today) {
+      summary.overdueAmount += remaining
+      summary.overdueCount++
+    } else if (remaining > 0 && r.due_date && r.due_date <= soonLimit) {
+      summary.dueSoonAmount += remaining
+      summary.dueSoonCount++
+    }
+  }
+  summary.paidThisMonth = payRows.reduce((s, r) => s + Number(r.amount || 0), 0)
+  return summary
+}
 
 export async function GET(req: Request) {
   const url = new URL(req.url)
@@ -26,57 +83,7 @@ export async function GET(req: Request) {
 
     // Zoho-style summary cards (Single Source of Truth from GL 201000 via v_purchase_ledger_balances)
     if (url.searchParams.get('summary') === 'true') {
-      const [openRows, glRes] = await Promise.all([
-        fetchAllSupabaseRows<{ id: string; grand_total: number; amount_paid: number; due_date: string | null }>(
-          (from, to) =>
-            supabase
-              .from('purchases')
-              .select('id, grand_total, amount_paid, due_date')
-              .eq('business_id', businessId)
-              .eq('document_status', 'ordered')
-              .neq('payment_status', 'paid')
-              .order('id', { ascending: true })
-              .range(from, to)
-        ),
-        supabase
-          .from('v_purchase_ledger_balances')
-          .select('purchase_id, gl_payable_balance')
-          .eq('business_id', businessId)
-      ])
-      const glMap = new Map<string, number>()
-      if (!glRes.error && Array.isArray(glRes.data)) {
-        for (const row of glRes.data) {
-          glMap.set(row.purchase_id, Number(row.gl_payable_balance || 0))
-        }
-      }
-      const soonLimit = new Date(Date.UTC(+today.slice(0, 4), +today.slice(5, 7) - 1, +today.slice(8, 10) + 7))
-        .toISOString()
-        .slice(0, 10)
-      const summary = { totalPayable: 0, overdueAmount: 0, overdueCount: 0, dueSoonAmount: 0, dueSoonCount: 0, paidThisMonth: 0 }
-      for (const r of openRows) {
-        const remaining = glMap.has(r.id) ? glMap.get(r.id)! : Math.max(0, Number(r.grand_total || 0) - Number(r.amount_paid || 0))
-        summary.totalPayable += remaining
-        if (remaining > 0 && r.due_date && r.due_date < today) {
-          summary.overdueAmount += remaining
-          summary.overdueCount++
-        } else if (remaining > 0 && r.due_date && r.due_date <= soonLimit) {
-          summary.dueSoonAmount += remaining
-          summary.dueSoonCount++
-        }
-      }
-      const monthStart = `${today.slice(0, 7)}-01`
-      const payRows = await fetchAllSupabaseRows<{ amount: number }>((from, to) =>
-        supabase
-          .from('purchase_payments')
-          .select('amount')
-          .eq('business_id', businessId)
-          .neq('status', 'void')
-          .gte('date', monthStart)
-          .lte('date', today)
-          .order('id', { ascending: true })
-          .range(from, to)
-      )
-      summary.paidThisMonth = payRows.reduce((s, r) => s + Number(r.amount || 0), 0)
+      const summary = await computePurchaseSummary(supabase, businessId, today)
       return NextResponse.json(summary)
     }
 
@@ -189,10 +196,14 @@ export async function GET(req: Request) {
       }
     }
 
-    const { data: purchases, count, error: fetchErr } = await query
-      .order(sortField, { ascending, nullsFirst: false })
-      .order('created_at', { ascending: false })
-      .range(from, to)
+    const includeSummary = url.searchParams.get('includeSummary') === '1'
+    const [{ data: purchases, count, error: fetchErr }, summaryData] = await Promise.all([
+      query
+        .order(sortField, { ascending, nullsFirst: false })
+        .order('created_at', { ascending: false })
+        .range(from, to),
+      includeSummary ? computePurchaseSummary(supabase, businessId, today) : Promise.resolve(null)
+    ])
 
     if (fetchErr) {
       return NextResponse.json({ error: fetchErr.message }, { status: 500 })
@@ -224,7 +235,8 @@ export async function GET(req: Request) {
       totalCount: count || 0,
       page,
       limit,
-      totalPages: Math.ceil((count || 0) / limit)
+      totalPages: Math.ceil((count || 0) / limit),
+      ...(summaryData ? { summary: summaryData } : {})
     })
   } catch (err: unknown) {
     return NextResponse.json({ error: err instanceof Error ? err.message : 'Internal server error' }, { status: 500 })
@@ -361,79 +373,61 @@ export async function PUT(req: Request) {
       return NextResponse.json({ error: 'Pembelian yang sudah di-void tidak dapat diubah.' }, { status: 400 })
     }
 
-    // Block editing any non-draft purchase that already has payments or partial receipts
-    if (oldPurchase.document_status !== 'draft' && (oldPurchase.payment_status !== 'unpaid' || (oldPurchase.amount_paid || 0) > 0)) {
-      return NextResponse.json({ error: 'Pembelian tidak dapat diubah karena sudah memiliki riwayat pembayaran/cicilan. Edit hanya dapat dilakukan pada pembelian yang belum terbayar.' }, { status: 400 })
-    }
-    if (oldPurchase.receipt_status === 'partial') {
-      return NextResponse.json({ error: 'Pembelian yang sudah diterima sebagian tidak dapat diubah langsung. Selesaikan penerimaan barang atau lakukan Void.' }, { status: 400 })
+    // Audit-safe immutability: once posted (ordered or legacy non-draft), only non-financial metadata may be updated.
+    // Corrections to items, quantities, prices, supplier, or taxes require Void + Duplicate.
+    if (oldPurchase.document_status !== 'draft') {
+      const dueDate = typeof body.due_date === 'string' && body.due_date.trim() ? body.due_date.trim() : null
+      const paymentTerms = typeof body.payment_terms === 'string' && body.payment_terms.trim() ? body.payment_terms.trim() : oldPurchase.payment_terms || 'custom'
+      const supplierReference = typeof body.supplier_reference === 'string' && body.supplier_reference.trim() ? body.supplier_reference.trim() : null
+      const notes = typeof body.notes === 'string' && body.notes.trim() ? body.notes.trim() : null
+      const attachmentUrl = typeof body.attachment_url === 'string' && body.attachment_url.trim() ? body.attachment_url.trim() : null
+
+      const { data: updatedPurchase, error: updErr } = await supabase
+        .from('purchases')
+        .update({
+          due_date: dueDate,
+          payment_terms: paymentTerms,
+          supplier_reference: supplierReference,
+          notes,
+          attachment_url: attachmentUrl,
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', id)
+        .eq('business_id', businessId)
+        .select('*, suppliers(id, name)')
+        .single()
+
+      if (updErr) {
+        return NextResponse.json({ error: `Gagal memperbarui metadata pembelian: ${updErr.message}` }, { status: 500 })
+      }
+      return NextResponse.json(updatedPurchase)
     }
 
-    const isDraftOrUnreceived = oldPurchase.document_status === 'draft' || oldPurchase.receipt_status === 'none'
-    const targetDocStatus = body.document_status === 'ordered' ? 'ordered' : oldPurchase.document_status === 'ordered' ? 'ordered' : 'draft'
+    // Draft: full edit allowed (0 journal, 0 stock) and optionally transition draft -> ordered
+    const targetDocStatus = body.document_status === 'ordered' ? 'ordered' : 'draft'
     const prepared = await preparePurchaseLedgerData(body, businessId, supabase, {
-      useInTransitAccount: isDraftOrUnreceived && targetDocStatus === 'ordered'
+      useInTransitAccount: targetDocStatus === 'ordered'
     })
     if (!prepared.ok) {
       return NextResponse.json({ error: prepared.error }, { status: prepared.status })
     }
 
-    // Draft or unreceived order can be freely edited via save_purchase_draft_v1
-    if (isDraftOrUnreceived) {
-      const { error: rpcErr } = await supabase.rpc('save_purchase_draft_v1', {
-        payload: {
-          ...prepared.data,
-          id,
-          document_status: targetDocStatus
-        }
-      })
-      if (rpcErr) {
-        return NextResponse.json({ error: `Failed to edit purchase: ${rpcErr.message}` }, { status: 500 })
-      }
-      const { data: updatedPurchase } = await supabase
-        .from('purchases')
-        .select('*, suppliers(id, name)')
-        .eq('id', id)
-        .single()
-      return NextResponse.json(updatedPurchase)
-    }
-
-    if (oldPurchase.payment_status !== 'unpaid' || (oldPurchase.amount_paid || 0) > 0) {
-      return NextResponse.json({ error: 'Pembelian tidak dapat diubah karena sudah memiliki riwayat pembayaran/cicilan. Edit hanya dapat dilakukan pada pembelian yang belum terbayar.' }, { status: 400 })
-    }
-
-    // Check if there are any payment logs in purchase_payments
-    const { count: payCount } = await supabase
-      .from('purchase_payments')
-      .select('id', { count: 'exact', head: true })
-      .eq('purchase_id', id)
-      .eq('status', 'posted')
-
-    if (payCount && payCount > 0) {
-      return NextResponse.json({ error: 'Pembelian tidak dapat diubah karena sudah memiliki riwayat pembayaran.' }, { status: 400 })
-    }
-
-    // Eksekusi Single-Transaction RPC (Zero Tolerance ACID Compliance)
-    const { error: rpcErr } = await supabase.rpc('update_purchase_transaction_v1', {
+    const { error: rpcErr } = await supabase.rpc('save_purchase_draft_v1', {
       payload: {
         ...prepared.data,
-        id
+        id,
+        document_status: targetDocStatus
       }
     })
-
     if (rpcErr) {
-      console.error(`[Purchases API Edit] RPC Error: ${rpcErr.message}`)
       return NextResponse.json({ error: `Failed to edit purchase: ${rpcErr.message}` }, { status: 500 })
     }
-
     invalidateHppCache()
-
     const { data: updatedPurchase } = await supabase
       .from('purchases')
       .select('*, suppliers(id, name)')
       .eq('id', id)
       .single()
-
     return NextResponse.json(updatedPurchase)
   } catch (err: unknown) {
     return NextResponse.json({ error: err instanceof Error ? err.message : 'Internal server error' }, { status: 500 })

@@ -229,11 +229,7 @@ export function PurchaseDetailModal({ purchase, accounts, onClose, onEdit }: Pur
   const outstandingAmount = Math.max(0, purchase.grand_total - purchase.amount_paid)
   const taxSummary = extractPurchaseTaxSummary(purchase)
 
-  const canEdit =
-    Boolean(onEdit) &&
-    purchase.document_status !== 'void' &&
-    purchase.receipt_status !== 'partial' &&
-    (purchase.document_status === 'draft' || (purchase.payment_status === 'unpaid' && (purchase.amount_paid || 0) === 0))
+  const canEdit = Boolean(onEdit) && purchase.document_status !== 'void'
 
   const modalFooter = (
     <div className="flex justify-end gap-2 w-full">

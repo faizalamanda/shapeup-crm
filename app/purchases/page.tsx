@@ -11,6 +11,12 @@ import { PurchaseDetailModal } from './components/PurchaseDetailModal'
 import { RecordPaymentModal } from './components/RecordPaymentModal'
 import { ReceiveGoodsModal } from './components/ReceiveGoodsModal'
 import {
+  getCachedPurchasesList,
+  getCachedPurchaseSummary,
+  setCachedPurchasesList,
+  setCachedPurchaseSummary
+} from './lib/purchaseCache'
+import {
   Account,
   derivePurchaseStatus,
   diffDays,
@@ -99,49 +105,61 @@ export default function PurchasesPage() {
 
   useEffect(() => setCurrentPage(1), [debouncedSearch, view, sortField, sortOrder])
 
-  const fetchPurchases = useCallback(async () => {
-    setLoading(true)
-    try {
-      const params = new URLSearchParams({
-        page: String(currentPage),
-        limit: String(pageSize),
-        view,
-        today,
-        sortField,
-        sortOrder
-      })
-      if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim())
-      if (activeBizId) params.set('business_id', activeBizId)
-      const res = await fetch(`/api/purchases?${params.toString()}`)
-      if (!res.ok) throw new Error('Gagal memuat data pembelian')
-      const result = await res.json()
-      setPurchases(result.data || [])
-      setTotalCount(result.totalCount || 0)
-    } catch (err) {
-      console.error('Error fetching purchases:', err)
-    } finally {
-      setLoading(false)
-    }
-  }, [currentPage, pageSize, view, today, sortField, sortOrder, debouncedSearch, activeBizId])
+  const listCacheKey = `${view}_${currentPage}_${pageSize}_${sortField}_${sortOrder}_${debouncedSearch.trim()}`
 
-  const fetchSummary = useCallback(async () => {
-    try {
-      const params = new URLSearchParams({ summary: 'true', today })
-      if (activeBizId) params.set('business_id', activeBizId)
-      const res = await fetch(`/api/purchases?${params.toString()}`)
-      if (res.ok) setSummary(await res.json())
-    } catch (err) {
-      console.error('Error fetching purchase summary:', err)
-    }
-  }, [today, activeBizId])
+  const fetchPurchases = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      const bizId = activeBizId
+      let hasCache = false
+      if (bizId && !opts?.silent) {
+        const cachedList = getCachedPurchasesList(bizId, listCacheKey)
+        const cachedSummary = getCachedPurchaseSummary(bizId)
+        if (cachedList) {
+          setPurchases(cachedList.data)
+          setTotalCount(cachedList.totalCount)
+          setLoading(false)
+          hasCache = true
+        }
+        if (cachedSummary) setSummary(cachedSummary)
+      }
+      if (!opts?.silent && !hasCache) setLoading(true)
+
+      try {
+        const params = new URLSearchParams({
+          page: String(currentPage),
+          limit: String(pageSize),
+          view,
+          today,
+          sortField,
+          sortOrder,
+          includeSummary: '1'
+        })
+        if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim())
+        if (bizId) params.set('business_id', bizId)
+        const res = await fetch(`/api/purchases?${params.toString()}`)
+        if (!res.ok) throw new Error('Gagal memuat data pembelian')
+        const result = await res.json()
+        const rows: Purchase[] = result.data || []
+        const count: number = result.totalCount || 0
+        setPurchases(rows)
+        setTotalCount(count)
+        if (result.summary) {
+          setSummary(result.summary)
+          if (bizId) setCachedPurchaseSummary(bizId, result.summary)
+        }
+        if (bizId) setCachedPurchasesList(bizId, listCacheKey, rows, count)
+      } catch (err) {
+        console.error('Error fetching purchases:', err)
+      } finally {
+        if (!opts?.silent) setLoading(false)
+      }
+    },
+    [currentPage, pageSize, view, today, sortField, sortOrder, debouncedSearch, activeBizId, listCacheKey]
+  )
 
   useEffect(() => {
     fetchPurchases()
   }, [fetchPurchases])
-
-  useEffect(() => {
-    fetchSummary()
-  }, [fetchSummary])
 
   useEffect(() => {
     if (bizLoading || !activeBizId) return
@@ -153,10 +171,9 @@ export default function PurchasesPage() {
       .then(({ data }) => data && setAccounts(data))
   }, [activeBizId, bizLoading])
 
-  const refreshAll = () => {
+  const silentRefresh = () => {
     if (activeBizId) invalidateAccountingReportCache(activeBizId)
-    fetchPurchases()
-    fetchSummary()
+    fetchPurchases({ silent: true })
   }
 
   const selected = useMemo(() => purchases.find(p => p.id === selectedId) || null, [purchases, selectedId])
@@ -199,7 +216,10 @@ export default function PurchasesPage() {
         throw new Error(err?.error || 'Gagal membatalkan pembelian')
       }
       if (selectedId === p.id) setSelectedId(null)
-      refreshAll()
+      setPurchases(prev =>
+        isDraft ? prev.filter(item => item.id !== p.id) : prev.map(item => (item.id === p.id ? { ...item, document_status: 'void', gl_payable_balance: 0 } : item))
+      )
+      silentRefresh()
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : 'Gagal membatalkan pembelian')
     }
@@ -474,7 +494,7 @@ export default function PurchasesPage() {
         onClose={() => setReceivePurchase(null)}
         onReceived={() => {
           setReceivePurchase(null)
-          refreshAll()
+          silentRefresh()
         }}
       />
 
@@ -487,7 +507,7 @@ export default function PurchasesPage() {
         onClose={() => setPayPurchase(null)}
         onPaid={() => {
           setPayPurchase(null)
-          refreshAll()
+          silentRefresh()
         }}
       />
 
@@ -523,7 +543,7 @@ function PurchaseDetailPane({ purchase: p, timezone, onClose, onEdit, onReceive,
   const btn = 'px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer'
   const isDraft = p.document_status === 'draft'
   const isVoid = p.document_status === 'void'
-  const canEdit = !isVoid && p.receipt_status !== 'partial' && (isDraft || (p.payment_status === 'unpaid' && (p.amount_paid || 0) === 0))
+  const canEdit = !isVoid
   const canReceive = !isDraft && !isVoid && p.receipt_status !== 'full'
   const canPay = !isDraft && !isVoid && p.payment_status !== 'paid'
 
