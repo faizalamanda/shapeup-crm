@@ -84,6 +84,8 @@ export function PurchaseForm({ purchaseId }: Props) {
   const [items, setItems] = useState<PurchaseItem[]>([emptyItem()])
   const [discount, setDiscount] = useState('0')
   const [fees, setFees] = useState('0')
+  const [showDiscountInput, setShowDiscountInput] = useState(false)
+  const [showFeesInput, setShowFeesInput] = useState(false)
   const [recordInitialPayment, setRecordInitialPayment] = useState(false)
   const [amountPaid, setAmountPaid] = useState('0')
   const [paymentAccountId, setPaymentAccountId] = useState('')
@@ -118,6 +120,8 @@ export function PurchaseForm({ purchaseId }: Props) {
     setItems([emptyItem()])
     setDiscount('0')
     setFees('0')
+    setShowDiscountInput(false)
+    setShowFeesInput(false)
     setRecordInitialPayment(false)
     setAmountPaid('0')
     setPaymentAccountId('')
@@ -142,6 +146,8 @@ export function PurchaseForm({ purchaseId }: Props) {
         if (Array.isArray(dup.items_json) && dup.items_json.length > 0) setItems(dup.items_json)
         setDiscount(String(dup.discount_amount || 0))
         setFees(String(dup.other_fees || 0))
+        if ((dup.discount_amount || 0) > 0) setShowDiscountInput(true)
+        if ((dup.other_fees || 0) > 0) setShowFeesInput(true)
         const loadedTaxIds = taxSum.taxLines.map(l => l.tax_id).filter((id): id is string => Boolean(id))
         setTaxIds(loadedTaxIds)
         setTaxMode(taxSum.isInclusive ? 'inclusive' : 'exclusive')
@@ -177,6 +183,8 @@ export function PurchaseForm({ purchaseId }: Props) {
         setItems(Array.isArray(p.items_json) && p.items_json.length > 0 ? p.items_json : [emptyItem()])
         setDiscount(String(p.discount_amount || 0))
         setFees(String(p.other_fees || 0))
+        setShowDiscountInput((p.discount_amount || 0) > 0)
+        setShowFeesInput((p.other_fees || 0) > 0)
         setAmountPaid(String(p.amount_paid || 0))
         setAttachmentUrl(p.attachment_url || '')
         const loadedTaxIds = taxSum.taxLines.map(l => l.tax_id).filter((id): id is string => Boolean(id))
@@ -756,49 +764,147 @@ export function PurchaseForm({ purchaseId }: Props) {
             </div>
           </section>
 
-          {/* Right: Totals & Clean Initial Payment Toggle */}
+          {/* Right: Invoice/Wave-style Progressive Disclosure Ringkasan Tagihan */}
           <div className="space-y-4">
             <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className={labelCls}>Diskon (Rp)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    disabled={disabled}
-                    className={inputCls + ' text-right tabular-nums'}
-                    value={discount}
-                    onFocus={e => e.currentTarget.select()}
-                    onChange={e => setDiscount(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className={labelCls}>Biaya Ongkir / Lainnya</label>
-                  <input
-                    type="number"
-                    min="0"
-                    disabled={disabled}
-                    className={inputCls + ' text-right tabular-nums'}
-                    value={fees}
-                    onFocus={e => e.currentTarget.select()}
-                    onChange={e => setFees(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div className="bg-[#f8fafc] p-4 rounded-md border border-slate-200 space-y-2 text-[13px] tabular-nums">
-                <div className="flex justify-between text-slate-500">
-                  <span>Subtotal</span>
-                  <span>{formatIDR(subtotal)}</span>
-                </div>
-                {parseFloat(discount) > 0 && (
-                  <div className="flex justify-between text-red-600">
-                    <span>Diskon</span>
-                    <span>-{formatIDR(parseFloat(discount))}</span>
+              {/* Header row with progressive disclosure pills */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-600">Ringkasan Tagihan</span>
+                {!disabled && (
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    {activeBizId && !showTaxInput && (
+                      <button
+                        type="button"
+                        onClick={() => setShowTaxInput(true)}
+                        className="px-2.5 py-1 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        + Pajak
+                      </button>
+                    )}
+                    {!showDiscountInput && (
+                      <button
+                        type="button"
+                        onClick={() => setShowDiscountInput(true)}
+                        className="px-2.5 py-1 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        + Diskon
+                      </button>
+                    )}
+                    {!showFeesInput && (
+                      <button
+                        type="button"
+                        onClick={() => setShowFeesInput(true)}
+                        className="px-2.5 py-1 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        + Biaya Lainnya
+                      </button>
+                    )}
                   </div>
                 )}
+              </div>
+
+              {/* Clean rows */}
+              <div className="space-y-3 text-[13px] tabular-nums">
+                <div className="flex items-center justify-between text-slate-600">
+                  <span>Subtotal</span>
+                  <span className="font-semibold text-slate-900">{formatIDR(subtotal)}</span>
+                </div>
+
+                {showDiscountInput && (
+                  <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-slate-100">
+                    <span className="text-slate-600">Diskon (Rp)</span>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min="0"
+                        disabled={disabled}
+                        className="w-36 px-3 py-1.5 border border-slate-200 rounded-md text-[13px] text-right text-slate-800 outline-none focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 bg-white tabular-nums"
+                        value={discount}
+                        onFocus={e => e.currentTarget.select()}
+                        onChange={e => setDiscount(e.target.value)}
+                      />
+                      {!disabled && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDiscount('0')
+                            setShowDiscountInput(false)
+                          }}
+                          className="text-slate-400 hover:text-red-500 text-sm px-1 cursor-pointer"
+                          title="Hapus diskon"
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {showFeesInput && (
+                  <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-slate-100">
+                    <span className="text-slate-600">Ongkir / Biaya Lainnya (Rp)</span>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min="0"
+                        disabled={disabled}
+                        className="w-36 px-3 py-1.5 border border-slate-200 rounded-md text-[13px] text-right text-slate-800 outline-none focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 bg-white tabular-nums"
+                        value={fees}
+                        onFocus={e => e.currentTarget.select()}
+                        onChange={e => setFees(e.target.value)}
+                      />
+                      {!disabled && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFees('0')
+                            setShowFeesInput(false)
+                          }}
+                          className="text-slate-400 hover:text-red-500 text-sm px-1 cursor-pointer"
+                          title="Hapus biaya lainnya"
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {activeBizId && !disabled && showTaxInput && (
+                  <div className="pt-2.5 border-t border-slate-100 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Pajak Pembelian</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTaxIds([])
+                          setTaxMode('exclusive')
+                          setShowTaxInput(false)
+                        }}
+                        className="text-slate-400 hover:text-red-500 text-sm px-1 cursor-pointer"
+                        title="Hapus & sembunyikan pajak"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                    <PurchaseTaxControls
+                      businessId={activeBizId}
+                      availableTaxes={availableTaxes}
+                      selectedTaxIds={taxIds}
+                      taxMode={taxMode}
+                      taxCreditable={taxCreditable}
+                      taxCalc={taxCalc}
+                      contextLabel="Pembelian"
+                      onChangeSelectedTaxIds={setTaxIds}
+                      onChangeTaxMode={setTaxMode}
+                      onChangeTaxCreditable={setTaxCreditable}
+                      onTaxCreated={t => setAvailableTaxes(prev => [...prev, t])}
+                    />
+                  </div>
+                )}
+
                 {taxCalc.taxLines.map((tl, i) => (
-                  <div key={`${tl.tax_id || tl.name}-${i}`} className={`flex justify-between ${tl.tax_type === 'withholding_tax' ? 'text-amber-600' : 'text-slate-600'}`}>
+                  <div key={`${tl.tax_id || tl.name}-${i}`} className={`flex justify-between text-xs ${tl.tax_type === 'withholding_tax' ? 'text-amber-600' : 'text-slate-600'}`}>
                     <span>{tl.short_code || tl.name}</span>
                     <span>
                       {tl.tax_type === 'withholding_tax'
@@ -809,64 +915,10 @@ export function PurchaseForm({ purchaseId }: Props) {
                     </span>
                   </div>
                 ))}
-                {parseFloat(fees) > 0 && (
-                  <div className="flex justify-between text-slate-600">
-                    <span>Biaya Tambahan</span>
-                    <span>+{formatIDR(parseFloat(fees))}</span>
-                  </div>
-                )}
 
-                {/* Wave-style inline tax toggle & controls inside Totals card */}
-                {activeBizId && !disabled && (
-                  <div className="pt-1">
-                    {!showTaxInput ? (
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => setShowTaxInput(true)}
-                          className="text-xs font-medium text-blue-600 hover:underline cursor-pointer"
-                        >
-                          + Tambah Pajak
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="pt-2 border-t border-slate-200 space-y-2">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[11px] font-medium text-slate-500">Pajak Pembelian</span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setTaxIds([])
-                              setTaxMode('exclusive')
-                              setShowTaxInput(false)
-                            }}
-                            className="text-xs text-slate-400 hover:text-red-600 cursor-pointer"
-                            title="Hapus & sembunyikan pajak"
-                          >
-                            ✕
-                          </button>
-                        </div>
-                        <PurchaseTaxControls
-                          businessId={activeBizId}
-                          availableTaxes={availableTaxes}
-                          selectedTaxIds={taxIds}
-                          taxMode={taxMode}
-                          taxCreditable={taxCreditable}
-                          taxCalc={taxCalc}
-                          contextLabel="Pembelian"
-                          onChangeSelectedTaxIds={setTaxIds}
-                          onChangeTaxMode={setTaxMode}
-                          onChangeTaxCreditable={setTaxCreditable}
-                          onTaxCreated={t => setAvailableTaxes(prev => [...prev, t])}
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div className="flex justify-between text-base text-slate-900 font-semibold pt-2 border-t border-slate-200">
-                  <span>Total</span>
-                  <span>{formatIDR(grandTotal)}</span>
+                <div className="flex items-center justify-between pt-3 border-t-2 border-slate-900">
+                  <span className="text-[15px] font-bold text-slate-900">Total Akhir</span>
+                  <span className="text-[16px] font-bold text-blue-700">{formatIDR(grandTotal)}</span>
                 </div>
               </div>
 
