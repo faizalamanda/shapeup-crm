@@ -15,8 +15,8 @@ type Props = {
 }
 
 const inputCls =
-  'w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white'
-const labelCls = 'block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5'
+  'w-full px-3 py-2 border border-slate-200 rounded-md text-[13px] text-slate-800 outline-none focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 bg-white'
+const labelCls = 'block text-xs font-medium text-slate-600 mb-1.5'
 
 export function RecordPaymentModal({ isOpen, purchase, accounts, businessId, today, onClose, onPaid }: Props) {
   const [amount, setAmount] = useState('')
@@ -90,29 +90,29 @@ export function RecordPaymentModal({ isOpen, purchase, accounts, businessId, tod
   }
 
   return createPortal(
-    <div className="fixed inset-0 bg-gray-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-200">
-      <div className="bg-white rounded-xl shadow-lg border border-gray-200 max-w-md w-full overflow-hidden">
-        <div className="bg-gray-50 border-b border-gray-200 px-6 py-4 flex justify-between items-center">
-          <h2 className="text-xs font-black uppercase tracking-wider text-gray-700">💰 Catat Pembayaran</h2>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-600 text-sm cursor-pointer" aria-label="Tutup">
+    <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-200">
+      <div className="bg-white rounded-lg shadow-lg border border-slate-200 max-w-md w-full overflow-hidden">
+        <div className="bg-[#f8fafc] border-b border-slate-200 px-6 py-4 flex justify-between items-center">
+          <h2 className="text-sm font-semibold text-slate-800">Catat Pembayaran</h2>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-600 text-sm cursor-pointer" aria-label="Tutup">
             ✕
           </button>
         </div>
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
-          <div className="bg-gray-50 p-3 rounded-lg border border-gray-200 text-xs font-bold text-gray-700 space-y-1">
+          <div className="bg-[#f8fafc] p-3.5 rounded-md border border-slate-200 text-xs text-slate-600 space-y-1.5 tabular-nums">
             <div className="flex justify-between">
               <span>No. Pembelian</span>
-              <span className="text-gray-900">{purchase.purchase_number}</span>
+              <span className="font-medium text-slate-900">{purchase.purchase_number}</span>
             </div>
             <div className="flex justify-between">
               <span>Total</span>
-              <span className="text-gray-900">{formatIDR(purchase.grand_total)}</span>
+              <span className="font-medium text-slate-900">{formatIDR(purchase.grand_total)}</span>
             </div>
             <div className="flex justify-between">
               <span>Sudah Dibayar</span>
-              <span className="text-emerald-700">{formatIDR(purchase.amount_paid)}</span>
+              <span className="font-medium text-emerald-700">{formatIDR(purchase.amount_paid)}</span>
             </div>
-            <div className="flex justify-between border-t border-gray-200 pt-1 text-sm font-black text-red-600">
+            <div className="flex justify-between border-t border-slate-200 pt-1.5 text-[13px] font-semibold text-red-600">
               <span>Sisa Tagihan</span>
               <span>{formatIDR(remaining)}</span>
             </div>
@@ -163,14 +163,14 @@ export function RecordPaymentModal({ isOpen, purchase, accounts, businessId, tod
             <textarea rows={2} className={inputCls + ' resize-none'} placeholder="No. referensi transfer, dll." value={notes} onChange={e => setNotes(e.target.value)} />
           </div>
 
-          <div className="pt-4 border-t border-gray-100 flex justify-end gap-2">
-            <button type="button" onClick={onClose} className="px-4 py-2 border border-gray-300 text-gray-600 font-bold text-xs uppercase tracking-wider rounded-lg hover:bg-gray-50 cursor-pointer">
+          <div className="pt-4 border-t border-slate-100 flex justify-end gap-2">
+            <button type="button" onClick={onClose} className="px-4 py-2 border border-slate-200 text-slate-600 font-medium text-[13px] rounded-md hover:bg-slate-50 cursor-pointer">
               Batal
             </button>
             <button
               type="submit"
               disabled={loading}
-              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs uppercase tracking-wider rounded-lg shadow-sm disabled:opacity-50 cursor-pointer"
+              className="px-4 py-2 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-medium text-[13px] rounded-md shadow-xs disabled:opacity-50 cursor-pointer"
             >
               {loading ? 'Menyimpan...' : 'Simpan Pembayaran'}
             </button>

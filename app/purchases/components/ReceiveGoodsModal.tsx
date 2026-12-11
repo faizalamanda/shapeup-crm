@@ -14,8 +14,8 @@ type Props = {
 }
 
 const inputCls =
-  'w-full p-2 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white'
-const labelCls = 'block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5'
+  'w-full px-3 py-2 border border-slate-200 rounded-md text-[13px] text-slate-800 outline-none focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 bg-white'
+const labelCls = 'block text-xs font-medium text-slate-600 mb-1.5'
 
 export function ReceiveGoodsModal({ isOpen, purchase, businessId, today, onClose, onReceived }: Props) {
   const [items, setItems] = useState<PurchaseItemRow[]>([])
@@ -97,11 +97,11 @@ export function ReceiveGoodsModal({ isOpen, purchase, businessId, today, onClose
   }
 
   return createPortal(
-    <div className="fixed inset-0 bg-gray-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-200">
-      <div className="bg-white rounded-xl shadow-lg border border-gray-200 max-w-xl w-full overflow-hidden">
-        <div className="bg-gray-50 border-b border-gray-200 px-6 py-4 flex justify-between items-center">
-          <h2 className="text-xs font-black uppercase tracking-wider text-gray-700">📦 Terima Barang ({purchase.purchase_number})</h2>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-600 text-sm cursor-pointer" aria-label="Tutup">
+    <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-200">
+      <div className="bg-white rounded-lg shadow-lg border border-slate-200 max-w-xl w-full overflow-hidden">
+        <div className="bg-[#f8fafc] border-b border-slate-200 px-6 py-4 flex justify-between items-center">
+          <h2 className="text-sm font-semibold text-slate-800">Terima Barang · {purchase.purchase_number}</h2>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-600 text-sm cursor-pointer" aria-label="Tutup">
             ✕
           </button>
         </div>
@@ -119,35 +119,35 @@ export function ReceiveGoodsModal({ isOpen, purchase, businessId, today, onClose
           </div>
 
           {loadingItems ? (
-            <div className="py-6 text-center text-xs font-bold text-gray-400 uppercase tracking-widest">Memuat item pesanan...</div>
+            <div className="py-6 text-center text-xs text-slate-400">Memuat item pesanan...</div>
           ) : items.length === 0 ? (
-            <div className="py-6 text-center text-xs text-gray-500">Item pembelian tidak ditemukan.</div>
+            <div className="py-6 text-center text-xs text-slate-500">Item pembelian tidak ditemukan.</div>
           ) : (
-            <div className="border border-gray-200 rounded-lg overflow-hidden">
-              <table className="w-full text-left text-xs">
+            <div className="border border-slate-200 rounded-md overflow-hidden">
+              <table className="w-full text-left text-[13px]">
                 <thead>
-                  <tr className="bg-gray-50 border-b border-gray-200 text-[10px] uppercase tracking-widest text-gray-400">
-                    <th className="p-2.5">Barang</th>
-                    <th className="p-2.5 text-right">Dipesan</th>
-                    <th className="p-2.5 text-right">Sudah</th>
-                    <th className="p-2.5 text-right w-24">Terima Skrg</th>
+                  <tr className="bg-[#f8fafc] border-b border-slate-200 text-[11.5px] font-medium text-slate-500">
+                    <th className="py-2 px-3">Barang</th>
+                    <th className="py-2 px-3 text-right">Dipesan</th>
+                    <th className="py-2 px-3 text-right">Sudah</th>
+                    <th className="py-2 px-3 text-right w-24">Terima Skrg</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-gray-100 font-semibold text-gray-700">
+                <tbody className="divide-y divide-slate-100 text-slate-700">
                   {items.map(it => {
                     const remaining = Math.max(0, Number(it.quantity) - Number(it.qty_received))
                     return (
                       <tr key={it.id}>
-                        <td className="p-2.5">{it.description}</td>
-                        <td className="p-2.5 text-right">{it.quantity}</td>
-                        <td className="p-2.5 text-right text-gray-400">{it.qty_received}</td>
+                        <td className="py-2 px-3 font-medium text-slate-900">{it.description}</td>
+                        <td className="py-2 px-3 text-right tabular-nums">{it.quantity}</td>
+                        <td className="py-2 px-3 text-right tabular-nums text-slate-400">{it.qty_received}</td>
                         <td className="p-2">
                           <input
                             type="number"
                             min={0}
                             max={remaining}
                             disabled={remaining === 0}
-                            className={inputCls + ' text-right'}
+                            className={inputCls + ' text-right tabular-nums'}
                             value={qtyMap[it.id] ?? 0}
                             onChange={e => setQtyMap(prev => ({ ...prev, [it.id]: Math.min(remaining, Math.max(0, Number(e.target.value) || 0)) }))}
                           />
@@ -165,14 +165,14 @@ export function ReceiveGoodsModal({ isOpen, purchase, businessId, today, onClose
             <input type="text" className={inputCls} placeholder="No. surat jalan / kondisi barang..." value={notes} onChange={e => setNotes(e.target.value)} />
           </div>
 
-          <div className="pt-3 border-t border-gray-100 flex justify-end gap-2">
-            <button type="button" onClick={onClose} className="px-4 py-2 border border-gray-300 text-gray-600 font-bold text-xs uppercase tracking-wider rounded-lg hover:bg-gray-50 cursor-pointer">
+          <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
+            <button type="button" onClick={onClose} className="px-4 py-2 border border-slate-200 text-slate-600 font-medium text-[13px] rounded-md hover:bg-slate-50 cursor-pointer">
               Batal
             </button>
             <button
               type="submit"
               disabled={saving || loadingItems}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs uppercase tracking-wider rounded-lg shadow-sm disabled:opacity-50 cursor-pointer"
+              className="px-4 py-2 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-medium text-[13px] rounded-md shadow-xs disabled:opacity-50 cursor-pointer"
             >
               {saving ? 'Menyimpan...' : 'Simpan Penerimaan'}
             </button>

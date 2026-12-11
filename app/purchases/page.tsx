@@ -25,14 +25,36 @@ import {
 
 type SortField = 'date' | 'purchase_number' | 'due_date' | 'grand_total'
 
-/** ○ none · ◐ partial · ● full */
 function ProgressDot({ level, title }: { level: 'none' | 'partial' | 'full'; title: string }) {
-  const cls = level === 'full' ? 'bg-emerald-500 border-emerald-500' : level === 'partial' ? 'border-amber-500 bg-[linear-gradient(90deg,#f59e0b_50%,transparent_50%)]' : 'border-gray-300 bg-white'
-  return <span title={title} className={`inline-block w-3.5 h-3.5 rounded-full border-2 ${cls}`} />
+  const cls =
+    level === 'full'
+      ? 'bg-emerald-500 border-emerald-500'
+      : level === 'partial'
+        ? 'border-amber-500 bg-[linear-gradient(90deg,#f59e0b_50%,transparent_50%)]'
+        : 'border-slate-300 bg-white'
+  return <span title={title} className={`inline-block w-3 h-3 rounded-full border-[1.5px] ${cls}`} />
 }
 
 const paymentLevel = (p: Purchase) => (p.payment_status === 'paid' ? 'full' : p.payment_status === 'partial' ? 'partial' : 'none')
 const receiptLevel = (p: Purchase) => (p.receipt_status === 'none' ? 'none' : p.receipt_status === 'partial' ? 'partial' : 'full')
+
+const PlusIcon = () => (
+  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
+    <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+  </svg>
+)
+
+const SearchIcon = () => (
+  <svg className="w-3.5 h-3.5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+    <path strokeLinecap="round" strokeLinejoin="round" d="m21 21-4.35-4.35m1.85-5.15a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z" />
+  </svg>
+)
+
+const PaperclipIcon = () => (
+  <svg className="w-3.5 h-3.5 text-slate-400 inline-block" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+    <path strokeLinecap="round" strokeLinejoin="round" d="m18.375 12.739-7.693 7.693a4.5 4.5 0 0 1-6.364-6.364l10.94-10.94A3 3 0 1 1 19.5 7.372L8.552 18.32m.009-.01-.01.01m5.699-9.941-7.81 7.81a1.5 1.5 0 0 0 2.112 2.13" />
+  </svg>
+)
 
 export default function PurchasesPage() {
   const router = useRouter()
@@ -112,7 +134,6 @@ export default function PurchasesPage() {
     }
   }, [today, activeBizId])
 
-  // Immediate fetch on mount (API reads auth from cookie)
   useEffect(() => {
     fetchPurchases()
   }, [fetchPurchases])
@@ -184,38 +205,46 @@ export default function PurchasesPage() {
   }
 
   const pageTotals = useMemo(
-    () => purchases.reduce((acc, p) => ({ total: acc.total + p.grand_total, balance: acc.balance + Math.max(0, p.grand_total - p.amount_paid) }), { total: 0, balance: 0 }),
+    () =>
+      purchases.reduce(
+        (acc, p) => ({ total: acc.total + p.grand_total, balance: acc.balance + Math.max(0, p.grand_total - p.amount_paid) }),
+        { total: 0, balance: 0 }
+      ),
     [purchases]
   )
 
   const SortHeader = ({ field, label, align = 'left' }: { field: SortField; label: string; align?: 'left' | 'right' }) => (
-    <th className={`p-3 ${align === 'right' ? 'text-right' : ''}`}>
-      <button type="button" onClick={() => toggleSort(field)} className="inline-flex items-center gap-1 uppercase tracking-widest cursor-pointer hover:text-gray-700">
+    <th className={`py-2.5 px-4 font-medium ${align === 'right' ? 'text-right' : ''}`}>
+      <button
+        type="button"
+        onClick={() => toggleSort(field)}
+        className="inline-flex items-center gap-1 text-[11.5px] font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+      >
         {label}
-        <span className="text-[8px]">{sortField === field ? (sortOrder === 'asc' ? '▲' : '▼') : '↕'}</span>
+        <span className="text-[9px] text-slate-400">{sortField === field ? (sortOrder === 'asc' ? '▲' : '▼') : '↕'}</span>
       </button>
     </th>
   )
 
   const StatusBadge = ({ p }: { p: Purchase }) => {
     const s = derivePurchaseStatus(p, today)
-    return <span className={`inline-flex whitespace-nowrap text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full border ${TONE_CLASSES[s.tone]}`}>{s.label}</span>
+    return <span className={`inline-flex whitespace-nowrap text-[11px] font-medium px-2 py-0.5 rounded border ${TONE_CLASSES[s.tone]}`}>{s.label}</span>
   }
 
   const DueCell = ({ p }: { p: Purchase }) => {
-    if (!p.due_date) return <span className="text-gray-300">—</span>
+    if (!p.due_date) return <span className="text-slate-300">—</span>
     const days = diffDays(p.due_date, today)
-    const hint = p.payment_status === 'paid' ? '' : days < 0 ? `lewat ${-days} hari` : days === 0 ? 'hari ini' : `${days} hari lagi`
+    const hint = p.payment_status === 'paid' || p.document_status === 'void' ? '' : days < 0 ? `Lewat ${-days} hari` : days === 0 ? 'Hari ini' : `${days} hari lagi`
     return (
       <div>
-        <div>{formatDisplayDate(p.due_date, 'short', timezone)}</div>
-        {hint && <div className={`text-[10px] font-bold ${days < 0 ? 'text-red-500' : days <= 7 ? 'text-amber-600' : 'text-gray-400'}`}>{hint}</div>}
+        <div className="text-[13px] text-slate-700">{formatDisplayDate(p.due_date, 'short', timezone)}</div>
+        {hint && <div className={`text-[11px] ${days < 0 ? 'text-red-600 font-medium' : days <= 7 ? 'text-amber-600' : 'text-slate-400'}`}>{hint}</div>}
       </div>
     )
   }
 
-  const cards = [
-    { label: 'Total Hutang', value: summary?.totalPayable, sub: 'Seluruh tagihan belum lunas', tone: 'text-gray-900', onClick: () => setView('unpaid') },
+  const kpis = [
+    { label: 'Total Hutang', value: summary?.totalPayable, sub: 'Tagihan belum lunas', tone: 'text-slate-900', onClick: () => setView('unpaid') },
     { label: 'Jatuh Tempo', value: summary?.overdueAmount, sub: `${summary?.overdueCount ?? 0} pembelian`, tone: 'text-red-600', onClick: () => setView('overdue') },
     { label: 'Jatuh Tempo ≤ 7 Hari', value: summary?.dueSoonAmount, sub: `${summary?.dueSoonCount ?? 0} pembelian`, tone: 'text-amber-600', onClick: () => setView('unpaid') },
     { label: 'Dibayar Bulan Ini', value: summary?.paidThisMonth, sub: 'Pembayaran ke pemasok', tone: 'text-emerald-600', onClick: undefined }
@@ -224,98 +253,104 @@ export default function PurchasesPage() {
   return (
     <PageLayout
       title="Pembelian"
-      eyebrow={activeBusiness?.name ? `📍 ${activeBusiness.name}` : undefined}
-      description="Catat pembelian dari pemasok, perbarui persediaan, dan kelola pembayaran hutang."
+      eyebrow={activeBusiness?.name || undefined}
       width="full"
       actions={
         <button
           onClick={() => router.push('/purchases/new')}
-          className="w-full sm:w-auto px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs uppercase tracking-wider rounded-lg shadow-sm transition-all cursor-pointer"
+          className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-medium text-[13px] rounded-md shadow-xs transition-colors cursor-pointer"
         >
-          ➕ Pembelian Baru
+          <PlusIcon />
+          <span>Baru</span>
         </button>
       }
     >
-      <div className="space-y-5">
-        {/* Summary cards */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          {cards.map(c => (
+      <div className="space-y-4">
+        {/* Zoho-style segmented KPI bar */}
+        <div className="bg-white border border-slate-200 rounded-lg grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 overflow-hidden">
+          {kpis.map(k => (
             <button
-              key={c.label}
+              key={k.label}
               type="button"
-              onClick={c.onClick}
-              disabled={!c.onClick}
-              className="text-left bg-white border border-gray-200 rounded-xl p-4 shadow-xs hover:border-blue-300 transition-colors disabled:hover:border-gray-200 cursor-pointer disabled:cursor-default min-w-0"
+              onClick={k.onClick}
+              disabled={!k.onClick}
+              className="text-left px-4 py-3 hover:bg-slate-50/80 transition-colors disabled:hover:bg-white cursor-pointer disabled:cursor-default min-w-0"
             >
-              <div className="text-[10px] font-bold uppercase tracking-wider text-gray-400 truncate">{c.label}</div>
-              <div className={`text-lg font-black mt-1 truncate ${c.tone}`}>{summary ? formatIDR(c.value || 0) : '…'}</div>
-              <div className="text-[10px] text-gray-400 font-semibold truncate">{c.sub}</div>
+              <div className="text-[11.5px] font-medium text-slate-500 truncate">{k.label}</div>
+              <div className={`text-[17px] font-semibold mt-0.5 tabular-nums truncate ${k.tone}`}>{summary ? formatIDR(k.value || 0) : '—'}</div>
+              <div className="text-[11px] text-slate-400 truncate">{k.sub}</div>
             </button>
           ))}
         </div>
 
-        {/* Toolbar */}
-        <div className="bg-white border border-gray-200 rounded-xl p-3 shadow-xs flex flex-col sm:flex-row gap-3 sm:items-center">
-          <select
-            value={view}
-            onChange={e => setView(e.target.value as PurchaseView)}
-            className="p-2.5 border border-gray-300 rounded-lg text-xs font-black text-gray-800 bg-white outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer"
-            aria-label="Tampilan"
-          >
-            {PURCHASE_VIEWS.map(v => (
-              <option key={v.key} value={v.key}>
-                {v.label}
-              </option>
-            ))}
-          </select>
-          <div className="relative flex-1 max-w-md">
+        {/* Zoho-style View selector + Search toolbar */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <select
+              value={view}
+              onChange={e => setView(e.target.value as PurchaseView)}
+              className="pl-3 pr-8 py-1.5 border border-slate-200 rounded-md text-[13px] font-semibold text-slate-800 bg-white outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 cursor-pointer"
+              aria-label="Filter Tampilan"
+            >
+              {PURCHASE_VIEWS.map(v => (
+                <option key={v.key} value={v.key}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+            <span className="text-xs text-slate-400 tabular-nums">{totalCount} transaksi</span>
+          </div>
+
+          <div className="relative w-full sm:w-72">
+            <span className="absolute left-3 top-2.5">
+              <SearchIcon />
+            </span>
             <input
               type="text"
-              placeholder="Cari no. pembelian atau pemasok..."
-              className="w-full p-2.5 pl-8 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 placeholder:text-gray-400"
+              placeholder="Cari no. pembelian, ref. pemasok, atau nama..."
+              className="w-full py-1.5 pl-8 pr-3 border border-slate-200 rounded-md text-[13px] text-slate-800 bg-white outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 placeholder:text-slate-400"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
             />
-            <span className="absolute left-3 top-3 text-gray-400 text-xs">🔍</span>
           </div>
         </div>
 
-        <div className={splitMode ? 'grid grid-cols-[380px_minmax(0,1fr)] gap-4 items-start' : ''}>
+        <div className={splitMode ? 'grid grid-cols-[360px_minmax(0,1fr)] gap-4 items-start' : ''}>
           {/* List */}
           <div className="min-w-0">
             {loading ? (
-              <div className="bg-white border border-gray-200 rounded-xl p-8 text-center text-xs font-bold text-gray-400 uppercase tracking-widest">Memuat data pembelian...</div>
+              <div className="bg-white border border-slate-200 rounded-lg p-10 text-center text-[13px] text-slate-400">Memuat data pembelian...</div>
             ) : purchases.length === 0 ? (
-              <div className="bg-white border border-gray-200 rounded-xl p-12 text-center shadow-xs">
-                <span className="text-3xl">📦</span>
-                <h3 className="text-sm font-extrabold text-gray-800 mt-2 uppercase tracking-wide">Belum ada pembelian</h3>
-                <p className="text-xs text-gray-400 mt-1">Tidak ada data untuk tampilan dan pencarian ini.</p>
+              <div className="bg-white border border-slate-200 rounded-lg p-12 text-center">
+                <h3 className="text-sm font-semibold text-slate-800">Belum ada data pembelian</h3>
+                <p className="text-xs text-slate-400 mt-1">Tidak ada transaksi yang cocok dengan tampilan atau pencarian ini.</p>
               </div>
             ) : splitMode || !isDesktop ? (
-              /* Compact list (split view left pane & mobile cards) */
-              <div className="bg-white border border-gray-200 rounded-xl shadow-xs divide-y divide-gray-100 overflow-hidden">
+              /* Compact list (Zoho split view left pane & mobile cards) */
+              <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100 overflow-hidden">
                 {purchases.map(p => {
                   const balance = Math.max(0, p.grand_total - p.amount_paid)
+                  const active = selectedId === p.id
                   return (
                     <button
                       key={p.id}
                       type="button"
                       onClick={() => openRow(p)}
-                      className={`w-full text-left p-3.5 hover:bg-gray-50 transition-colors cursor-pointer ${selectedId === p.id ? 'bg-blue-50/60 border-l-4 border-blue-500' : ''}`}
+                      className={`w-full text-left px-4 py-3 hover:bg-slate-50 transition-colors cursor-pointer ${active ? 'bg-blue-50/70 border-l-[3px] border-blue-600' : ''}`}
                     >
-                      <div className="flex justify-between gap-2">
+                      <div className="flex justify-between gap-3">
                         <div className="min-w-0">
-                          <div className="text-xs font-black text-gray-900 truncate">{p.suppliers?.name || 'Tanpa Pemasok'}</div>
-                          <div className="text-[10px] text-gray-400 font-semibold">
+                          <div className="text-[13px] font-semibold text-slate-900 truncate">{p.suppliers?.name || 'Tanpa Pemasok'}</div>
+                          <div className="text-[11.5px] text-slate-500 mt-0.5 truncate">
                             {p.purchase_number} · {formatDisplayDate(p.date, 'short', timezone)}
                           </div>
                         </div>
-                        <div className="text-right shrink-0">
-                          <div className="text-xs font-black text-gray-900">{formatIDR(p.grand_total)}</div>
-                          {balance > 0 && <div className="text-[10px] font-bold text-red-500">Sisa {formatIDR(balance)}</div>}
+                        <div className="text-right shrink-0 tabular-nums">
+                          <div className="text-[13px] font-semibold text-slate-900">{formatIDR(p.grand_total)}</div>
+                          {balance > 0 && p.document_status !== 'void' && <div className="text-[11px] text-red-600">Sisa {formatIDR(balance)}</div>}
                         </div>
                       </div>
-                      <div className="mt-1.5 flex items-center gap-2">
+                      <div className="mt-2 flex items-center gap-2">
                         <StatusBadge p={p} />
                         <ProgressDot level={receiptLevel(p)} title="Penerimaan barang" />
                         <ProgressDot level={paymentLevel(p)} title="Pembayaran" />
@@ -325,62 +360,67 @@ export default function PurchasesPage() {
                 })}
               </div>
             ) : (
-              /* Full Zoho-style table */
-              <div className="bg-white border border-gray-200 rounded-xl shadow-xs overflow-hidden">
+              /* Full Zoho Books table */
+              <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="bg-gray-50 border-b border-gray-200 text-[10px] text-gray-400 font-bold">
+                      <tr className="bg-[#f8fafc] border-b border-slate-200">
                         <SortHeader field="date" label="Tanggal" />
                         <SortHeader field="purchase_number" label="No. Pembelian" />
-                        <th className="p-3 uppercase tracking-widest">Pemasok</th>
-                        <th className="p-3 uppercase tracking-widest">Status</th>
-                        <th className="p-3 uppercase tracking-widest text-center">Diterima</th>
-                        <th className="p-3 uppercase tracking-widest text-center">Dibayar</th>
+                        <th className="py-2.5 px-4 text-[11.5px] font-medium text-slate-500">Pemasok</th>
+                        <th className="py-2.5 px-4 text-[11.5px] font-medium text-slate-500">Status</th>
+                        <th className="py-2.5 px-3 text-[11.5px] font-medium text-slate-500 text-center">Diterima</th>
+                        <th className="py-2.5 px-3 text-[11.5px] font-medium text-slate-500 text-center">Dibayar</th>
                         <SortHeader field="due_date" label="Jatuh Tempo" />
                         <SortHeader field="grand_total" label="Total" align="right" />
-                        <th className="p-3 uppercase tracking-widest text-right">Sisa Tagihan</th>
+                        <th className="py-2.5 px-4 text-[11.5px] font-medium text-slate-500 text-right">Sisa Tagihan</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-gray-100 text-xs font-semibold text-gray-700">
+                    <tbody className="divide-y divide-slate-100 text-[13px] text-slate-700">
                       {purchases.map(p => {
                         const balance = Math.max(0, p.grand_total - p.amount_paid)
                         return (
-                          <tr key={p.id} onClick={() => openRow(p)} className="hover:bg-gray-50/70 transition-colors cursor-pointer">
-                            <td className="p-3 whitespace-nowrap">{formatDisplayDate(p.date, 'short', timezone)}</td>
-                            <td className="p-3">
-                              <div className="font-bold text-blue-700">
-                                {p.purchase_number}
-                                {p.attachment_url && <span className="ml-1.5" title="Ada lampiran">📎</span>}
+                          <tr key={p.id} onClick={() => openRow(p)} className="hover:bg-[#f8fafc] transition-colors cursor-pointer">
+                            <td className="py-3 px-4 whitespace-nowrap text-slate-600">{formatDisplayDate(p.date, 'short', timezone)}</td>
+                            <td className="py-3 px-4">
+                              <div className="flex items-center gap-1.5 font-medium text-blue-600 hover:underline">
+                                <span>{p.purchase_number}</span>
+                                {p.attachment_url && <PaperclipIcon />}
                               </div>
-                              {p.supplier_reference && <div className="text-[10px] text-gray-400 font-semibold">{p.supplier_reference}</div>}
+                              {p.supplier_reference && <div className="text-[11px] text-slate-400">{p.supplier_reference}</div>}
                             </td>
-                            <td className="p-3 font-bold text-gray-900">{p.suppliers?.name || 'Tanpa Pemasok'}</td>
-                            <td className="p-3">
+                            <td className="py-3 px-4 font-medium text-slate-900">{p.suppliers?.name || 'Tanpa Pemasok'}</td>
+                            <td className="py-3 px-4">
                               <StatusBadge p={p} />
                             </td>
-                            <td className="p-3 text-center">
-                              <ProgressDot level={receiptLevel(p)} title={p.receipt_status === 'none' ? 'Belum diterima' : p.receipt_status === 'partial' ? 'Diterima sebagian' : 'Diterima penuh'} />
+                            <td className="py-3 px-3 text-center">
+                              <ProgressDot
+                                level={receiptLevel(p)}
+                                title={p.receipt_status === 'none' ? 'Belum diterima' : p.receipt_status === 'partial' ? 'Diterima sebagian' : 'Diterima penuh'}
+                              />
                             </td>
-                            <td className="p-3 text-center">
+                            <td className="py-3 px-3 text-center">
                               <ProgressDot level={paymentLevel(p)} title={`Dibayar ${formatIDR(p.amount_paid)}`} />
                             </td>
-                            <td className="p-3 whitespace-nowrap">
+                            <td className="py-3 px-4 whitespace-nowrap">
                               <DueCell p={p} />
                             </td>
-                            <td className="p-3 text-right font-bold text-gray-900 whitespace-nowrap">{formatIDR(p.grand_total)}</td>
-                            <td className={`p-3 text-right font-bold whitespace-nowrap ${balance > 0 ? 'text-red-600' : 'text-gray-300'}`}>{balance > 0 ? formatIDR(balance) : '—'}</td>
+                            <td className="py-3 px-4 text-right font-medium text-slate-900 tabular-nums whitespace-nowrap">{formatIDR(p.grand_total)}</td>
+                            <td className={`py-3 px-4 text-right font-medium tabular-nums whitespace-nowrap ${balance > 0 && p.document_status !== 'void' ? 'text-slate-900' : 'text-slate-300'}`}>
+                              {balance > 0 && p.document_status !== 'void' ? formatIDR(balance) : '—'}
+                            </td>
                           </tr>
                         )
                       })}
                     </tbody>
                     <tfoot>
-                      <tr className="bg-gray-50 border-t border-gray-200 text-xs font-black text-gray-700">
-                        <td className="p-3" colSpan={7}>
+                      <tr className="bg-[#f8fafc] border-t border-slate-200 text-[12.5px] font-semibold text-slate-700">
+                        <td className="py-2.5 px-4" colSpan={7}>
                           Total halaman ini
                         </td>
-                        <td className="p-3 text-right whitespace-nowrap">{formatIDR(pageTotals.total)}</td>
-                        <td className="p-3 text-right whitespace-nowrap text-red-600">{formatIDR(pageTotals.balance)}</td>
+                        <td className="py-2.5 px-4 text-right tabular-nums whitespace-nowrap">{formatIDR(pageTotals.total)}</td>
+                        <td className="py-2.5 px-4 text-right tabular-nums whitespace-nowrap text-red-600">{formatIDR(pageTotals.balance)}</td>
                       </tr>
                     </tfoot>
                   </table>
@@ -406,7 +446,7 @@ export default function PurchasesPage() {
             )}
           </div>
 
-          {/* Split view right pane */}
+          {/* Zoho-style Split View Right Pane */}
           {splitMode && selected && (
             <PurchaseDetailPane
               purchase={selected}
@@ -479,7 +519,7 @@ type PaneProps = {
 function PurchaseDetailPane({ purchase: p, timezone, onClose, onEdit, onReceive, onPay, onDuplicate, onDelete, onOpenFull, StatusBadge }: PaneProps) {
   const balance = Math.max(0, p.grand_total - p.amount_paid)
   const items = Array.isArray(p.items_json) ? p.items_json : []
-  const btn = 'px-3 py-1.5 rounded-lg border text-[10px] font-black uppercase tracking-wider transition-colors cursor-pointer'
+  const btn = 'px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer'
   const isDraft = p.document_status === 'draft'
   const isVoid = p.document_status === 'void'
   const canEdit = !isVoid && (isDraft || p.receipt_status === 'none' || p.payment_status === 'unpaid')
@@ -487,122 +527,137 @@ function PurchaseDetailPane({ purchase: p, timezone, onClose, onEdit, onReceive,
   const canPay = !isDraft && !isVoid && p.payment_status !== 'paid'
 
   return (
-    <section className="bg-white border border-gray-200 rounded-xl shadow-xs overflow-hidden sticky top-4 min-w-0">
-      <div className="px-5 py-3 border-b border-gray-200 bg-gray-50 flex flex-wrap items-center justify-between gap-2">
+    <section className="bg-[#f3f4f6] border border-slate-200 rounded-lg overflow-hidden sticky top-4 min-w-0">
+      {/* Zoho-style action toolbar */}
+      <div className="px-4 py-2.5 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <h2 className="text-sm font-black text-gray-900 truncate">{p.purchase_number}</h2>
+          <h2 className="text-sm font-semibold text-slate-900 truncate">{p.purchase_number}</h2>
           <StatusBadge p={p} />
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {canEdit && (
-            <button onClick={onEdit} className={`${btn} text-blue-700 bg-blue-50 border-blue-100 hover:bg-blue-100`}>
-              ✏️ Edit
+            <button onClick={onEdit} className={`${btn} text-slate-700 bg-white border-slate-200 hover:bg-slate-50`}>
+              Edit
             </button>
           )}
           {canReceive && (
-            <button onClick={onReceive} className={`${btn} text-indigo-700 bg-indigo-50 border-indigo-100 hover:bg-indigo-100`}>
-              📦 Terima Barang
+            <button onClick={onReceive} className={`${btn} text-white bg-indigo-600 border-indigo-600 hover:bg-indigo-700`}>
+              Terima Barang
             </button>
           )}
           {canPay && (
-            <button onClick={onPay} className={`${btn} text-emerald-700 bg-emerald-50 border-emerald-100 hover:bg-emerald-100`}>
-              💰 Bayar
+            <button onClick={onPay} className={`${btn} text-white bg-blue-600 border-blue-600 hover:bg-blue-700`}>
+              Catat Pembayaran
             </button>
           )}
-          <button onClick={onDuplicate} className={`${btn} text-gray-700 bg-white border-gray-200 hover:bg-gray-100`}>
-            ⧉ Duplikat
+          <button onClick={onDuplicate} className={`${btn} text-slate-700 bg-white border-slate-200 hover:bg-slate-50`}>
+            Duplikat
           </button>
-          <button onClick={onOpenFull} className={`${btn} text-gray-700 bg-white border-gray-200 hover:bg-gray-100`}>
-            📄 Detail &amp; Jurnal
+          <button onClick={onOpenFull} className={`${btn} text-slate-700 bg-white border-slate-200 hover:bg-slate-50`}>
+            Jurnal &amp; Riwayat
           </button>
           {!isVoid && (
-            <button onClick={onDelete} className={`${btn} text-red-600 bg-red-50 border-red-100 hover:bg-red-100`}>
-              {isDraft ? '🗑️ Hapus Draft' : '⊘ Void'}
+            <button onClick={onDelete} className={`${btn} text-red-600 bg-white border-slate-200 hover:bg-red-50`}>
+              {isDraft ? 'Hapus Draft' : 'Void'}
             </button>
           )}
-          <button onClick={onClose} className="ml-1 text-gray-400 hover:text-gray-700 text-sm cursor-pointer" aria-label="Tutup panel">
+          <button onClick={onClose} className="ml-1 text-slate-400 hover:text-slate-700 text-sm px-1 cursor-pointer" aria-label="Tutup panel">
             ✕
           </button>
         </div>
       </div>
 
-      <div className="p-6 space-y-6 max-h-[calc(100vh-8rem)] overflow-y-auto">
-        <div className="flex flex-wrap justify-between gap-4">
-          <div>
-            <div className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Pemasok</div>
-            <div className="text-base font-black text-gray-900">{p.suppliers?.name || 'Tanpa Pemasok'}</div>
+      {/* Paper document sheet */}
+      <div className="p-4 max-h-[calc(100vh-8rem)] overflow-y-auto">
+        <div className="bg-white border border-slate-200 rounded-md shadow-xs p-6 space-y-6">
+          <div className="flex flex-wrap justify-between gap-4 border-b border-slate-100 pb-5">
+            <div>
+              <div className="text-[11px] font-medium text-slate-400">Pemasok</div>
+              <div className="text-base font-semibold text-slate-900 mt-0.5">{p.suppliers?.name || 'Tanpa Pemasok'}</div>
+              {p.supplier_reference && <div className="text-xs text-slate-500 mt-1">Ref. Pemasok: {p.supplier_reference}</div>}
+            </div>
+            <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 text-xs text-right">
+              <span className="text-slate-400">Tanggal</span>
+              <span className="font-medium text-slate-800">{formatDisplayDate(p.date, 'medium', timezone)}</span>
+              <span className="text-slate-400">Jatuh Tempo</span>
+              <span className="font-medium text-slate-800">{p.due_date ? formatDisplayDate(p.due_date, 'medium', timezone) : '—'}</span>
+            </div>
           </div>
-          <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-xs">
-            <span className="text-gray-400 font-bold">Tanggal</span>
-            <span className="font-bold text-gray-800">{formatDisplayDate(p.date, 'medium', timezone)}</span>
-            <span className="text-gray-400 font-bold">Jatuh Tempo</span>
-            <span className="font-bold text-gray-800">{p.due_date ? formatDisplayDate(p.due_date, 'medium', timezone) : '—'}</span>
-          </div>
-        </div>
 
-        <table className="w-full text-left text-xs">
-          <thead>
-            <tr className="border-b-2 border-gray-200 text-[10px] uppercase tracking-widest text-gray-400">
-              <th className="py-2">Barang</th>
-              <th className="py-2 text-right">Qty</th>
-              <th className="py-2 text-right">Harga</th>
-              <th className="py-2 text-right">Jumlah</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-100 font-semibold text-gray-700">
-            {items.map((it, i) => (
-              <tr key={i}>
-                <td className="py-2 pr-2">{it.name}</td>
-                <td className="py-2 text-right">{it.quantity}</td>
-                <td className="py-2 text-right whitespace-nowrap">{formatIDR(it.price)}</td>
-                <td className="py-2 text-right whitespace-nowrap font-bold text-gray-900">{formatIDR(it.quantity * it.price)}</td>
+          <table className="w-full text-left text-[13px] border-collapse">
+            <thead>
+              <tr className="bg-[#f8fafc] border-y border-slate-200 text-[11.5px] font-medium text-slate-500">
+                <th className="py-2 px-3">Barang</th>
+                <th className="py-2 px-3 text-right">Qty</th>
+                <th className="py-2 px-3 text-right">Harga</th>
+                <th className="py-2 px-3 text-right">Jumlah</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-slate-700">
+              {items.map((it, i) => (
+                <tr key={i}>
+                  <td className="py-2.5 px-3">{it.name}</td>
+                  <td className="py-2.5 px-3 text-right tabular-nums">{it.quantity}</td>
+                  <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">{formatIDR(it.price)}</td>
+                  <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap font-medium text-slate-900">{formatIDR(it.quantity * it.price)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
 
-        <div className="ml-auto max-w-xs space-y-1.5 text-xs font-bold">
-          <div className="flex justify-between text-gray-500">
-            <span>Subtotal</span>
-            <span>{formatIDR(p.subtotal)}</span>
-          </div>
-          {p.discount_amount > 0 && (
-            <div className="flex justify-between text-red-500">
-              <span>Diskon</span>
-              <span>-{formatIDR(p.discount_amount)}</span>
+          <div className="flex flex-col sm:flex-row justify-between gap-4 pt-2">
+            <div className="text-xs text-slate-500 space-y-2 max-w-xs">
+              {p.notes && (
+                <div>
+                  <div className="font-medium text-slate-400">Catatan</div>
+                  <p className="text-slate-600 mt-0.5">{p.notes}</p>
+                </div>
+              )}
+              {p.attachment_url && (
+                <a href={p.attachment_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline">
+                  <PaperclipIcon /> Lihat lampiran nota
+                </a>
+              )}
             </div>
-          )}
-          {Number(p.tax_total || 0) !== 0 && (
-            <div className="flex justify-between text-blue-600">
-              <span>Pajak</span>
-              <span>{formatIDR(Number(p.tax_total))}</span>
+
+            <div className="w-full sm:w-64 space-y-1.5 text-[13px] tabular-nums">
+              <div className="flex justify-between text-slate-500">
+                <span>Subtotal</span>
+                <span>{formatIDR(p.subtotal)}</span>
+              </div>
+              {p.discount_amount > 0 && (
+                <div className="flex justify-between text-red-600">
+                  <span>Diskon</span>
+                  <span>-{formatIDR(p.discount_amount)}</span>
+                </div>
+              )}
+              {Number(p.tax_total || 0) !== 0 && (
+                <div className="flex justify-between text-slate-600">
+                  <span>Pajak</span>
+                  <span>{formatIDR(Number(p.tax_total))}</span>
+                </div>
+              )}
+              {p.other_fees > 0 && (
+                <div className="flex justify-between text-slate-600">
+                  <span>Biaya Tambahan</span>
+                  <span>+{formatIDR(p.other_fees)}</span>
+                </div>
+              )}
+              <div className="flex justify-between text-sm font-semibold text-slate-900 pt-2 border-t border-slate-200">
+                <span>Total</span>
+                <span>{formatIDR(p.grand_total)}</span>
+              </div>
+              <div className="flex justify-between text-emerald-700">
+                <span>Dibayar</span>
+                <span>-{formatIDR(p.amount_paid)}</span>
+              </div>
+              <div className={`flex justify-between text-sm font-semibold pt-2 border-t border-slate-200 ${balance > 0 && !isVoid ? 'text-red-600' : 'text-emerald-700'}`}>
+                <span>Sisa Tagihan</span>
+                <span>{isVoid ? formatIDR(0) : formatIDR(balance)}</span>
+              </div>
             </div>
-          )}
-          {p.other_fees > 0 && (
-            <div className="flex justify-between text-blue-500">
-              <span>Biaya Tambahan</span>
-              <span>+{formatIDR(p.other_fees)}</span>
-            </div>
-          )}
-          <div className="flex justify-between text-sm font-black text-gray-900 pt-2 border-t border-gray-300">
-            <span>Total</span>
-            <span>{formatIDR(p.grand_total)}</span>
-          </div>
-          <div className="flex justify-between text-emerald-700">
-            <span>Dibayar</span>
-            <span>-{formatIDR(p.amount_paid)}</span>
-          </div>
-          <div className={`flex justify-between text-sm font-black pt-2 border-t border-gray-300 ${balance > 0 ? 'text-red-600' : 'text-emerald-700'}`}>
-            <span>Sisa Tagihan</span>
-            <span>{formatIDR(balance)}</span>
           </div>
         </div>
-
-        {p.attachment_url && (
-          <a href={p.attachment_url} target="_blank" rel="noopener noreferrer" className="inline-flex text-[10px] font-bold text-amber-700 bg-amber-50 px-2 py-1 rounded border border-amber-100">
-            📎 Lihat Nota
-          </a>
-        )}
       </div>
     </section>
   )

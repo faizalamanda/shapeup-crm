@@ -43,8 +43,8 @@ type ComboProduct = ProductComboboxItem & { type?: 'physical' | 'service' }
 const emptyItem = (): PurchaseItem => ({ name: '', quantity: 1, price: 0, is_physical: true })
 
 const inputCls =
-  'w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white disabled:bg-gray-50 disabled:text-gray-400'
-const labelCls = 'block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5'
+  'w-full px-3 py-2 border border-slate-200 rounded-md text-[13px] text-slate-800 outline-none focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 bg-white disabled:bg-slate-50 disabled:text-slate-400'
+const labelCls = 'block text-xs font-medium text-slate-600 mb-1.5'
 
 type Props = { purchaseId?: string }
 
@@ -362,7 +362,7 @@ export function PurchaseForm({ purchaseId }: Props) {
         data: { publicUrl }
       } = supabase.storage.from('attachments').getPublicUrl(fileName)
       setAttachmentUrl(publicUrl)
-      setUploadProgress('Nota terunggah! ✅')
+      setUploadProgress('Nota berhasil diunggah')
     } catch (err: unknown) {
       console.error(err)
       alert('Gagal mengunggah nota: ' + (err instanceof Error ? err.message : String(err)))
@@ -496,13 +496,13 @@ export function PurchaseForm({ purchaseId }: Props) {
     >
       <form onSubmit={handleSubmit} className="space-y-5 pb-24">
         {lockedReason && (
-          <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-xs font-semibold text-amber-800">⚠️ {lockedReason}</div>
+          <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-xs font-medium text-amber-800">{lockedReason}</div>
         )}
 
         <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_360px] gap-5 items-start">
           {/* LEFT: header + item grid */}
           <div className="space-y-5 min-w-0">
-            <section className="bg-white border border-gray-200 rounded-xl p-5 shadow-xs">
+            <section className="bg-white border border-slate-200 rounded-lg p-5">
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 <div className="lg:col-span-2">
                   <div className="flex justify-between items-center mb-1.5">
@@ -514,9 +514,9 @@ export function PurchaseForm({ purchaseId }: Props) {
                           setQuickAddSupplierQuery('')
                           setIsQuickAddSupplierOpen(true)
                         }}
-                        className="text-[10px] font-black text-blue-600 hover:text-blue-800 uppercase tracking-wider cursor-pointer"
+                        className="text-xs font-medium text-blue-600 hover:text-blue-700 cursor-pointer"
                       >
-                        ➕ Pemasok Baru
+                        + Pemasok Baru
                       </button>
                     )}
                   </div>
@@ -598,28 +598,28 @@ export function PurchaseForm({ purchaseId }: Props) {
             </section>
 
             {/* Item grid */}
-            <section className="bg-white border border-gray-200 rounded-xl shadow-xs overflow-hidden">
-              <div className="px-5 py-3 border-b border-gray-100 flex justify-between items-center">
-                <h3 className="text-[10px] font-black uppercase tracking-widest text-gray-500">Rincian Barang</h3>
-                <span className="text-[10px] font-semibold text-gray-400">Baris baru otomatis ditambahkan</span>
+            <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-5 py-3 border-b border-slate-200 bg-[#f8fafc] flex justify-between items-center">
+                <h3 className="text-xs font-semibold text-slate-700">Rincian Barang</h3>
+                <span className="text-[11px] text-slate-400">Baris baru ditambahkan otomatis</span>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse min-w-[720px]">
                   <thead>
-                    <tr className="bg-gray-50 border-b border-gray-200 uppercase text-[10px] text-gray-400 font-bold tracking-widest">
-                      <th className="p-3 w-10">#</th>
-                      <th className="p-3">Produk</th>
-                      <th className="p-3 w-20 text-center">Fisik</th>
-                      <th className="p-3 w-24 text-right">Qty</th>
-                      <th className="p-3 w-36 text-right">Harga Satuan</th>
-                      <th className="p-3 w-36 text-right">Jumlah</th>
-                      <th className="p-3 w-10" />
+                    <tr className="bg-[#f8fafc] border-b border-slate-200 text-[11.5px] font-medium text-slate-500">
+                      <th className="py-2.5 px-3 w-10">#</th>
+                      <th className="py-2.5 px-3">Produk</th>
+                      <th className="py-2.5 px-3 w-20 text-center">Fisik</th>
+                      <th className="py-2.5 px-3 w-24 text-right">Qty</th>
+                      <th className="py-2.5 px-3 w-36 text-right">Harga Satuan</th>
+                      <th className="py-2.5 px-3 w-36 text-right">Jumlah</th>
+                      <th className="py-2.5 px-3 w-10" />
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-gray-100 text-xs">
+                  <tbody className="divide-y divide-slate-100 text-[13px]">
                     {items.map((item, idx) => (
-                      <tr key={idx} className="align-middle hover:bg-gray-50/40">
-                        <td className="p-3 text-gray-400 font-bold">{idx + 1}</td>
+                      <tr key={idx} className="align-middle hover:bg-slate-50/60">
+                        <td className="p-3 text-slate-400 tabular-nums">{idx + 1}</td>
                         <td className="p-2">
                           <ProductSelectCombobox
                             products={comboboxProducts}
@@ -646,7 +646,7 @@ export function PurchaseForm({ purchaseId }: Props) {
                             type="number"
                             min="1"
                             disabled={disabled}
-                            className={inputCls + ' text-right'}
+                            className={inputCls + ' text-right tabular-nums'}
                             value={item.quantity}
                             onChange={e => updateItem(idx, { quantity: parseInt(e.target.value) || 0 })}
                           />
@@ -656,12 +656,12 @@ export function PurchaseForm({ purchaseId }: Props) {
                             type="number"
                             min="0"
                             disabled={disabled}
-                            className={inputCls + ' text-right'}
+                            className={inputCls + ' text-right tabular-nums'}
                             value={item.price}
                             onChange={e => updateItem(idx, { price: parseFloat(e.target.value) || 0 })}
                           />
                         </td>
-                        <td className="p-3 text-right font-bold text-gray-900 whitespace-nowrap">{formatIDR(item.quantity * item.price)}</td>
+                        <td className="p-3 text-right font-medium text-slate-900 tabular-nums whitespace-nowrap">{formatIDR(item.quantity * item.price)}</td>
                         <td className="p-2 text-center">
                           <button
                             type="button"
@@ -679,23 +679,23 @@ export function PurchaseForm({ purchaseId }: Props) {
                 </table>
               </div>
               {!disabled && (
-                <div className="px-5 py-3 border-t border-gray-100">
+                <div className="px-5 py-3 border-t border-slate-100 bg-[#f8fafc]">
                   <button
                     type="button"
                     onClick={() => setItems(prev => [...prev, emptyItem()])}
-                    className="text-[10px] font-black text-blue-600 hover:text-blue-800 uppercase tracking-wider cursor-pointer"
+                    className="text-xs font-medium text-blue-600 hover:text-blue-700 cursor-pointer"
                   >
-                    ➕ Tambah Baris
+                    + Tambah Baris
                   </button>
                 </div>
               )}
             </section>
 
             {/* Attachment */}
-            <section className="bg-white border border-gray-200 rounded-xl p-5 shadow-xs">
+            <section className="bg-white border border-slate-200 rounded-lg p-5">
               <label className={labelCls + ' flex justify-between'}>
                 <span>Nota Pembelian / Surat Jalan</span>
-                <span className="text-[9px] text-gray-400 font-normal normal-case">(Otomatis dikompres)</span>
+                <span className="text-[11px] text-slate-400 font-normal">(Otomatis dikompres)</span>
               </label>
               <div className="flex gap-2 items-center">
                 <input type="file" accept="image/*,application/pdf" ref={fileInputRef} onChange={handleFileChange} className="hidden" />
@@ -703,29 +703,29 @@ export function PurchaseForm({ purchaseId }: Props) {
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   disabled={compressing || disabled}
-                  className="px-4 py-2 bg-gray-100 hover:bg-gray-200 border border-gray-300 text-gray-700 font-bold text-xs uppercase tracking-wider rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                  className="px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 font-medium text-xs rounded-md transition-colors cursor-pointer disabled:opacity-50"
                 >
-                  📂 {compressing ? 'Mengolah...' : 'Pilih Nota'}
+                  {compressing ? 'Mengolah...' : 'Pilih Lampiran'}
                 </button>
                 {attachmentUrl && (
                   <a
                     href={attachmentUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="text-[10px] font-bold text-emerald-600 bg-emerald-50 px-2 py-1 rounded border border-emerald-100"
+                    className="text-xs font-medium text-blue-600 hover:underline"
                   >
-                    📎 Lihat lampiran
+                    Lihat lampiran
                   </a>
                 )}
               </div>
-              {uploadProgress && <p className="text-[10px] text-gray-500 mt-1 font-semibold italic">{uploadProgress}</p>}
+              {uploadProgress && <p className="text-[11px] text-slate-500 mt-1.5">{uploadProgress}</p>}
             </section>
           </div>
 
           {/* RIGHT: sticky totals panel */}
           <aside className="xl:sticky xl:top-4 space-y-4">
-            <section className="bg-white border border-gray-200 rounded-xl p-5 shadow-xs space-y-4">
-              <h3 className="text-[10px] font-black uppercase tracking-widest text-gray-500">Ringkasan</h3>
+            <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+              <h3 className="text-xs font-semibold text-slate-700">Ringkasan</h3>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className={labelCls}>Diskon (Rp)</label>
@@ -753,19 +753,19 @@ export function PurchaseForm({ purchaseId }: Props) {
                 />
               )}
 
-              <div className="bg-gray-50 p-4 rounded-xl border border-gray-200 space-y-1.5 text-xs font-bold">
-                <div className="flex justify-between text-gray-500">
+              <div className="bg-[#f8fafc] p-4 rounded-md border border-slate-200 space-y-2 text-[13px] tabular-nums">
+                <div className="flex justify-between text-slate-500">
                   <span>Subtotal</span>
                   <span>{formatIDR(subtotal)}</span>
                 </div>
                 {parseFloat(discount) > 0 && (
-                  <div className="flex justify-between text-red-500">
+                  <div className="flex justify-between text-red-600">
                     <span>Diskon</span>
                     <span>-{formatIDR(parseFloat(discount))}</span>
                   </div>
                 )}
                 {taxCalc.taxLines.map((tl, i) => (
-                  <div key={`${tl.tax_id || tl.name}-${i}`} className={`flex justify-between ${tl.tax_type === 'withholding_tax' ? 'text-amber-600' : 'text-blue-600'}`}>
+                  <div key={`${tl.tax_id || tl.name}-${i}`} className={`flex justify-between ${tl.tax_type === 'withholding_tax' ? 'text-amber-600' : 'text-slate-600'}`}>
                     <span>{tl.short_code || tl.name}</span>
                     <span>
                       {tl.tax_type === 'withholding_tax'
@@ -777,12 +777,12 @@ export function PurchaseForm({ purchaseId }: Props) {
                   </div>
                 ))}
                 {parseFloat(fees) > 0 && (
-                  <div className="flex justify-between text-blue-500">
+                  <div className="flex justify-between text-slate-600">
                     <span>Biaya Tambahan</span>
                     <span>+{formatIDR(parseFloat(fees))}</span>
                   </div>
                 )}
-                <div className="flex justify-between text-base text-gray-900 font-black pt-2 border-t border-gray-300">
+                <div className="flex justify-between text-sm text-slate-900 font-semibold pt-2 border-t border-slate-200">
                   <span>Total</span>
                   <span>{formatIDR(grandTotal)}</span>
                 </div>
@@ -790,11 +790,11 @@ export function PurchaseForm({ purchaseId }: Props) {
             </section>
 
             {!isEdit && (
-              <section className="bg-white border border-gray-200 rounded-xl p-5 shadow-xs space-y-3">
-                <h3 className="text-[10px] font-black uppercase tracking-widest text-gray-500">Pembayaran Awal (Opsional)</h3>
+              <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+                <h3 className="text-xs font-semibold text-slate-700">Pembayaran Awal (Opsional)</h3>
                 <div>
                   <label className={labelCls}>Uang Muka / Dibayar (Rp)</label>
-                  <input type="number" min="0" max={grandTotal} className={inputCls} value={amountPaid} onChange={e => setAmountPaid(e.target.value)} />
+                  <input type="number" min="0" max={grandTotal} className={inputCls + ' tabular-nums'} value={amountPaid} onChange={e => setAmountPaid(e.target.value)} />
                 </div>
                 <div>
                   <label className={labelCls}>Dibayar dari (Kas/Bank)</label>
@@ -807,7 +807,7 @@ export function PurchaseForm({ purchaseId }: Props) {
                     ))}
                   </select>
                 </div>
-                <div className="flex justify-between text-xs font-black text-red-600 pt-2 border-t border-gray-100">
+                <div className="flex justify-between text-xs font-semibold text-red-600 pt-2 border-t border-slate-100 tabular-nums">
                   <span>Sisa Tagihan</span>
                   <span>{formatIDR(Math.max(0, grandTotal - (parseFloat(amountPaid) || 0)))}</span>
                 </div>
@@ -817,12 +817,12 @@ export function PurchaseForm({ purchaseId }: Props) {
         </div>
 
         {/* Sticky action bar */}
-        <div className="fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-gray-200 px-4 py-3">
+        <div className="fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 px-4 py-3">
           <div className="flex flex-wrap justify-end gap-2 max-w-[1600px] mx-auto">
             <button
               type="button"
               onClick={() => router.push('/purchases')}
-              className="px-4 py-2.5 border border-gray-300 text-gray-600 font-bold text-xs uppercase tracking-wider rounded-lg hover:bg-gray-50 transition-colors cursor-pointer"
+              className="px-4 py-2 border border-slate-200 text-slate-600 font-medium text-[13px] rounded-md hover:bg-slate-50 transition-colors cursor-pointer"
             >
               Batal
             </button>
@@ -832,7 +832,7 @@ export function PurchaseForm({ purchaseId }: Props) {
                   type="button"
                   onClick={() => submitWithMode('draft')}
                   disabled={saving || compressing || disabled}
-                  className="px-4 py-2.5 border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 font-bold text-xs uppercase tracking-wider rounded-lg transition-all disabled:opacity-50 cursor-pointer"
+                  className="px-4 py-2 border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium text-[13px] rounded-md transition-all disabled:opacity-50 cursor-pointer"
                 >
                   Simpan Draft
                 </button>
@@ -840,14 +840,14 @@ export function PurchaseForm({ purchaseId }: Props) {
                   type="button"
                   onClick={() => submitWithMode('ordered')}
                   disabled={saving || compressing || disabled}
-                  className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs uppercase tracking-wider rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-[13px] rounded-md transition-all disabled:opacity-50 cursor-pointer"
                 >
                   Simpan &amp; Pesan
                 </button>
                 <button
                   type="submit"
                   disabled={saving || compressing || disabled}
-                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs uppercase tracking-wider rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+                  className="px-5 py-2 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-medium text-[13px] rounded-md shadow-xs transition-all disabled:opacity-50 cursor-pointer"
                 >
                   {saving ? 'Menyimpan...' : 'Simpan & Terima Barang'}
                 </button>
@@ -859,7 +859,7 @@ export function PurchaseForm({ purchaseId }: Props) {
                     type="button"
                     onClick={() => submitWithMode('ordered')}
                     disabled={saving || compressing || disabled}
-                    className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs uppercase tracking-wider rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-[13px] rounded-md transition-all disabled:opacity-50 cursor-pointer"
                   >
                     Simpan &amp; Pesan
                   </button>
@@ -867,7 +867,7 @@ export function PurchaseForm({ purchaseId }: Props) {
                 <button
                   type="submit"
                   disabled={saving || compressing || disabled}
-                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs uppercase tracking-wider rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+                  className="px-5 py-2 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-medium text-[13px] rounded-md shadow-xs transition-all disabled:opacity-50 cursor-pointer"
                 >
                   {saving ? 'Menyimpan...' : 'Simpan Perubahan'}
                 </button>
@@ -890,26 +890,30 @@ export function PurchaseForm({ purchaseId }: Props) {
       {showSuccess &&
         mounted &&
         createPortal(
-          <div className="fixed inset-0 bg-gray-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-            <div className="bg-white rounded-xl shadow-lg border border-gray-200 max-w-sm w-full p-6 text-center space-y-4">
-              <div className="text-4xl">✅</div>
-              <h2 className="text-sm font-black uppercase tracking-wide text-gray-900">Pembelian tersimpan</h2>
-              <p className="text-xs text-gray-500">Stok dan jurnal hutang telah diperbarui.</p>
+          <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+            <div className="bg-white rounded-lg shadow-lg border border-slate-200 max-w-sm w-full p-6 text-center space-y-4">
+              <div className="mx-auto w-10 h-10 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="m4.5 12.75 6 6 9-13.5" />
+                </svg>
+              </div>
+              <h2 className="text-sm font-semibold text-slate-900">Pembelian tersimpan</h2>
+              <p className="text-xs text-slate-500">Data pembelian berhasil dicatat ke sistem.</p>
               <div className="flex flex-col gap-2">
                 <button
                   onClick={() => {
                     setShowSuccess(false)
                     resetForCreate()
                   }}
-                  className="w-full px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs uppercase tracking-wider rounded-lg cursor-pointer"
+                  className="w-full px-4 py-2 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-medium text-[13px] rounded-md cursor-pointer"
                 >
                   Buat Pembelian Lagi
                 </button>
                 <button
                   onClick={() => router.push('/purchases')}
-                  className="w-full px-4 py-2.5 border border-gray-300 text-gray-600 font-bold text-xs uppercase tracking-wider rounded-lg hover:bg-gray-50 cursor-pointer"
+                  className="w-full px-4 py-2 border border-slate-200 text-slate-600 font-medium text-[13px] rounded-md hover:bg-slate-50 cursor-pointer"
                 >
-                  Selesai & Kembali
+                  Selesai &amp; Kembali
                 </button>
               </div>
             </div>
