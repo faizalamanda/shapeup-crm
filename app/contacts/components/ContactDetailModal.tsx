@@ -450,6 +450,10 @@ export function ContactDetailModal({
                         <div className="text-slate-400 font-bold">Kategori</div>
                         <div className="font-bold text-slate-900 mt-0.5">{active.category || 'General'}</div>
                       </div>
+                      <div>
+                        <div className="text-slate-400 font-bold">NPWP / NIK</div>
+                        <div className="font-bold text-slate-900 mt-0.5 tabular-nums break-all">{active.tax_id || '-'}</div>
+                      </div>
                       <div className="sm:col-span-2">
                         <div className="text-slate-400 font-bold">Alamat</div>
                         <div className="font-semibold text-slate-800 mt-0.5">{active.address_text || '-'}</div>
@@ -468,13 +472,9 @@ export function ContactDetailModal({
                   {active.is_vendor && canVendor && (
                     <div className="rounded-xl border border-amber-200 bg-amber-50/30 p-4 space-y-3">
                       <h4 className="text-xs font-extrabold uppercase tracking-wider text-amber-800">
-                        Data Pajak & Rekening Pemasok
+                        Termin & Rekening Pemasok
                       </h4>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                        <div>
-                          <div className="text-slate-500 font-bold">NPWP / NIK</div>
-                          <div className="font-bold text-slate-900 mt-0.5">{active.tax_id || '-'}</div>
-                        </div>
                         <div>
                           <div className="text-slate-500 font-bold">Termin Pembayaran</div>
                           <div className="font-bold text-slate-900 mt-0.5">

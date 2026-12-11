@@ -213,7 +213,7 @@ export async function POST(req: Request) {
       address_text: body.address_text ? String(body.address_text).trim() : null,
       address_data: body.address_data && typeof body.address_data === 'object' ? body.address_data : null,
       metadata: incomingMeta,
-      tax_id: isVendor && body.tax_id ? String(body.tax_id).trim() : null,
+      tax_id: body.tax_id ? String(body.tax_id).trim() || null : null,
       payment_terms_days: isVendor ? paymentTermsDays : 0,
       credit_limit: isCustomer ? creditLimit : 0,
       bank_accounts: bankAccounts,

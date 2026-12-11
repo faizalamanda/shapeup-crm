@@ -401,7 +401,7 @@ export default function ContactsPage() {
                                   {c.payment_terms_days > 0 ? `NET ${c.payment_terms_days}` : 'Tunai'}
                                 </span>
                               )}
-                              {c.is_vendor && canVendor && c.tax_id && (
+                              {c.tax_id && (
                                 <span className="text-[10px] text-slate-500 font-semibold">
                                   NPWP: {c.tax_id}
                                 </span>

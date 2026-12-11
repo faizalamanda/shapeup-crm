@@ -394,10 +394,12 @@ export async function PATCH(
       updatePayload.default_ar_account_id = isUuid(body.default_ar_account_id) ? body.default_ar_account_id : null
     }
 
+    // tax_id (NPWP/NIK) is a universal identity field; mutate only when explicitly provided
+    if (body.tax_id !== undefined) {
+      updatePayload.tax_id = body.tax_id ? String(body.tax_id).trim() || null : null
+    }
+
     if (access.canViewVendors) {
-      if (body.tax_id !== undefined) {
-        updatePayload.tax_id = body.tax_id ? String(body.tax_id).trim() : null
-      }
       if (body.payment_terms_days !== undefined) {
         const rawTerms = Number(body.payment_terms_days)
         updatePayload.payment_terms_days = Number.isFinite(rawTerms) && rawTerms >= 0 ? Math.floor(rawTerms) : 0

@@ -172,7 +172,7 @@ export function sanitizeContactRow(row: any): ContactDirectoryItem {
 export function maskVendorFields(contact: ContactDirectoryItem): ContactDirectoryItem {
   return {
     ...contact,
-    tax_id: null,
+    // tax_id (NPWP/NIK) is a universal tax identity and is intentionally NOT masked
     payment_terms_days: 0,
     bank_accounts: [],
     default_ap_account_id: null,
