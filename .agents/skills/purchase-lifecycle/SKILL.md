@@ -9,9 +9,9 @@ description: Arsitektur Pembelian Gaya Zoho (3-Dimension Lifecycle), Penerimaan 
 Tabel `public.purchases` memisahkan status menjadi 3 kolom independen:
 1. `document_status` (`'draft' | 'ordered' | 'void'`): Diubah oleh aksi pengguna.
    - `draft` **TIDAK** memposting jurnal atau `stock_moves`.
-   - `ordered` (*Simpan & Pesan*) memposting jurnal `Dr 102100 Persediaan Dalam Perjalanan / Cr 201000 Hutang Usaha` dan `stock_moves(bucket = 'in_transit', type = 'receipt')` sehingga tagihan langsung muncul di Buku Besar & *Movement History* tanpa menambah stok siap jual (`bucket = 'main'`).
+   - `ordered` (*Simpan & Pesan*) memposting jurnal `Dr 102200 Persediaan Dalam Perjalanan / Cr 201000 Hutang Usaha` dan `stock_moves(bucket = 'in_transit', type = 'receipt')` sehingga tagihan langsung muncul di Buku Besar & *Movement History* tanpa menambah stok siap jual (`bucket = 'main'`).
    - `void` menandakan dokumen dibatalkan (append-only, tanpa `DELETE`).
-2. `receipt_status` (`'none' | 'partial' | 'full'`): Dihitung sistem dari perbandingan `purchase_items.qty_received` vs `quantity`. Saat *Terima Barang*, jurnal mereklasifikasi `Dr 102000 Persediaan Barang / Cr 102100 Persediaan Dalam Perjalanan` dan memindahkan `stock_moves` secara *append-only* dari `bucket = 'in_transit'` (`type = 'transfer'`) ke `bucket = 'main'` (`type = 'receipt'`).
+2. `receipt_status` (`'none' | 'partial' | 'full'`): Dihitung sistem dari perbandingan `purchase_items.qty_received` vs `quantity`. Saat *Terima Barang*, jurnal mereklasifikasi `Dr 102000 Persediaan Barang / Cr 102200 Persediaan Dalam Perjalanan` dan memindahkan `stock_moves` secara *append-only* dari `bucket = 'in_transit'` (`type = 'transfer'`) ke `bucket = 'main'` (`type = 'receipt'`).
 3. `payment_status` (`'unpaid' | 'partial' | 'paid'`): Dihitung sistem dari `amount_paid` vs `grand_total`.
 
 **Single Source of Truth (`v_purchase_ledger_balances`):**

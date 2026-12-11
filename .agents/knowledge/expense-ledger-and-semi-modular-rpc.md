@@ -35,10 +35,10 @@ Seluruh endpoint pengeluaran (`POST /api/expenses`, `PUT /api/expenses`, `POST /
 - `app/expenses/edit/[id]/page.tsx` wajib menggunakan `useUserContext()`, `useAccounts()`, `useSuppliers()` (SWR 0ms), mengambil `/api/expenses?id=...` langsung saat mount, serta melakukan update optimistik pada `localStorage` (`cache_expenses_${activeBizId}`) pasca-`PUT` tanpa `router.refresh()`.
 
 
-### 4. Purchase Lifecycle 3-Dimensi, Persediaan Dalam Perjalanan (`102100` + `in_transit`), & GL Single Source of Truth (`20261211100000`, `20261211100500`, `20261211133000`)
+### 4. Purchase Lifecycle 3-Dimensi, Persediaan Dalam Perjalanan (`102200` + `in_transit`), & GL Single Source of Truth (`20261211100000`, `20261211100500`, `20261211133000`)
 - **3 Status Independen di `public.purchases`:**
-  - `document_status`: `'draft' | 'ordered' | 'void'` (`draft` = 0 jurnal/stok; `ordered` = jurnal `Dr 102100 Persediaan Dalam Perjalanan / Cr 201000 Hutang Usaha` + `stock_moves(bucket='in_transit')`).
-  - `receipt_status`: `'none' | 'partial' | 'full'` (dihitung sistem dari `purchase_items.qty_received` vs `quantity`; saat terima barang mereklasifikasi `Dr 102000 / Cr 102100` dan memindahkan `stock_moves` *append-only* `in_transit` → `main`).
+  - `document_status`: `'draft' | 'ordered' | 'void'` (`draft` = 0 jurnal/stok; `ordered` = jurnal `Dr 102200 Persediaan Dalam Perjalanan / Cr 201000 Hutang Usaha` + `stock_moves(bucket='in_transit')`).
+  - `receipt_status`: `'none' | 'partial' | 'full'` (dihitung sistem dari `purchase_items.qty_received` vs `quantity`; saat terima barang mereklasifikasi `Dr 102000 / Cr 102200` dan memindahkan `stock_moves` *append-only* `in_transit` → `main`).
   - `payment_status`: `'unpaid' | 'partial' | 'paid'` (dihitung sistem dari `amount_paid` vs `grand_total`).
   - Data lama otomatis dimigrasi ke `ordered` + `full` beserta baris `purchase_items`.
 - **Single Source of Truth (`v_purchase_ledger_balances`):** View PostgreSQL (`security_invoker = true`) yang menghitung `gl_payable_balance` (`201000` credit − debit) langsung dari `journal_lines`, dipakai seragam oleh `/api/purchases`, kartu `Total Hutang`, dan `AP Aging` di `/api/accounting/reports`.

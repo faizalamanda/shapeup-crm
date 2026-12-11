@@ -161,7 +161,7 @@ export async function preparePurchaseLedgerData(
   ])
 
   const accHutang = accountMap['201000']
-  const accPersediaan = options?.useInTransitAccount ? (accountMap['102100'] || accountMap['102000']) : accountMap['102000']
+  const accPersediaan = options?.useInTransitAccount ? (accountMap['102200'] || accountMap['102000']) : accountMap['102000']
   const accBeban = accountMap['503000']
   const accPrepaidTax = accountMap['105100']
   const accTaxPayable = accountMap['201200']
@@ -438,7 +438,7 @@ export async function preparePurchaseReceiptLedgerData(
 
   const accHutang = accountMap['201000']
   const accPersediaan = accountMap['102000']
-  const accInTransit = accountMap['102100']
+  const accInTransit = accountMap['102200']
   const accBeban = accountMap['503000']
   if (!accHutang || !accPersediaan || !accBeban) {
     return { ok: false, error: 'Akun akuntansi wajib belum tersedia', status: 500 }

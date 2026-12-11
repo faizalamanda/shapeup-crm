@@ -8,6 +8,7 @@ export const DEFAULT_COA_TEMPLATE = [
   { code: '101300', name: 'Kas Kecil / Petty Cash', type: 'ASSET', sub_type: 'bank_cash' },
   { code: '102000', name: 'Persediaan Barang Dagangan', type: 'ASSET', sub_type: 'current_assets' },
   { code: '102100', name: 'Persediaan Karantina & Retur', type: 'ASSET', sub_type: 'current_assets' },
+  { code: '102200', name: 'Persediaan Dalam Perjalanan', type: 'ASSET', sub_type: 'current_assets' },
   { code: '103000', name: 'Piutang Usaha', type: 'ASSET', sub_type: 'receivable' },
   { code: '105000', name: 'Beban Dibayar di Muka', type: 'ASSET', sub_type: 'current_assets' },
   { code: '105100', name: 'Pajak Dibayar di Muka (PPN Masukan / PPh 23)', type: 'ASSET', sub_type: 'current_assets' },
