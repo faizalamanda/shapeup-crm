@@ -753,3 +753,7 @@ INSERT INTO public.accounts (code, name, type, sub_type, business_id)
 SELECT '102200', 'Persediaan Dalam Perjalanan', 'ASSET', 'current_assets', id
 FROM public.businesses
 ON CONFLICT (business_id, code) DO NOTHING;
+
+-- 9. Clean up any prior purchase in_transit stock_moves so Jurnal Stok only tracks main warehouse receipts
+DELETE FROM public.stock_moves
+WHERE source_type = 'purchase' AND bucket = 'in_transit';

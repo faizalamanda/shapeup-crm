@@ -120,6 +120,7 @@ export function PurchaseDetailModal({ purchase, accounts, onClose, onEdit }: Pur
           .select('id, created_at, reference, type, qty, bucket, origin_location_id, system_stock, in_transit_stock, products ( name )')
           .eq('source_type', 'purchase')
           .eq('source_id', purchaseId)
+          .eq('bucket', 'main')
           .order('created_at', { ascending: false })
         if (!error && data) {
           setStockMoves(data)
