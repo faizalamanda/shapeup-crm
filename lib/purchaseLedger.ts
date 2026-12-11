@@ -30,6 +30,9 @@ export type PurchaseLedgerInput = {
   amount_paid?: unknown
   payment_method_account_id?: unknown
   attachment_url?: unknown
+  supplier_reference?: unknown
+  payment_terms?: unknown
+  notes?: unknown
   tax_ids?: unknown
   tax_mode?: unknown
   tax_creditable?: unknown
@@ -55,6 +58,9 @@ export type PreparedPurchaseLedger = {
   payment_status: 'unpaid' | 'partial' | 'paid'
   items_json: PurchaseItemInput[]
   attachment_url: string | null
+  supplier_reference: string | null
+  payment_terms: string
+  notes: string | null
   tax_mode: TaxMode
   tax_creditable: boolean
   tax_total: number
@@ -90,9 +96,9 @@ export async function preparePurchaseLedgerData(
     return { ok: false, error: 'Missing required fields', status: 400 }
   }
 
-  const sanitizedItems: PurchaseItemInput[] = rawItems.map((raw: any) => ({
-    product_id: isUuid(raw?.product_id) ? raw.product_id : undefined,
-    variant_id: isUuid(raw?.variant_id) ? raw.variant_id : null,
+  const sanitizedItems: PurchaseItemInput[] = rawItems.map((raw: Record<string, unknown>) => ({
+    product_id: isUuid(raw?.product_id) ? (raw.product_id as string) : undefined,
+    variant_id: isUuid(raw?.variant_id) ? (raw.variant_id as string) : null,
     name: typeof raw?.name === 'string' ? raw.name.trim() : '',
     quantity: Math.max(0, Number(raw?.quantity) || 0),
     price: Math.max(0, Number(raw?.price) || 0),
@@ -107,6 +113,15 @@ export async function preparePurchaseLedgerData(
   const dueDate = typeof input.due_date === 'string' && input.due_date.trim() ? input.due_date.trim() : null
   const attachmentUrl = typeof input.attachment_url === 'string' && input.attachment_url.trim()
     ? input.attachment_url.trim()
+    : null
+  const supplierReference = typeof input.supplier_reference === 'string' && input.supplier_reference.trim()
+    ? input.supplier_reference.trim()
+    : null
+  const paymentTerms = typeof input.payment_terms === 'string' && input.payment_terms.trim()
+    ? input.payment_terms.trim()
+    : 'custom'
+  const notes = typeof input.notes === 'string' && input.notes.trim()
+    ? input.notes.trim()
     : null
   const paymentMethodAccountId = isUuid(input.payment_method_account_id) ? input.payment_method_account_id : null
 
@@ -332,6 +347,9 @@ export async function preparePurchaseLedgerData(
       payment_status: paymentStatus,
       items_json: sanitizedItems,
       attachment_url: attachmentUrl,
+      supplier_reference: supplierReference,
+      payment_terms: paymentTerms,
+      notes,
       tax_mode: taxMode,
       tax_creditable: taxCreditable,
       tax_total: taxCalc.netTaxTotal,
@@ -349,3 +367,148 @@ export async function preparePurchaseLedgerData(
   }
 }
 
+
+export type ReceiveItemInput = {
+  purchase_item_id: string
+  quantity: number
+}
+
+export async function preparePurchaseReceiptLedgerData(
+  params: {
+    purchaseId: string
+    receivedDate: string
+    receiptNumber?: string | null
+    notes?: string | null
+    attachmentUrl?: string | null
+    items: ReceiveItemInput[]
+  },
+  businessId: string,
+  supabase: SupabaseClient
+): Promise<
+  | { ok: true; data: Record<string, unknown> }
+  | { ok: false; error: string; status: number }
+> {
+  const { purchaseId, receivedDate, receiptNumber, notes, attachmentUrl, items } = params
+  if (!isUuid(purchaseId) || !receivedDate || !Array.isArray(items) || items.length === 0) {
+    return { ok: false, error: 'Data penerimaan barang tidak valid', status: 400 }
+  }
+
+  const [{ data: purchase, error: pErr }, { data: pItems, error: piErr }, accountMap] = await Promise.all([
+    supabase
+      .from('purchases')
+      .select('id, subtotal, discount_amount, other_fees, grand_total, tax_total, document_status')
+      .eq('id', purchaseId)
+      .eq('business_id', businessId)
+      .single(),
+    supabase
+      .from('purchase_items')
+      .select('id, product_id, description, quantity, unit_price, qty_received, is_physical')
+      .eq('purchase_id', purchaseId)
+      .eq('business_id', businessId),
+    ensureExpenseAccounts(businessId, supabase)
+  ])
+
+  if (pErr || !purchase) return { ok: false, error: 'Pembelian tidak ditemukan', status: 404 }
+  if (purchase.document_status !== 'ordered') {
+    return { ok: false, error: 'Hanya pembelian berstatus Dipesan yang dapat menerima barang', status: 400 }
+  }
+  if (piErr || !pItems) return { ok: false, error: 'Gagal memuat item pembelian', status: 500 }
+
+  const accHutang = accountMap['201000']
+  const accPersediaan = accountMap['102000']
+  const accBeban = accountMap['503000']
+  if (!accHutang || !accPersediaan || !accBeban) {
+    return { ok: false, error: 'Akun akuntansi wajib belum tersedia', status: 500 }
+  }
+
+  const itemMap = new Map(pItems.map(i => [i.id, i]))
+  const validLines: { purchase_item_id: string; product_id: string | null; quantity: number; unit_cost: number; is_physical: boolean }[] = []
+  let physRaw = 0
+  let svcRaw = 0
+
+  for (const reqItem of items) {
+    if (!isUuid(reqItem.purchase_item_id)) continue
+    const qty = Math.max(0, Number(reqItem.quantity) || 0)
+    if (qty <= 0) continue
+    const dbItem = itemMap.get(reqItem.purchase_item_id)
+    if (!dbItem) return { ok: false, error: 'Item pembelian tidak ditemukan', status: 400 }
+    const remaining = Math.max(0, Number(dbItem.quantity) - Number(dbItem.qty_received))
+    if (qty > remaining) {
+      return { ok: false, error: `Jumlah diterima melebihi sisa pesanan untuk ${dbItem.description}`, status: 400 }
+    }
+    const lineVal = qty * Number(dbItem.unit_price)
+    if (dbItem.is_physical) physRaw += lineVal
+    else svcRaw += lineVal
+    validLines.push({
+      purchase_item_id: dbItem.id,
+      product_id: dbItem.product_id,
+      quantity: qty,
+      unit_cost: Number(dbItem.unit_price),
+      is_physical: Boolean(dbItem.is_physical)
+    })
+  }
+
+  if (validLines.length === 0) {
+    return { ok: false, error: 'Masukkan minimal 1 barang dengan jumlah > 0', status: 400 }
+  }
+
+  // Allocate proportional grand_total (preserving discount/tax/fees ratio across partial receipts)
+  const orderSubtotal = Math.max(1, Number(purchase.subtotal) || (physRaw + svcRaw))
+  const receivedSubtotal = physRaw + svcRaw
+  const ratio = Math.min(1, receivedSubtotal / orderSubtotal)
+  const receivedTotal = Math.round(Number(purchase.grand_total) * ratio)
+  let physDebit = 0
+  let svcDebit = 0
+  if (receivedSubtotal > 0) {
+    physDebit = Math.round((receivedTotal * physRaw) / receivedSubtotal)
+    svcDebit = receivedTotal - physDebit
+  }
+
+  const journalLines: PurchaseJournalLine[] = []
+  if (physDebit > 0) journalLines.push({ account_id: accPersediaan, debit: physDebit, credit: 0 })
+  if (svcDebit > 0) journalLines.push({ account_id: accBeban, debit: svcDebit, credit: 0 })
+  if (receivedTotal > 0) journalLines.push({ account_id: accHutang, debit: 0, credit: receivedTotal })
+
+  if (journalLines.length > 0) {
+    const check = validateBalancedJournalLines(journalLines)
+    if (!check.balanced) {
+      return { ok: false, error: `Jurnal penerimaan tidak seimbang (selisih Rp ${check.diff})`, status: 500 }
+    }
+  }
+
+  const aggMap = new Map<string, { qty: number; raw: number }>()
+  for (const l of validLines) {
+    if (!l.is_physical || !l.product_id) continue
+    const prev = aggMap.get(l.product_id) || { qty: 0, raw: 0 }
+    aggMap.set(l.product_id, { qty: prev.qty + l.quantity, raw: prev.raw + l.quantity * l.unit_cost })
+  }
+  const aggEntries = Array.from(aggMap.entries()).map(([product_id, a]) => ({ product_id, qty: a.qty, raw: a.raw, net_cost: 0 }))
+  if (aggEntries.length > 0 && physDebit > 0) {
+    let allocated = 0
+    let maxIdx = 0
+    for (let i = 0; i < aggEntries.length; i++) {
+      const share = physRaw > 0 ? Math.round((physDebit * aggEntries[i].raw) / physRaw) : Math.round(physDebit / aggEntries.length)
+      aggEntries[i].net_cost = share
+      allocated += share
+      if (aggEntries[i].raw > aggEntries[maxIdx].raw) maxIdx = i
+    }
+    const rem = physDebit - allocated
+    if (rem !== 0) aggEntries[maxIdx].net_cost = Math.max(0, aggEntries[maxIdx].net_cost + rem)
+  }
+
+  return {
+    ok: true,
+    data: {
+      business_id: businessId,
+      purchase_id: purchaseId,
+      received_date: receivedDate,
+      receipt_number: receiptNumber || null,
+      notes: notes || null,
+      attachment_url: attachmentUrl || null,
+      items: validLines.map(l => ({ purchase_item_id: l.purchase_item_id, quantity: l.quantity, unit_cost: l.unit_cost })),
+      journal_lines: journalLines,
+      physical_items_aggregated: aggEntries.map(e => ({ product_id: e.product_id, qty: e.qty, net_cost: e.net_cost })),
+      move_timestamp: new Date().toISOString()
+    }
+  }
+}

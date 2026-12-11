@@ -33,6 +33,9 @@ type Purchase = {
   grand_total: number
   amount_paid: number
   payment_status: 'unpaid' | 'partial' | 'paid'
+  document_status?: 'draft' | 'ordered' | 'void' | null
+  receipt_status?: 'none' | 'partial' | 'full' | null
+  reversal_transaction_id?: string | null
   items_json: PurchaseItem[]
   attachment_url: string | null
   tax_mode?: string | null
@@ -134,11 +137,22 @@ export function PurchaseDetailModal({ purchase, accounts, onClose, onEdit }: Pur
         setJournalLoading(true)
         setJournalError(null)
         try {
-          const { data: payData } = await supabase.from('purchase_payments').select('transaction_id').eq('purchase_id', purchaseId)
-          const txIds = [txId].filter(Boolean) as string[]
-          if (payData) {
-            payData.forEach(p => { if (p.transaction_id) txIds.push(p.transaction_id) })
-          }
+          const [{ data: payData }, { data: recData }] = await Promise.all([
+            supabase.from('purchase_payments').select('transaction_id, reversal_transaction_id').eq('purchase_id', purchaseId),
+            supabase.from('purchase_receipts').select('transaction_id, reversal_transaction_id').eq('purchase_id', purchaseId)
+          ])
+          const txSet = new Set<string>()
+          if (txId) txSet.add(txId)
+          if (purchase?.reversal_transaction_id) txSet.add(purchase.reversal_transaction_id)
+          payData?.forEach((p: { transaction_id?: string | null; reversal_transaction_id?: string | null }) => {
+            if (p.transaction_id) txSet.add(p.transaction_id)
+            if (p.reversal_transaction_id) txSet.add(p.reversal_transaction_id)
+          })
+          recData?.forEach((r: { transaction_id?: string | null; reversal_transaction_id?: string | null }) => {
+            if (r.transaction_id) txSet.add(r.transaction_id)
+            if (r.reversal_transaction_id) txSet.add(r.reversal_transaction_id)
+          })
+          const txIds = Array.from(txSet)
 
           if (txIds.length === 0) {
             setTransactions([])
@@ -179,7 +193,7 @@ export function PurchaseDetailModal({ purchase, accounts, onClose, onEdit }: Pur
       }
       fetchJournal()
     }
-  }, [purchase?.id, purchase?.transaction_id, activeTab, hasFetchedJournal])
+  }, [purchase?.id, purchase?.transaction_id, purchase?.reversal_transaction_id, activeTab, hasFetchedJournal])
 
   const formatIDR = (val: any) => new Intl.NumberFormat('id-ID', { 
     style: 'currency', currency: 'IDR', maximumFractionDigits: 0 
@@ -211,9 +225,14 @@ export function PurchaseDetailModal({ purchase, accounts, onClose, onEdit }: Pur
   const outstandingAmount = Math.max(0, purchase.grand_total - purchase.amount_paid)
   const taxSummary = extractPurchaseTaxSummary(purchase)
 
+  const canEdit =
+    Boolean(onEdit) &&
+    purchase.document_status !== 'void' &&
+    (purchase.document_status === 'draft' || purchase.receipt_status === 'none' || purchase.payment_status === 'unpaid')
+
   const modalFooter = (
     <div className="flex justify-end gap-2 w-full">
-      {purchase.payment_status === 'unpaid' && onEdit && (
+      {canEdit && onEdit && (
         <button 
           onClick={() => {
             onClose()
@@ -234,7 +253,7 @@ export function PurchaseDetailModal({ purchase, accounts, onClose, onEdit }: Pur
       title={`Tagihan #${purchase.purchase_number}`}
       description={`${purchase.suppliers?.name || 'Tanpa Pemasok'} • ${purchase.date}`}
       desktopSize="xl"
-      footer={purchase.payment_status === 'unpaid' && onEdit ? modalFooter : undefined}
+      footer={canEdit ? modalFooter : undefined}
     >
       <div className="flex flex-col md:flex-row min-h-full bg-white font-sans">
         

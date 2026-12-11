@@ -1,0 +1,922 @@
+"use client"
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
+import { createPortal } from 'react-dom'
+import { useRouter } from 'next/navigation'
+import { supabase } from '@/lib/supabase'
+import { PageLayout } from '@/components/ui/PageLayout'
+import { SupplierSelectCombobox } from '@/components/SupplierSelectCombobox'
+import { ProductSelectCombobox, ProductComboboxItem } from '@/components/ProductSelectCombobox'
+import { fetchAllBusinessProducts } from '@/lib/chunkedQueryHelper'
+import QuickAddSupplierModal from '@/components/QuickAddSupplierModal'
+import { useModalBackHandler } from '@/hooks/useModalBackHandler'
+import { useUserContext } from '@/components/UserContext'
+import { PurchaseTaxControls } from '@/components/PurchaseTaxControls'
+import { BusinessTaxRate, calculatePurchaseTaxes, extractPurchaseTaxSummary, TaxMode } from '@/lib/taxEngine'
+import { getLocalDateString } from '@/lib/timeUtils'
+import { invalidateAccountingReportCache } from '../../accounting/utils'
+import {
+  Account,
+  addDaysToDateString,
+  DUPLICATE_PURCHASE_KEY,
+  formatIDR,
+  PAYMENT_TERMS,
+  PaymentTerm,
+  Purchase,
+  PurchaseItem,
+  Supplier
+} from '../lib/purchaseTypes'
+
+type Product = {
+  id: string
+  name: string
+  sku: string | null
+  price: number
+  cost_price: number
+  type: 'physical' | 'service'
+  stock_quantity?: number | null
+  stock_type?: string | null
+  product_variants?: { id: string; name: string; sku: string | null; price: number; cost_price: number | null; stock_quantity?: number | null }[]
+}
+
+type ComboProduct = ProductComboboxItem & { type?: 'physical' | 'service' }
+
+const emptyItem = (): PurchaseItem => ({ name: '', quantity: 1, price: 0, is_physical: true })
+
+const inputCls =
+  'w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white disabled:bg-gray-50 disabled:text-gray-400'
+const labelCls = 'block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5'
+
+type Props = { purchaseId?: string }
+
+export function PurchaseForm({ purchaseId }: Props) {
+  const router = useRouter()
+  const isEdit = Boolean(purchaseId)
+  const { activeBusiness, bizLoading } = useUserContext()
+  const activeBizId = activeBusiness?.id || null
+  const timezone = activeBusiness?.timezone || 'Asia/Jakarta'
+  const todayStr = useMemo(() => getLocalDateString(undefined, timezone), [timezone])
+
+  const [suppliers, setSuppliers] = useState<Supplier[]>([])
+  const [products, setProducts] = useState<Product[]>([])
+  const [accounts, setAccounts] = useState<Account[]>([])
+  const [availableTaxes, setAvailableTaxes] = useState<BusinessTaxRate[]>([])
+  const [loadingPurchase, setLoadingPurchase] = useState(isEdit)
+  const [loadError, setLoadError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [mounted, setMounted] = useState(false)
+  const [showSuccess, setShowSuccess] = useState(false)
+  const [lockedReason, setLockedReason] = useState('')
+
+  // Form state
+  const [supplierId, setSupplierId] = useState('')
+  const [purchaseNumber, setPurchaseNumber] = useState('')
+  const [supplierReference, setSupplierReference] = useState('')
+  const [notes, setNotes] = useState('')
+  const [date, setDate] = useState('')
+  const [paymentTerm, setPaymentTerm] = useState<PaymentTerm>('custom')
+  const [dueDate, setDueDate] = useState('')
+  const [existingDocStatus, setExistingDocStatus] = useState<'draft' | 'ordered' | 'void'>('draft')
+  const [existingReceiptStatus, setExistingReceiptStatus] = useState<'none' | 'partial' | 'full'>('none')
+  const [items, setItems] = useState<PurchaseItem[]>([emptyItem()])
+  const [discount, setDiscount] = useState('0')
+  const [fees, setFees] = useState('0')
+  const [amountPaid, setAmountPaid] = useState('0')
+  const [paymentAccountId, setPaymentAccountId] = useState('')
+  const [attachmentUrl, setAttachmentUrl] = useState('')
+  const [taxIds, setTaxIds] = useState<string[]>([])
+  const [taxMode, setTaxMode] = useState<TaxMode>('exclusive')
+  const [taxCreditable, setTaxCreditable] = useState(true)
+
+  const [uploadProgress, setUploadProgress] = useState('')
+  const [compressing, setCompressing] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const isSubmittingRef = useRef(false)
+
+  const [isQuickAddSupplierOpen, setIsQuickAddSupplierOpen] = useState(false)
+  const [quickAddSupplierQuery, setQuickAddSupplierQuery] = useState('')
+
+  useModalBackHandler(showSuccess, () => setShowSuccess(false))
+
+  useEffect(() => setMounted(true), [])
+
+  const resetForCreate = useCallback(() => {
+    setSupplierId('')
+    setPurchaseNumber(`PUR-${Date.now().toString().slice(-6)}`)
+    setSupplierReference('')
+    setNotes('')
+    setDate(todayStr)
+    setPaymentTerm('custom')
+    setDueDate('')
+    setItems([emptyItem()])
+    setDiscount('0')
+    setFees('0')
+    setAmountPaid('0')
+    setPaymentAccountId('')
+    setAttachmentUrl('')
+    setTaxIds([])
+    setTaxMode('exclusive')
+    setTaxCreditable(true)
+    setUploadProgress('')
+  }, [todayStr])
+
+  // Initialize create form (+ duplicate payload from localStorage)
+  useEffect(() => {
+    if (isEdit) return
+    resetForCreate()
+    try {
+      const raw = localStorage.getItem(DUPLICATE_PURCHASE_KEY)
+      if (raw) {
+        localStorage.removeItem(DUPLICATE_PURCHASE_KEY)
+        const dup = JSON.parse(raw) as Purchase
+        const taxSum = extractPurchaseTaxSummary(dup)
+        setSupplierId(dup.supplier_id || '')
+        if (Array.isArray(dup.items_json) && dup.items_json.length > 0) setItems(dup.items_json)
+        setDiscount(String(dup.discount_amount || 0))
+        setFees(String(dup.other_fees || 0))
+        setTaxIds(taxSum.taxLines.map(l => l.tax_id).filter((id): id is string => Boolean(id)))
+        setTaxMode(taxSum.isInclusive ? 'inclusive' : 'exclusive')
+        setTaxCreditable(taxSum.isCreditable)
+      }
+    } catch {
+      /* ignore malformed duplicate payload */
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isEdit])
+
+  // Load existing purchase for edit (fires immediately; API reads auth from cookie)
+  useEffect(() => {
+    if (!purchaseId) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const res = await fetch(`/api/purchases?id=${encodeURIComponent(purchaseId)}`)
+        const data = await res.json().catch(() => null)
+        if (!res.ok || !data) throw new Error(data?.error || 'Pembelian tidak ditemukan')
+        if (cancelled) return
+        const p = data as Purchase
+        const taxSum = extractPurchaseTaxSummary(p)
+        setSupplierId(p.supplier_id || '')
+        setPurchaseNumber(p.purchase_number)
+        setSupplierReference(p.supplier_reference || '')
+        setNotes(p.notes || '')
+        setDate(p.date)
+        setDueDate(p.due_date || '')
+        setPaymentTerm((p.payment_terms as PaymentTerm) || 'custom')
+        setExistingDocStatus(p.document_status || 'ordered')
+        setExistingReceiptStatus(p.receipt_status || 'full')
+        setItems(Array.isArray(p.items_json) && p.items_json.length > 0 ? p.items_json : [emptyItem()])
+        setDiscount(String(p.discount_amount || 0))
+        setFees(String(p.other_fees || 0))
+        setAmountPaid(String(p.amount_paid || 0))
+        setAttachmentUrl(p.attachment_url || '')
+        setTaxIds(taxSum.taxLines.map(l => l.tax_id).filter((id): id is string => Boolean(id)))
+        setTaxMode(taxSum.isInclusive ? 'inclusive' : 'exclusive')
+        setTaxCreditable(taxSum.isCreditable)
+        if (p.document_status === 'void') {
+          setLockedReason('Pembelian ini sudah di-void dan tidak dapat diubah.')
+        } else if (p.payment_status !== 'unpaid' && p.receipt_status !== 'none') {
+          setLockedReason('Pembelian ini sudah memiliki pembayaran sehingga tidak dapat diubah. Void pembayaran terlebih dahulu.')
+        }
+      } catch (err: unknown) {
+        if (!cancelled) setLoadError(err instanceof Error ? err.message : 'Gagal memuat pembelian')
+      } finally {
+        if (!cancelled) setLoadingPurchase(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [purchaseId])
+
+  // Lookups: suppliers, products (chunked), accounts, taxes
+  useEffect(() => {
+    if (bizLoading || !activeBizId) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const [supRes, prodData, accRes, taxRes] = await Promise.all([
+          fetch('/api/suppliers'),
+          fetchAllBusinessProducts<Product>(supabase, activeBizId, {
+            selectWithVariants:
+              'id, name, sku, price, cost_price, type, stock_quantity, stock_type, product_variants(id, name, sku, price, cost_price, stock_quantity)',
+            selectVariantsOnly:
+              'id, name, sku, price, cost_price, type, stock_quantity, stock_type, product_variants(id, name, sku, price, cost_price, stock_quantity)',
+            selectFallback: 'id, name, sku, price, cost_price, type, stock_quantity, stock_type'
+          }),
+          supabase.from('accounts').select('id, code, name, type').eq('business_id', activeBizId).order('code', { ascending: true }),
+          fetch(`/api/taxes?business_id=${encodeURIComponent(activeBizId)}`)
+            .then(r => (r.ok ? r.json() : null))
+            .catch(() => null)
+        ])
+        if (cancelled) return
+        if (supRes.ok) setSuppliers(await supRes.json())
+        if (prodData) setProducts(prodData)
+        if (accRes.data) setAccounts(accRes.data)
+        if (taxRes?.taxes && Array.isArray(taxRes.taxes)) setAvailableTaxes(taxRes.taxes)
+      } catch (err) {
+        console.error('Error fetching purchase lookups:', err)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [activeBizId, bizLoading])
+
+  const comboboxProducts = useMemo<ComboProduct[]>(() => {
+    const list: ComboProduct[] = []
+    for (const p of products) {
+      if (Array.isArray(p.product_variants) && p.product_variants.length > 0) {
+        for (const v of p.product_variants) {
+          list.push({
+            id: p.id,
+            variant_id: v.id,
+            name: `${p.name} - ${v.name}`,
+            price: Number(v.price || p.price || 0),
+            sku: v.sku || p.sku || null,
+            cost_price: Number(v.cost_price) > 0 ? Number(v.cost_price) : p.cost_price ?? null,
+            stock_quantity: v.stock_quantity ?? null,
+            stock_type: p.stock_type || 'tracked',
+            is_variant: true,
+            type: p.type
+          })
+        }
+      } else {
+        list.push({
+          id: p.id,
+          variant_id: null,
+          name: p.name,
+          price: Number(p.price || 0),
+          sku: p.sku || null,
+          cost_price: p.cost_price ?? null,
+          stock_quantity: p.stock_quantity ?? null,
+          stock_type: p.stock_type || 'tracked',
+          is_variant: false,
+          type: p.type
+        })
+      }
+    }
+    return list
+  }, [products])
+
+  const paymentAccounts = useMemo(() => accounts.filter(a => a.type === 'ASSET' && a.code.startsWith('101')), [accounts])
+
+  // Payment terms → auto due date
+  const applyTerm = (term: PaymentTerm, baseDate: string) => {
+    setPaymentTerm(term)
+    const def = PAYMENT_TERMS.find(t => t.key === term)
+    if (def && def.days !== null && baseDate) setDueDate(addDaysToDateString(baseDate, def.days))
+  }
+
+  const subtotal = useMemo(() => items.reduce((s, i) => s + i.quantity * i.price, 0), [items])
+
+  const taxCalc = useMemo(
+    () =>
+      calculatePurchaseTaxes({
+        baseAmount: Math.max(0, subtotal - (parseFloat(discount) || 0)),
+        availableTaxes,
+        selectedTaxIds: taxIds,
+        taxMode,
+        taxCreditable,
+        otherFees: parseFloat(fees) || 0
+      }),
+    [subtotal, discount, fees, availableTaxes, taxIds, taxMode, taxCreditable]
+  )
+  const grandTotal = taxCalc.grandTotal
+
+  const updateItem = (idx: number, patch: Partial<PurchaseItem>) =>
+    setItems(prev => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)))
+
+  const selectProduct = (idx: number, p: ComboProduct | null) => {
+    if (!p) {
+      updateItem(idx, { product_id: undefined, variant_id: null, name: '' })
+      return
+    }
+    setItems(prev => {
+      const next = prev.map((it, i) =>
+        i === idx
+          ? {
+              product_id: p.id,
+              variant_id: p.variant_id || null,
+              name: p.name,
+              quantity: it.quantity,
+              price: p.cost_price || p.price || 0,
+              is_physical: p.type ? p.type === 'physical' : true
+            }
+          : it
+      )
+      // Spreadsheet feel: auto-append a blank row when the last row gets a product
+      if (idx === prev.length - 1) next.push(emptyItem())
+      return next
+    })
+  }
+
+  const removeItem = (idx: number) => setItems(prev => (prev.length === 1 ? prev : prev.filter((_, i) => i !== idx)))
+
+  // Attachment upload with compression
+  const compressImage = (file: File): Promise<Blob> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.readAsDataURL(file)
+      reader.onload = event => {
+        const img = new Image()
+        img.src = event.target?.result as string
+        img.onload = () => {
+          const canvas = document.createElement('canvas')
+          const MAX = 1024
+          let w = img.width
+          let h = img.height
+          if (w > h && w > MAX) {
+            h *= MAX / w
+            w = MAX
+          } else if (h > MAX) {
+            w *= MAX / h
+            h = MAX
+          }
+          canvas.width = w
+          canvas.height = h
+          canvas.getContext('2d')?.drawImage(img, 0, 0, w, h)
+          canvas.toBlob(b => (b ? resolve(b) : reject('Blob null')), 'image/jpeg', 0.75)
+        }
+      }
+    })
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file || !activeBizId) return
+    setCompressing(true)
+    setUploadProgress('Mempersiapkan berkas...')
+    try {
+      let finalFile: Blob | File = file
+      if (file.type.startsWith('image/')) {
+        setUploadProgress('Mengompres nota pembelian...')
+        finalFile = await compressImage(file)
+      }
+      setUploadProgress('Mengunggah nota...')
+      const ext = file.type.startsWith('image/') ? 'jpg' : file.name.split('.').pop()
+      const fileName = `${activeBizId}/${Date.now()}_purchase_receipt.${ext}`
+      const { error } = await supabase.storage
+        .from('attachments')
+        .upload(fileName, finalFile, { contentType: file.type.startsWith('image/') ? 'image/jpeg' : file.type, upsert: true })
+      if (error) throw error
+      const {
+        data: { publicUrl }
+      } = supabase.storage.from('attachments').getPublicUrl(fileName)
+      setAttachmentUrl(publicUrl)
+      setUploadProgress('Nota terunggah! ✅')
+    } catch (err: unknown) {
+      console.error(err)
+      alert('Gagal mengunggah nota: ' + (err instanceof Error ? err.message : String(err)))
+      setUploadProgress('')
+    } finally {
+      setCompressing(false)
+    }
+  }
+
+  const submitWithMode = async (docMode: 'draft' | 'ordered' | 'ordered_and_received') => {
+    if (isSubmittingRef.current || lockedReason) return
+
+    // Ignore trailing blank rows produced by spreadsheet auto-append
+    const filled = items.filter(i => i.product_id || i.name.trim())
+    if (filled.length === 0) {
+      alert('Tambahkan minimal 1 barang pembelian.')
+      return
+    }
+    if (filled.some(i => !i.name.trim() || i.quantity <= 0 || i.price < 0)) {
+      alert('Mohon periksa baris barang: nama wajib diisi dan harga/kuantitas harus valid.')
+      return
+    }
+    const noProduct = filled.findIndex(i => !i.product_id)
+    if (noProduct !== -1) {
+      alert(`Baris ke-${noProduct + 1} ("${filled[noProduct].name || 'kosong'}") belum terhubung ke produk. Pilih produk dari daftar.`)
+      return
+    }
+    if (taxCalc.rawGrandTotalBeforeClamp < 0) {
+      alert('Total potongan pajak tidak boleh melebihi total tagihan pembelian!')
+      return
+    }
+    const paid = docMode === 'ordered_and_received' ? (parseFloat(amountPaid) || 0) : 0
+    if (!isEdit && paid > 0 && !paymentAccountId) {
+      alert('Pilih Kas/Bank untuk uang muka/pembayaran awal!')
+      return
+    }
+    if (paid > grandTotal) {
+      alert('Uang muka tidak boleh melebihi total tagihan!')
+      return
+    }
+
+    isSubmittingRef.current = true
+    setSaving(true)
+    try {
+      const payload = {
+        business_id: activeBizId || undefined,
+        supplier_id: supplierId || null,
+        purchase_number: purchaseNumber.trim(),
+        supplier_reference: supplierReference.trim() || null,
+        payment_terms: paymentTerm,
+        notes: notes.trim() || null,
+        document_status: docMode,
+        date,
+        due_date: dueDate || null,
+        items: filled.map(i => ({
+          product_id: i.product_id,
+          variant_id: i.variant_id || null,
+          name: i.name.trim(),
+          quantity: i.quantity,
+          price: i.price,
+          is_physical: i.is_physical
+        })),
+        discount_amount: parseFloat(discount) || 0,
+        other_fees: parseFloat(fees) || 0,
+        amount_paid: paid,
+        payment_method_account_id: paymentAccountId || null,
+        attachment_url: attachmentUrl || null,
+        tax_ids: taxIds,
+        tax_mode: taxMode,
+        tax_creditable: taxCreditable
+      }
+      const res = await fetch(isEdit ? `/api/purchases?id=${purchaseId}` : '/api/purchases', {
+        method: isEdit ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json', ...(activeBizId ? { 'x-business-id': activeBizId } : {}) },
+        body: JSON.stringify(payload)
+      })
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null)
+        throw new Error(errData?.error || 'Gagal menyimpan pembelian')
+      }
+      if (activeBizId) invalidateAccountingReportCache(activeBizId)
+      if (isEdit) {
+        router.push('/purchases')
+      } else {
+        setShowSuccess(true)
+      }
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Gagal menyimpan pembelian')
+    } finally {
+      isSubmittingRef.current = false
+      setSaving(false)
+    }
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const mode = isEdit && existingReceiptStatus === 'none' ? (existingDocStatus === 'draft' ? 'draft' : 'ordered') : 'ordered_and_received'
+    await submitWithMode(mode)
+  }
+
+  const disabled = Boolean(lockedReason)
+
+  if (loadingPurchase) {
+    return (
+      <PageLayout title="Edit Pembelian" width="full">
+        <div className="bg-white border border-gray-200 rounded-xl p-8 text-center text-xs font-bold text-gray-400 uppercase tracking-widest">
+          Memuat data pembelian...
+        </div>
+      </PageLayout>
+    )
+  }
+
+  if (loadError) {
+    return (
+      <PageLayout title="Edit Pembelian" width="full">
+        <div className="bg-red-50 border border-red-200 rounded-xl p-6 text-sm text-red-700 font-semibold">
+          {loadError}
+          <button onClick={() => router.push('/purchases')} className="ml-3 underline cursor-pointer">
+            Kembali ke daftar
+          </button>
+        </div>
+      </PageLayout>
+    )
+  }
+
+  return (
+    <PageLayout
+      title={isEdit ? `Edit Pembelian ${purchaseNumber}` : 'Pembelian Baru'}
+      description="Catat pembelian barang dari pemasok. Stok & jurnal hutang diperbarui otomatis saat disimpan."
+      width="full"
+    >
+      <form onSubmit={handleSubmit} className="space-y-5 pb-24">
+        {lockedReason && (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-xs font-semibold text-amber-800">⚠️ {lockedReason}</div>
+        )}
+
+        <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_360px] gap-5 items-start">
+          {/* LEFT: header + item grid */}
+          <div className="space-y-5 min-w-0">
+            <section className="bg-white border border-gray-200 rounded-xl p-5 shadow-xs">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="lg:col-span-2">
+                  <div className="flex justify-between items-center mb-1.5">
+                    <label className={labelCls + ' !mb-0'}>Pemasok</label>
+                    {!disabled && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuickAddSupplierQuery('')
+                          setIsQuickAddSupplierOpen(true)
+                        }}
+                        className="text-[10px] font-black text-blue-600 hover:text-blue-800 uppercase tracking-wider cursor-pointer"
+                      >
+                        ➕ Pemasok Baru
+                      </button>
+                    )}
+                  </div>
+                  <SupplierSelectCombobox
+                    suppliers={suppliers}
+                    selectedSupplierId={supplierId}
+                    onSelectSupplier={id => setSupplierId(id)}
+                    onAddNewSupplier={q => {
+                      setQuickAddSupplierQuery(q || '')
+                      setIsQuickAddSupplierOpen(true)
+                    }}
+                    placeholder="Cari & pilih pemasok..."
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>No. Pembelian *</label>
+                  <input type="text" required disabled={disabled} className={inputCls} value={purchaseNumber} onChange={e => setPurchaseNumber(e.target.value)} />
+                </div>
+                <div>
+                  <label className={labelCls}>Tanggal Pembelian *</label>
+                  <input
+                    type="date"
+                    required
+                    disabled={disabled}
+                    className={inputCls}
+                    value={date}
+                    onChange={e => {
+                      setDate(e.target.value)
+                      if (paymentTerm !== 'custom') applyTerm(paymentTerm, e.target.value)
+                    }}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Termin Pembayaran</label>
+                  <select disabled={disabled} className={inputCls} value={paymentTerm} onChange={e => applyTerm(e.target.value as PaymentTerm, date)}>
+                    {PAYMENT_TERMS.map(t => (
+                      <option key={t.key} value={t.key}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className={labelCls}>Jatuh Tempo</label>
+                  <input
+                    type="date"
+                    disabled={disabled}
+                    className={inputCls}
+                    value={dueDate}
+                    onChange={e => {
+                      setDueDate(e.target.value)
+                      setPaymentTerm('custom')
+                    }}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Ref. Pemasok (No. Faktur/SJ)</label>
+                  <input
+                    type="text"
+                    disabled={disabled}
+                    placeholder="Opsional..."
+                    className={inputCls}
+                    value={supplierReference}
+                    onChange={e => setSupplierReference(e.target.value)}
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className={labelCls}>Catatan Internal</label>
+                  <input
+                    type="text"
+                    disabled={disabled}
+                    placeholder="Catatan pengiriman, syarat, dll..."
+                    className={inputCls}
+                    value={notes}
+                    onChange={e => setNotes(e.target.value)}
+                  />
+                </div>
+              </div>
+            </section>
+
+            {/* Item grid */}
+            <section className="bg-white border border-gray-200 rounded-xl shadow-xs overflow-hidden">
+              <div className="px-5 py-3 border-b border-gray-100 flex justify-between items-center">
+                <h3 className="text-[10px] font-black uppercase tracking-widest text-gray-500">Rincian Barang</h3>
+                <span className="text-[10px] font-semibold text-gray-400">Baris baru otomatis ditambahkan</span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse min-w-[720px]">
+                  <thead>
+                    <tr className="bg-gray-50 border-b border-gray-200 uppercase text-[10px] text-gray-400 font-bold tracking-widest">
+                      <th className="p-3 w-10">#</th>
+                      <th className="p-3">Produk</th>
+                      <th className="p-3 w-20 text-center">Fisik</th>
+                      <th className="p-3 w-24 text-right">Qty</th>
+                      <th className="p-3 w-36 text-right">Harga Satuan</th>
+                      <th className="p-3 w-36 text-right">Jumlah</th>
+                      <th className="p-3 w-10" />
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 text-xs">
+                    {items.map((item, idx) => (
+                      <tr key={idx} className="align-middle hover:bg-gray-50/40">
+                        <td className="p-3 text-gray-400 font-bold">{idx + 1}</td>
+                        <td className="p-2">
+                          <ProductSelectCombobox
+                            products={comboboxProducts}
+                            selectedProductId={item.product_id || null}
+                            selectedVariantId={item.variant_id || null}
+                            selectedProductName={item.name}
+                            showCostPrice
+                            placeholder="Ketik nama / SKU produk..."
+                            onSelectProduct={p => selectProduct(idx, p as ComboProduct)}
+                            onClearProduct={() => selectProduct(idx, null)}
+                          />
+                        </td>
+                        <td className="p-2 text-center">
+                          <input
+                            type="checkbox"
+                            disabled={disabled}
+                            checked={item.is_physical}
+                            onChange={e => updateItem(idx, { is_physical: e.target.checked })}
+                            className="rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                          />
+                        </td>
+                        <td className="p-2">
+                          <input
+                            type="number"
+                            min="1"
+                            disabled={disabled}
+                            className={inputCls + ' text-right'}
+                            value={item.quantity}
+                            onChange={e => updateItem(idx, { quantity: parseInt(e.target.value) || 0 })}
+                          />
+                        </td>
+                        <td className="p-2">
+                          <input
+                            type="number"
+                            min="0"
+                            disabled={disabled}
+                            className={inputCls + ' text-right'}
+                            value={item.price}
+                            onChange={e => updateItem(idx, { price: parseFloat(e.target.value) || 0 })}
+                          />
+                        </td>
+                        <td className="p-3 text-right font-bold text-gray-900 whitespace-nowrap">{formatIDR(item.quantity * item.price)}</td>
+                        <td className="p-2 text-center">
+                          <button
+                            type="button"
+                            onClick={() => removeItem(idx)}
+                            disabled={disabled || items.length === 1}
+                            className="text-red-500 hover:text-red-700 text-xs font-bold px-1.5 py-1 disabled:opacity-30 cursor-pointer"
+                            aria-label="Hapus baris"
+                          >
+                            ✕
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {!disabled && (
+                <div className="px-5 py-3 border-t border-gray-100">
+                  <button
+                    type="button"
+                    onClick={() => setItems(prev => [...prev, emptyItem()])}
+                    className="text-[10px] font-black text-blue-600 hover:text-blue-800 uppercase tracking-wider cursor-pointer"
+                  >
+                    ➕ Tambah Baris
+                  </button>
+                </div>
+              )}
+            </section>
+
+            {/* Attachment */}
+            <section className="bg-white border border-gray-200 rounded-xl p-5 shadow-xs">
+              <label className={labelCls + ' flex justify-between'}>
+                <span>Nota Pembelian / Surat Jalan</span>
+                <span className="text-[9px] text-gray-400 font-normal normal-case">(Otomatis dikompres)</span>
+              </label>
+              <div className="flex gap-2 items-center">
+                <input type="file" accept="image/*,application/pdf" ref={fileInputRef} onChange={handleFileChange} className="hidden" />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={compressing || disabled}
+                  className="px-4 py-2 bg-gray-100 hover:bg-gray-200 border border-gray-300 text-gray-700 font-bold text-xs uppercase tracking-wider rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  📂 {compressing ? 'Mengolah...' : 'Pilih Nota'}
+                </button>
+                {attachmentUrl && (
+                  <a
+                    href={attachmentUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[10px] font-bold text-emerald-600 bg-emerald-50 px-2 py-1 rounded border border-emerald-100"
+                  >
+                    📎 Lihat lampiran
+                  </a>
+                )}
+              </div>
+              {uploadProgress && <p className="text-[10px] text-gray-500 mt-1 font-semibold italic">{uploadProgress}</p>}
+            </section>
+          </div>
+
+          {/* RIGHT: sticky totals panel */}
+          <aside className="xl:sticky xl:top-4 space-y-4">
+            <section className="bg-white border border-gray-200 rounded-xl p-5 shadow-xs space-y-4">
+              <h3 className="text-[10px] font-black uppercase tracking-widest text-gray-500">Ringkasan</h3>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className={labelCls}>Diskon (Rp)</label>
+                  <input type="number" min="0" disabled={disabled} className={inputCls} value={discount} onChange={e => setDiscount(e.target.value)} />
+                </div>
+                <div>
+                  <label className={labelCls}>Ongkir / Lainnya</label>
+                  <input type="number" min="0" disabled={disabled} className={inputCls} value={fees} onChange={e => setFees(e.target.value)} />
+                </div>
+              </div>
+
+              {activeBizId && !disabled && (
+                <PurchaseTaxControls
+                  businessId={activeBizId}
+                  availableTaxes={availableTaxes}
+                  selectedTaxIds={taxIds}
+                  taxMode={taxMode}
+                  taxCreditable={taxCreditable}
+                  taxCalc={taxCalc}
+                  contextLabel="Pembelian"
+                  onChangeSelectedTaxIds={setTaxIds}
+                  onChangeTaxMode={setTaxMode}
+                  onChangeTaxCreditable={setTaxCreditable}
+                  onTaxCreated={t => setAvailableTaxes(prev => [...prev, t])}
+                />
+              )}
+
+              <div className="bg-gray-50 p-4 rounded-xl border border-gray-200 space-y-1.5 text-xs font-bold">
+                <div className="flex justify-between text-gray-500">
+                  <span>Subtotal</span>
+                  <span>{formatIDR(subtotal)}</span>
+                </div>
+                {parseFloat(discount) > 0 && (
+                  <div className="flex justify-between text-red-500">
+                    <span>Diskon</span>
+                    <span>-{formatIDR(parseFloat(discount))}</span>
+                  </div>
+                )}
+                {taxCalc.taxLines.map((tl, i) => (
+                  <div key={`${tl.tax_id || tl.name}-${i}`} className={`flex justify-between ${tl.tax_type === 'withholding_tax' ? 'text-amber-600' : 'text-blue-600'}`}>
+                    <span>{tl.short_code || tl.name}</span>
+                    <span>
+                      {tl.tax_type === 'withholding_tax'
+                        ? `-${formatIDR(tl.tax_amount)}`
+                        : tl.is_inclusive
+                          ? `(Inkl.) ${formatIDR(tl.tax_amount)}`
+                          : `+${formatIDR(tl.tax_amount)}`}
+                    </span>
+                  </div>
+                ))}
+                {parseFloat(fees) > 0 && (
+                  <div className="flex justify-between text-blue-500">
+                    <span>Biaya Tambahan</span>
+                    <span>+{formatIDR(parseFloat(fees))}</span>
+                  </div>
+                )}
+                <div className="flex justify-between text-base text-gray-900 font-black pt-2 border-t border-gray-300">
+                  <span>Total</span>
+                  <span>{formatIDR(grandTotal)}</span>
+                </div>
+              </div>
+            </section>
+
+            {!isEdit && (
+              <section className="bg-white border border-gray-200 rounded-xl p-5 shadow-xs space-y-3">
+                <h3 className="text-[10px] font-black uppercase tracking-widest text-gray-500">Pembayaran Awal (Opsional)</h3>
+                <div>
+                  <label className={labelCls}>Uang Muka / Dibayar (Rp)</label>
+                  <input type="number" min="0" max={grandTotal} className={inputCls} value={amountPaid} onChange={e => setAmountPaid(e.target.value)} />
+                </div>
+                <div>
+                  <label className={labelCls}>Dibayar dari (Kas/Bank)</label>
+                  <select className={inputCls} value={paymentAccountId} onChange={e => setPaymentAccountId(e.target.value)} disabled={(parseFloat(amountPaid) || 0) <= 0}>
+                    <option value="">-- Pilih Kas/Bank --</option>
+                    {paymentAccounts.map(a => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex justify-between text-xs font-black text-red-600 pt-2 border-t border-gray-100">
+                  <span>Sisa Tagihan</span>
+                  <span>{formatIDR(Math.max(0, grandTotal - (parseFloat(amountPaid) || 0)))}</span>
+                </div>
+              </section>
+            )}
+          </aside>
+        </div>
+
+        {/* Sticky action bar */}
+        <div className="fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-gray-200 px-4 py-3">
+          <div className="flex flex-wrap justify-end gap-2 max-w-[1600px] mx-auto">
+            <button
+              type="button"
+              onClick={() => router.push('/purchases')}
+              className="px-4 py-2.5 border border-gray-300 text-gray-600 font-bold text-xs uppercase tracking-wider rounded-lg hover:bg-gray-50 transition-colors cursor-pointer"
+            >
+              Batal
+            </button>
+            {!isEdit ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => submitWithMode('draft')}
+                  disabled={saving || compressing || disabled}
+                  className="px-4 py-2.5 border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 font-bold text-xs uppercase tracking-wider rounded-lg transition-all disabled:opacity-50 cursor-pointer"
+                >
+                  Simpan Draft
+                </button>
+                <button
+                  type="button"
+                  onClick={() => submitWithMode('ordered')}
+                  disabled={saving || compressing || disabled}
+                  className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs uppercase tracking-wider rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+                >
+                  Simpan &amp; Pesan
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving || compressing || disabled}
+                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs uppercase tracking-wider rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+                >
+                  {saving ? 'Menyimpan...' : 'Simpan & Terima Barang'}
+                </button>
+              </>
+            ) : (
+              <>
+                {existingDocStatus === 'draft' && (
+                  <button
+                    type="button"
+                    onClick={() => submitWithMode('ordered')}
+                    disabled={saving || compressing || disabled}
+                    className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs uppercase tracking-wider rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+                  >
+                    Simpan &amp; Pesan
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={saving || compressing || disabled}
+                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs uppercase tracking-wider rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+                >
+                  {saving ? 'Menyimpan...' : 'Simpan Perubahan'}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </form>
+
+      <QuickAddSupplierModal
+        isOpen={isQuickAddSupplierOpen}
+        onClose={() => setIsQuickAddSupplierOpen(false)}
+        initialName={quickAddSupplierQuery}
+        onSuccess={s => {
+          setSuppliers(prev => [...prev, s])
+          setSupplierId(s.id)
+        }}
+      />
+
+      {showSuccess &&
+        mounted &&
+        createPortal(
+          <div className="fixed inset-0 bg-gray-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+            <div className="bg-white rounded-xl shadow-lg border border-gray-200 max-w-sm w-full p-6 text-center space-y-4">
+              <div className="text-4xl">✅</div>
+              <h2 className="text-sm font-black uppercase tracking-wide text-gray-900">Pembelian tersimpan</h2>
+              <p className="text-xs text-gray-500">Stok dan jurnal hutang telah diperbarui.</p>
+              <div className="flex flex-col gap-2">
+                <button
+                  onClick={() => {
+                    setShowSuccess(false)
+                    resetForCreate()
+                  }}
+                  className="w-full px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs uppercase tracking-wider rounded-lg cursor-pointer"
+                >
+                  Buat Pembelian Lagi
+                </button>
+                <button
+                  onClick={() => router.push('/purchases')}
+                  className="w-full px-4 py-2.5 border border-gray-300 text-gray-600 font-bold text-xs uppercase tracking-wider rounded-lg hover:bg-gray-50 cursor-pointer"
+                >
+                  Selesai & Kembali
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+    </PageLayout>
+  )
+}
+

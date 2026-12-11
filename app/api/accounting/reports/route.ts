@@ -141,6 +141,7 @@ export async function GET(req: NextRequest) {
               .from('purchases')
               .select('grand_total, amount_paid, payment_status, due_date')
               .eq('business_id', businessId)
+              .eq('document_status', 'ordered')
               .in('payment_status', ['unpaid', 'partial']),
             supabaseAdmin
               .from('expenses')

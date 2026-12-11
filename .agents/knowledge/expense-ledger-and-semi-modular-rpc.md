@@ -34,3 +34,16 @@ Seluruh endpoint pengeluaran (`POST /api/expenses`, `PUT /api/expenses`, `POST /
 - `app/api/expenses/route.ts` dan `app/api/expenses/bulk/route.ts` wajib menggunakan `getApiContext({ req, requestedBusinessId })`, `try...catch` saat `req.json()`, dan `isUuid()` untuk parameter ID.
 - `app/expenses/edit/[id]/page.tsx` wajib menggunakan `useUserContext()`, `useAccounts()`, `useSuppliers()` (SWR 0ms), mengambil `/api/expenses?id=...` langsung saat mount, serta melakukan update optimistik pada `localStorage` (`cache_expenses_${activeBizId}`) pasca-`PUT` tanpa `router.refresh()`.
 
+
+### 4. Purchase Lifecycle 3-Dimensi, Penerimaan Parsial, & Append-Only Void (`20261211100000` & `20261211100500`)
+- **3 Status Independen di `public.purchases`:**
+  - `document_status`: `'draft' | 'ordered' | 'void'` (diubah aksi user; `draft` & `ordered` tanpa penerimaan tidak memposting jurnal/stok).
+  - `receipt_status`: `'none' | 'partial' | 'full'` (dihitung sistem dari `purchase_items.qty_received` vs `quantity`).
+  - `payment_status`: `'unpaid' | 'partial' | 'paid'` (dihitung sistem dari `amount_paid` vs `grand_total`).
+  - Data lama otomatis dimigrasi ke `ordered` + `full` beserta baris `purchase_items`.
+- **RPC ACID Tambahan:**
+  - `save_purchase_draft_v1(payload jsonb)` — simpan/edit `draft` atau `ordered` tanpa jurnal/stok.
+  - `receive_purchase_goods_v1(payload jsonb)` — penerimaan barang sebagian/penuh via `purchase_receipts` & `purchase_receipt_items`, disertai `preparePurchaseReceiptLedgerData()` di `lib/purchaseLedger.ts`, update WAC, dan `stock_moves` (`bucket = 'main'`).
+  - `pay_purchase_v1(payload jsonb)` — pembayaran ACID di `POST /api/purchases/[id]/pay` (menggantikan rollback manual `transactions.delete()`).
+  - `void_purchase_v1(p_business_id, p_purchase_id, p_reason)` — hapus fisik hanya untuk `draft`; untuk `ordered` wajib posting jurnal pembalik + `stock_moves` kompensasi negatif (append-only).
+- **Filter Lintas Modul:** Laporan AP Aging (`app/api/accounting/reports/route.ts`), ringkasan kontak pemasok (`app/api/contacts/[id]/route.ts`), dan laporan produk (`app/reports/product-performance/page.tsx`) wajib memfilter `document_status = 'ordered'` / mengecualikan `draft` dan `void`.

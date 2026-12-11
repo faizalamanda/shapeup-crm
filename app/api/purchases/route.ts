@@ -2,6 +2,8 @@ import { getApiContext } from '@/lib/apiContext'
 import { preparePurchaseLedgerData } from '@/lib/purchaseLedger'
 import { invalidateHppCache } from '@/lib/recipeHelper'
 import { isUuid } from '@/lib/utils'
+import { fetchAllSupabaseRows } from '@/lib/chunkedQueryHelper'
+import { getLocalDateString } from '@/lib/timeUtils'
 import { NextResponse } from 'next/server'
 
 export async function GET(req: Request) {
@@ -17,6 +19,54 @@ export async function GET(req: Request) {
     const pageParam = url.searchParams.get('page')
     const limitParam = url.searchParams.get('limit')
     const search = url.searchParams.get('search') || ''
+    const view = url.searchParams.get('view') || 'all'
+    const todayParam = url.searchParams.get('today') || ''
+    // Client sends today's date in the business timezone; fallback to server default timezone
+    const today = /^\d{4}-\d{2}-\d{2}$/.test(todayParam) ? todayParam : getLocalDateString()
+
+    // Zoho-style summary cards (chunked to bypass PostgREST 1,000-row cap)
+    if (url.searchParams.get('summary') === 'true') {
+      const openRows = await fetchAllSupabaseRows<{ grand_total: number; amount_paid: number; due_date: string | null }>(
+        (from, to) =>
+          supabase
+            .from('purchases')
+            .select('grand_total, amount_paid, due_date')
+            .eq('business_id', businessId)
+            .eq('document_status', 'ordered')
+            .neq('payment_status', 'paid')
+            .order('id', { ascending: true })
+            .range(from, to)
+      )
+      const soonLimit = new Date(Date.UTC(+today.slice(0, 4), +today.slice(5, 7) - 1, +today.slice(8, 10) + 7))
+        .toISOString()
+        .slice(0, 10)
+      const summary = { totalPayable: 0, overdueAmount: 0, overdueCount: 0, dueSoonAmount: 0, dueSoonCount: 0, paidThisMonth: 0 }
+      for (const r of openRows) {
+        const remaining = Math.max(0, Number(r.grand_total || 0) - Number(r.amount_paid || 0))
+        summary.totalPayable += remaining
+        if (r.due_date && r.due_date < today) {
+          summary.overdueAmount += remaining
+          summary.overdueCount++
+        } else if (r.due_date && r.due_date <= soonLimit) {
+          summary.dueSoonAmount += remaining
+          summary.dueSoonCount++
+        }
+      }
+      const monthStart = `${today.slice(0, 7)}-01`
+      const payRows = await fetchAllSupabaseRows<{ amount: number }>((from, to) =>
+        supabase
+          .from('purchase_payments')
+          .select('amount')
+          .eq('business_id', businessId)
+          .neq('status', 'void')
+          .gte('date', monthStart)
+          .lte('date', today)
+          .order('id', { ascending: true })
+          .range(from, to)
+      )
+      summary.paidThisMonth = payRows.reduce((s, r) => s + Number(r.amount || 0), 0)
+      return NextResponse.json(summary)
+    }
 
     if (id) {
       if (!isUuid(id)) {
@@ -26,7 +76,9 @@ export async function GET(req: Request) {
         .from('purchases')
         .select(`
           *,
-          suppliers(id, name)
+          suppliers(id, name),
+          purchase_items(*),
+          purchase_receipts(*, purchase_receipt_items(*))
         `)
         .eq('business_id', businessId)
         .eq('id', id)
@@ -85,16 +137,37 @@ export async function GET(req: Request) {
       `, { count: 'exact' })
       .eq('business_id', businessId)
 
+    if (view === 'draft') {
+      query = query.eq('document_status', 'draft')
+    } else if (view === 'ordered') {
+      query = query.eq('document_status', 'ordered')
+    } else if (view === 'awaiting_goods') {
+      query = query.eq('document_status', 'ordered').neq('receipt_status', 'full')
+    } else if (view === 'unpaid') {
+      query = query.eq('document_status', 'ordered').neq('payment_status', 'paid')
+    } else if (view === 'overdue') {
+      query = query.eq('document_status', 'ordered').neq('payment_status', 'paid').lt('due_date', today)
+    } else if (view === 'completed') {
+      query = query.eq('document_status', 'ordered').eq('receipt_status', 'full').eq('payment_status', 'paid')
+    } else if (view === 'void') {
+      query = query.eq('document_status', 'void')
+    }
+
+    const sortFieldParam = url.searchParams.get('sortField') || 'date'
+    const allowedSort = ['date', 'purchase_number', 'due_date', 'grand_total']
+    const sortField = allowedSort.includes(sortFieldParam) ? sortFieldParam : 'date'
+    const ascending = url.searchParams.get('sortOrder') === 'asc'
+
     if (sanitizedSearch) {
       if (supplierIds.length > 0) {
-        query = query.or(`purchase_number.ilike.%${sanitizedSearch}%,supplier_id.in.(${supplierIds.join(',')})`)
+        query = query.or(`purchase_number.ilike.%${sanitizedSearch}%,supplier_reference.ilike.%${sanitizedSearch}%,supplier_id.in.(${supplierIds.join(',')})`)
       } else {
-        query = query.ilike('purchase_number', `%${sanitizedSearch}%`)
+        query = query.or(`purchase_number.ilike.%${sanitizedSearch}%,supplier_reference.ilike.%${sanitizedSearch}%`)
       }
     }
 
     const { data: purchases, count, error: fetchErr } = await query
-      .order('date', { ascending: false })
+      .order(sortField, { ascending, nullsFirst: false })
       .order('created_at', { ascending: false })
       .range(from, to)
 
@@ -109,8 +182,8 @@ export async function GET(req: Request) {
       limit,
       totalPages: Math.ceil((count || 0) / limit)
     })
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 })
+  } catch (err: unknown) {
+    return NextResponse.json({ error: err instanceof Error ? err.message : 'Internal server error' }, { status: 500 })
   }
 }
 
@@ -129,6 +202,26 @@ export async function POST(req: Request) {
     const prepared = await preparePurchaseLedgerData(body, businessId, supabase)
     if (!prepared.ok) {
       return NextResponse.json({ error: prepared.error }, { status: prepared.status })
+    }
+
+    const docMode = typeof body.document_status === 'string' ? body.document_status : 'ordered_and_received'
+
+    if (docMode === 'draft' || docMode === 'ordered') {
+      const { data: rpcRes, error: rpcErr } = await supabase.rpc('save_purchase_draft_v1', {
+        payload: {
+          ...prepared.data,
+          document_status: docMode
+        }
+      })
+      if (rpcErr) {
+        return NextResponse.json({ error: `Failed to save purchase: ${rpcErr.message}` }, { status: 500 })
+      }
+      const { data: purchase } = await supabase
+        .from('purchases')
+        .select('*, suppliers(id, name)')
+        .eq('id', rpcRes.purchase_id)
+        .single()
+      return NextResponse.json(purchase)
     }
 
     // Eksekusi Single-Transaction RPC (Zero Tolerance ACID Compliance)
@@ -150,8 +243,8 @@ export async function POST(req: Request) {
       .single()
 
     return NextResponse.json(purchase)
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 })
+  } catch (err: unknown) {
+    return NextResponse.json({ error: err instanceof Error ? err.message : 'Internal server error' }, { status: 500 })
   }
 }
 
@@ -186,6 +279,36 @@ export async function PUT(req: Request) {
       return NextResponse.json({ error: 'Purchase not found' }, { status: 404 })
     }
 
+    if (oldPurchase.document_status === 'void') {
+      return NextResponse.json({ error: 'Pembelian yang sudah di-void tidak dapat diubah.' }, { status: 400 })
+    }
+
+    const prepared = await preparePurchaseLedgerData(body, businessId, supabase)
+    if (!prepared.ok) {
+      return NextResponse.json({ error: prepared.error }, { status: prepared.status })
+    }
+
+    // Draft or unreceived order can be freely edited via save_purchase_draft_v1
+    if (oldPurchase.document_status === 'draft' || oldPurchase.receipt_status === 'none') {
+      const targetDocStatus = body.document_status === 'ordered' ? 'ordered' : oldPurchase.document_status === 'ordered' ? 'ordered' : 'draft'
+      const { error: rpcErr } = await supabase.rpc('save_purchase_draft_v1', {
+        payload: {
+          ...prepared.data,
+          id,
+          document_status: targetDocStatus
+        }
+      })
+      if (rpcErr) {
+        return NextResponse.json({ error: `Failed to edit purchase: ${rpcErr.message}` }, { status: 500 })
+      }
+      const { data: updatedPurchase } = await supabase
+        .from('purchases')
+        .select('*, suppliers(id, name)')
+        .eq('id', id)
+        .single()
+      return NextResponse.json(updatedPurchase)
+    }
+
     if (oldPurchase.payment_status !== 'unpaid' || (oldPurchase.amount_paid || 0) > 0) {
       return NextResponse.json({ error: 'Pembelian tidak dapat diubah karena sudah memiliki riwayat pembayaran/cicilan. Edit hanya dapat dilakukan pada pembelian yang belum terbayar.' }, { status: 400 })
     }
@@ -195,14 +318,10 @@ export async function PUT(req: Request) {
       .from('purchase_payments')
       .select('id', { count: 'exact', head: true })
       .eq('purchase_id', id)
+      .eq('status', 'posted')
 
     if (payCount && payCount > 0) {
       return NextResponse.json({ error: 'Pembelian tidak dapat diubah karena sudah memiliki riwayat pembayaran.' }, { status: 400 })
-    }
-
-    const prepared = await preparePurchaseLedgerData(body, businessId, supabase)
-    if (!prepared.ok) {
-      return NextResponse.json({ error: prepared.error }, { status: prepared.status })
     }
 
     // Eksekusi Single-Transaction RPC (Zero Tolerance ACID Compliance)
@@ -227,8 +346,8 @@ export async function PUT(req: Request) {
       .single()
 
     return NextResponse.json(updatedPurchase)
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 })
+  } catch (err: unknown) {
+    return NextResponse.json({ error: err instanceof Error ? err.message : 'Internal server error' }, { status: 500 })
   }
 }
 
@@ -246,10 +365,12 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ error: 'Missing or invalid purchase ID' }, { status: 400 })
     }
 
-    // Eksekusi Single-Transaction RPC untuk DELETE (Zero Tolerance ACID)
-    const { error: rpcErr } = await supabase.rpc('delete_purchase_transaction_v1', {
+    const reason = url.searchParams.get('reason') || null
+    // Append-only void for ordered purchases; physical delete only for draft
+    const { data: voidRes, error: rpcErr } = await supabase.rpc('void_purchase_v1', {
       p_business_id: businessId,
-      p_purchase_id: id
+      p_purchase_id: id,
+      p_reason: reason
     })
 
     if (rpcErr) {
@@ -259,8 +380,8 @@ export async function DELETE(req: Request) {
 
     invalidateHppCache()
 
-    return NextResponse.json({ success: true })
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 })
+    return NextResponse.json(voidRes || { success: true })
+  } catch (err: unknown) {
+    return NextResponse.json({ error: err instanceof Error ? err.message : 'Internal server error' }, { status: 500 })
   }
 }

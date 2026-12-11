@@ -499,6 +499,7 @@ async function fetchPurchasesFallbackLazy(businessId: string): Promise<RawPurcha
       .from('purchases')
       .select('id, purchase_number, date, subtotal, discount_amount, other_fees, grand_total, tax_mode, tax_creditable, tax_total, tax_lines, items_json')
       .eq('business_id', businessId)
+      .eq('document_status', 'ordered')
       .order('date', { ascending: false })
       .order('id', { ascending: true })
       .range(0, 499)

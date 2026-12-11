@@ -102,9 +102,10 @@ export async function GET(
         ? fetchAllSupabaseRows((from, to) =>
             supabaseAdmin
               .from('purchases')
-              .select('id, purchase_number, date, due_date, grand_total, amount_paid, payment_status')
+              .select('id, purchase_number, date, due_date, grand_total, amount_paid, payment_status, document_status')
               .eq('business_id', businessId)
               .eq('supplier_id', supplierLookupId)
+              .neq('document_status', 'void')
               .order('date', { ascending: false })
               .order('id', { ascending: false })
               .range(from, to)

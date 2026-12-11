@@ -1,1328 +1,609 @@
 "use client"
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
-import { createPortal } from 'react-dom'
+import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
-import { PurchaseDetailModal } from './components/PurchaseDetailModal'
-import { SupplierSelectCombobox } from '@/components/SupplierSelectCombobox'
-import { ProductSelectCombobox, ProductComboboxItem } from '@/components/ProductSelectCombobox'
-import { fetchAllBusinessProducts } from '@/lib/chunkedQueryHelper'
-import QuickAddSupplierModal from '@/components/QuickAddSupplierModal'
-import { Pagination } from '../components/Pagination'
-import { useModalBackHandler } from '@/hooks/useModalBackHandler'
+import { PageLayout } from '@/components/ui/PageLayout'
 import { useUserContext } from '@/components/UserContext'
-import { PurchaseTaxControls } from '@/components/PurchaseTaxControls'
-import {
-  BusinessTaxRate,
-  calculatePurchaseTaxes,
-  extractPurchaseTaxSummary,
-  TaxMode
-} from '@/lib/taxEngine'
+import { getLocalDateString, formatDisplayDate } from '@/lib/timeUtils'
+import { Pagination } from '../components/Pagination'
 import { invalidateAccountingReportCache } from '../accounting/utils'
+import { PurchaseDetailModal } from './components/PurchaseDetailModal'
+import { RecordPaymentModal } from './components/RecordPaymentModal'
+import { ReceiveGoodsModal } from './components/ReceiveGoodsModal'
+import {
+  Account,
+  derivePurchaseStatus,
+  diffDays,
+  DUPLICATE_PURCHASE_KEY,
+  formatIDR,
+  Purchase,
+  PURCHASE_VIEWS,
+  PurchaseSummary,
+  PurchaseView,
+  TONE_CLASSES
+} from './lib/purchaseTypes'
 
-type Supplier = {
-  id: string
-  name: string
+type SortField = 'date' | 'purchase_number' | 'due_date' | 'grand_total'
+
+/** ○ none · ◐ partial · ● full */
+function ProgressDot({ level, title }: { level: 'none' | 'partial' | 'full'; title: string }) {
+  const cls = level === 'full' ? 'bg-emerald-500 border-emerald-500' : level === 'partial' ? 'border-amber-500 bg-[linear-gradient(90deg,#f59e0b_50%,transparent_50%)]' : 'border-gray-300 bg-white'
+  return <span title={title} className={`inline-block w-3.5 h-3.5 rounded-full border-2 ${cls}`} />
 }
 
-type Product = {
-  id: string
-  name: string
-  sku: string | null
-  price: number
-  cost_price: number
-  type: 'physical' | 'service'
-  stock_quantity?: number | null
-  stock_type?: string | null
-  product_variants?: {
-    id: string
-    name: string
-    sku: string | null
-    price: number
-    cost_price: number | null
-    stock_quantity?: number | null
-  }[]
-}
-
-type Account = {
-  id: string
-  code: string
-  name: string
-  type: string
-}
-
-type PurchaseItem = {
-  product_id?: string
-  variant_id?: string | null
-  name: string
-  quantity: number
-  price: number
-  is_physical: boolean
-}
-
-type PurchasePayment = {
-  id: string
-  date: string
-  amount: number
-  write_off_amount: number
-  notes: string | null
-}
-
-type Purchase = {
-  id: string
-  business_id: string
-  transaction_id: string | null
-  supplier_id: string | null
-  purchase_number: string
-  date: string
-  due_date: string | null
-  subtotal: number
-  discount_amount: number
-  other_fees: number
-  grand_total: number
-  amount_paid: number
-  payment_status: 'unpaid' | 'partial' | 'paid'
-  items_json: PurchaseItem[]
-  attachment_url: string | null
-  tax_mode?: TaxMode | null
-  tax_creditable?: boolean | null
-  tax_total?: number | null
-  tax_lines?: any[] | null
-  created_at: string
-  suppliers?: { id: string; name: string } | null
-  payments?: PurchasePayment[]
-}
+const paymentLevel = (p: Purchase) => (p.payment_status === 'paid' ? 'full' : p.payment_status === 'partial' ? 'partial' : 'none')
+const receiptLevel = (p: Purchase) => (p.receipt_status === 'none' ? 'none' : p.receipt_status === 'partial' ? 'partial' : 'full')
 
 export default function PurchasesPage() {
-  // Using singleton supabase client from @/lib/supabase
+  const router = useRouter()
+  const { activeBusiness, bizLoading } = useUserContext()
+  const activeBizId = activeBusiness?.id || null
+  const timezone = activeBusiness?.timezone || 'Asia/Jakarta'
+  const today = useMemo(() => getLocalDateString(undefined, timezone), [timezone])
 
   const [purchases, setPurchases] = useState<Purchase[]>([])
-  const [suppliers, setSuppliers] = useState<Supplier[]>([])
-  const [products, setProducts] = useState<Product[]>([])
   const [accounts, setAccounts] = useState<Account[]>([])
-  const [activeBizId, setActiveBizId] = useState<string | null>(null)
-  const [activeBizName, setActiveBizName] = useState<string | null>(null)
+  const [summary, setSummary] = useState<PurchaseSummary | null>(null)
   const [loading, setLoading] = useState(true)
-  const [selectedPurchaseForDetail, setSelectedPurchaseForDetail] = useState<Purchase | null>(null)
 
-  // Filter & Pagination States (Default 25 items per page)
+  const [view, setView] = useState<PurchaseView>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
+  const [sortField, setSortField] = useState<SortField>('date')
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
   const [currentPage, setCurrentPage] = useState(1)
   const [pageSize, setPageSize] = useState(25)
   const [totalCount, setTotalCount] = useState(0)
 
-  // Create Bill Modal State
-  const [editingPurchase, setEditingPurchase] = useState<Purchase | null>(null)
-  const [isCreateOpen, setIsCreateOpen] = useState(false)
-  const [createLoading, setCreateLoading] = useState(false)
-
-  // Record Payment Modal State
-  const [isPayOpen, setIsPayOpen] = useState(false)
-  const [selectedPurchase, setSelectedPurchase] = useState<Purchase | null>(null)
-  const [payLoading, setPayLoading] = useState(false)
-
-  // Quick Add Supplier Modal State
-  const [isQuickAddSupplierOpen, setIsQuickAddSupplierOpen] = useState(false)
-  const [quickAddSupplierQuery, setQuickAddSupplierQuery] = useState('')
-
-  // Handle back button for modals on mobile / browser
-  useModalBackHandler(isCreateOpen, () => setIsCreateOpen(false))
-  useModalBackHandler(isPayOpen, () => setIsPayOpen(false))
-
-  const openQuickAddSupplier = (query?: string) => {
-    setQuickAddSupplierQuery(query || '')
-    setIsQuickAddSupplierOpen(true)
-  }
-
-  // Upload progress
-  const [uploadProgress, setUploadProgress] = useState('')
-  const [compressing, setCompressing] = useState(false)
-  const fileInputRef = useRef<HTMLInputElement>(null)
-
-  // Form Create State
-  const [formSupplierId, setFormSupplierId] = useState('')
-  const [formPurchaseNumber, setFormPurchaseNumber] = useState('')
-  const [formDate, setFormDate] = useState(new Date().toISOString().split('T')[0])
-  const [formDueDate, setFormDueDate] = useState('')
-  const [formItems, setFormItems] = useState<PurchaseItem[]>([{ name: '', quantity: 1, price: 0, is_physical: true }])
-  const [formDiscount, setFormDiscount] = useState('0')
-  const [formFees, setFormFees] = useState('0')
-  const [formAmountPaid, setFormAmountPaid] = useState('0')
-  const [formPaymentAccountId, setFormPaymentAccountId] = useState('')
-  const [formAttachmentUrl, setFormAttachmentUrl] = useState('')
-  const [availableTaxes, setAvailableTaxes] = useState<BusinessTaxRate[]>([])
-  const [formTaxIds, setFormTaxIds] = useState<string[]>([])
-  const [formTaxMode, setFormTaxMode] = useState<TaxMode>('exclusive')
-  const [formTaxCreditable, setFormTaxCreditable] = useState<boolean>(true)
-
-  // Form Payment State
-  const [payAmount, setPayAmount] = useState('')
-  const [payAccountId, setPayAccountId] = useState('')
-  const [payDate, setPayDate] = useState(new Date().toISOString().split('T')[0])
-  const [payWriteOffAmount, setPayWriteOffAmount] = useState('0')
-  const [payWriteOffAccountId, setPayWriteOffAccountId] = useState('')
-  const [payNotes, setPayNotes] = useState('')
-  const [mounted, setMounted] = useState(false)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [isDesktop, setIsDesktop] = useState(false)
+  const [detailModalPurchase, setDetailModalPurchase] = useState<Purchase | null>(null)
+  const [payPurchase, setPayPurchase] = useState<Purchase | null>(null)
+  const [receivePurchase, setReceivePurchase] = useState<Purchase | null>(null)
 
   useEffect(() => {
-    setMounted(true)
+    const mq = window.matchMedia('(min-width: 1024px)')
+    const update = () => setIsDesktop(mq.matches)
+    update()
+    mq.addEventListener('change', update)
+    return () => mq.removeEventListener('change', update)
   }, [])
 
-  // Debounce search query
   useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedSearch(searchQuery)
-    }, 350)
-    return () => clearTimeout(timer)
+    const t = setTimeout(() => setDebouncedSearch(searchQuery), 350)
+    return () => clearTimeout(t)
   }, [searchQuery])
 
-  // Reset to page 1 when search query changes
-  useEffect(() => {
-    setCurrentPage(1)
-  }, [debouncedSearch])
+  useEffect(() => setCurrentPage(1), [debouncedSearch, view, sortField, sortOrder])
 
-  // Fetch Purchases with Server-Side Pagination
-  const fetchPurchases = useCallback(async (page: number, limit: number, search: string) => {
+  const fetchPurchases = useCallback(async () => {
     setLoading(true)
     try {
       const params = new URLSearchParams({
-        page: page.toString(),
-        limit: limit.toString(),
+        page: String(currentPage),
+        limit: String(pageSize),
+        view,
+        today,
+        sortField,
+        sortOrder
       })
-      if (search.trim()) {
-        params.set('search', search.trim())
-      }
+      if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim())
+      if (activeBizId) params.set('business_id', activeBizId)
       const res = await fetch(`/api/purchases?${params.toString()}`)
       if (!res.ok) throw new Error('Gagal memuat data pembelian')
       const result = await res.json()
-
-      if (Array.isArray(result)) {
-        setPurchases(result)
-        setTotalCount(result.length)
-      } else {
-        setPurchases(result.data || [])
-        setTotalCount(result.totalCount || 0)
-      }
+      setPurchases(result.data || [])
+      setTotalCount(result.totalCount || 0)
     } catch (err) {
-      console.error('Error fetching purchases data:', err)
+      console.error('Error fetching purchases:', err)
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [currentPage, pageSize, view, today, sortField, sortOrder, debouncedSearch, activeBizId])
 
-  // Fetch Suppliers, Products (Chunked > 1,000 rows), Accounts, and Taxes once in parallel
-  const fetchLookups = useCallback(async (businessId: string) => {
+  const fetchSummary = useCallback(async () => {
     try {
-      const [supRes, prodData, accRes, taxRes] = await Promise.all([
-        fetch('/api/suppliers'),
-        fetchAllBusinessProducts<Product>(supabase, businessId, {
-          selectWithVariants: 'id, name, sku, price, cost_price, type, stock_quantity, stock_type, product_variants(id, name, sku, price, cost_price, stock_quantity)',
-          selectVariantsOnly: 'id, name, sku, price, cost_price, type, stock_quantity, stock_type, product_variants(id, name, sku, price, cost_price, stock_quantity)',
-          selectFallback: 'id, name, sku, price, cost_price, type, stock_quantity, stock_type'
-        }),
-        supabase
-          .from('accounts')
-          .select('id, code, name, type')
-          .eq('business_id', businessId)
-          .order('code', { ascending: true }),
-        fetch(`/api/taxes?business_id=${encodeURIComponent(businessId)}`)
-          .then(r => (r.ok ? r.json() : null))
-          .catch(() => null)
-      ])
-
-      if (supRes.ok) {
-        const supData = await supRes.json()
-        setSuppliers(supData)
-      }
-      if (prodData) {
-        setProducts(prodData)
-      }
-      if (accRes.data) {
-        setAccounts(accRes.data)
-      }
-      if (taxRes?.taxes && Array.isArray(taxRes.taxes)) {
-        setAvailableTaxes(taxRes.taxes)
-      }
+      const params = new URLSearchParams({ summary: 'true', today })
+      if (activeBizId) params.set('business_id', activeBizId)
+      const res = await fetch(`/api/purchases?${params.toString()}`)
+      if (res.ok) setSummary(await res.json())
     } catch (err) {
-      console.error('Error fetching lookups:', err)
+      console.error('Error fetching purchase summary:', err)
     }
-  }, [supabase])
+  }, [today, activeBizId])
 
-  // Unfold products into flat discrete items (Variants as individual rows, or parent product if no variants)
-  const comboboxProducts = useMemo<(ProductComboboxItem & { type?: 'physical' | 'service' })[]>(() => {
-    const list: (ProductComboboxItem & { type?: 'physical' | 'service' })[] = []
-    for (const p of products) {
-      if (Array.isArray(p.product_variants) && p.product_variants.length > 0) {
-        for (const v of p.product_variants) {
-          list.push({
-            id: p.id,
-            variant_id: v.id,
-            name: `${p.name} - ${v.name}`,
-            price: Number(v.price || p.price || 0),
-            sku: v.sku || p.sku || null,
-            cost_price: Number(v.cost_price) > 0 ? Number(v.cost_price) : (p.cost_price ?? null),
-            stock_quantity: v.stock_quantity ?? null,
-            stock_type: p.stock_type || 'tracked',
-            is_variant: true,
-            type: p.type
-          })
-        }
-      } else {
-        list.push({
-          id: p.id,
-          variant_id: null,
-          name: p.name,
-          price: Number(p.price || 0),
-          sku: p.sku || null,
-          cost_price: p.cost_price ?? null,
-          stock_quantity: p.stock_quantity ?? null,
-          stock_type: p.stock_type || 'tracked',
-          is_variant: false,
-          type: p.type
-        })
-      }
-    }
-    return list
-  }, [products])
-
-  const { activeBusiness, bizLoading } = useUserContext()
-
-  // Load Active Business Profile and Lookups from UserContext
+  // Immediate fetch on mount (API reads auth from cookie)
   useEffect(() => {
-    if (bizLoading) return
-    if (activeBusiness?.id) {
-      setActiveBizId(activeBusiness.id)
-      setActiveBizName(activeBusiness.name || 'Bisnis Saya')
-      fetchLookups(activeBusiness.id)
-    }
-  }, [activeBusiness, bizLoading, fetchLookups])
+    fetchPurchases()
+  }, [fetchPurchases])
 
-  // Fetch purchases immediately on mount and when pagination/search changes
   useEffect(() => {
-    fetchPurchases(currentPage, pageSize, debouncedSearch)
-  }, [currentPage, pageSize, debouncedSearch, fetchPurchases])
+    fetchSummary()
+  }, [fetchSummary])
 
-  const refreshData = () => {
-    fetchPurchases(currentPage, pageSize, debouncedSearch)
+  useEffect(() => {
+    if (bizLoading || !activeBizId) return
+    supabase
+      .from('accounts')
+      .select('id, code, name, type')
+      .eq('business_id', activeBizId)
+      .order('code', { ascending: true })
+      .then(({ data }) => data && setAccounts(data))
+  }, [activeBizId, bizLoading])
+
+  const refreshAll = () => {
+    if (activeBizId) invalidateAccountingReportCache(activeBizId)
+    fetchPurchases()
+    fetchSummary()
   }
 
-  // Payment Source Accounts (101xxx assets)
-  const paymentAccounts = useMemo(() => {
-    return accounts.filter(a => a.type === 'ASSET' && a.code.startsWith('101'))
-  }, [accounts])
+  const selected = useMemo(() => purchases.find(p => p.id === selectedId) || null, [purchases, selectedId])
+  const splitMode = isDesktop && Boolean(selected)
 
-  // Server-side filtered purchases list
-  const filteredPurchases = purchases
-
-  // Calculate Subtotal & Taxes dynamically in Creation form
-  const createSubtotal = useMemo(() => {
-    return formItems.reduce((sum, item) => sum + (item.quantity * item.price), 0)
-  }, [formItems])
-
-  const purchaseTaxCalc = useMemo(() => {
-    const disc = parseFloat(formDiscount) || 0
-    const fee = parseFloat(formFees) || 0
-    return calculatePurchaseTaxes({
-      baseAmount: Math.max(0, createSubtotal - disc),
-      availableTaxes,
-      selectedTaxIds: formTaxIds,
-      taxMode: formTaxMode,
-      taxCreditable: formTaxCreditable,
-      otherFees: fee
-    })
-  }, [createSubtotal, formDiscount, formFees, availableTaxes, formTaxIds, formTaxMode, formTaxCreditable])
-
-  const createGrandTotal = purchaseTaxCalc.grandTotal
-
-  // Handle adding items to creation form
-  const addItemRow = () => {
-    setFormItems([...formItems, { name: '', quantity: 1, price: 0, is_physical: true }])
+  const toggleSort = (field: SortField) => {
+    if (sortField === field) setSortOrder(o => (o === 'asc' ? 'desc' : 'asc'))
+    else {
+      setSortField(field)
+      setSortOrder(field === 'purchase_number' ? 'asc' : 'desc')
+    }
   }
 
-  const removeItemRow = (idx: number) => {
-    if (formItems.length === 1) return
-    setFormItems(formItems.filter((_, i) => i !== idx))
+  const openRow = (p: Purchase) => {
+    if (isDesktop) setSelectedId(p.id)
+    else setDetailModalPurchase(p)
   }
 
-  const handleItemChange = (idx: number, field: keyof PurchaseItem | 'custom_name' | 'select_product', val: any) => {
-    const updated = [...formItems]
-    if (field === 'select_product') {
-      const selectedItem = val as (ProductComboboxItem & { type?: 'physical' | 'service' }) | null
-      if (!selectedItem) {
-        updated[idx] = { ...updated[idx], product_id: undefined, variant_id: null, name: '' }
-      } else {
-        updated[idx] = {
-          product_id: selectedItem.id,
-          variant_id: selectedItem.variant_id || null,
-          name: selectedItem.name,
-          quantity: updated[idx].quantity,
-          price: selectedItem.cost_price || selectedItem.price || 0,
-          is_physical: selectedItem.type ? selectedItem.type === 'physical' : true
-        }
-      }
-    } else if (field === 'product_id') {
-      if (!val) {
-        updated[idx] = { ...updated[idx], product_id: undefined, variant_id: null, name: '' }
-      } else {
-        const selectedProd = comboboxProducts.find(p => p.id === val)
-        if (selectedProd) {
-          updated[idx] = {
-            product_id: selectedProd.id,
-            variant_id: selectedProd.variant_id || null,
-            name: selectedProd.name,
-            quantity: updated[idx].quantity,
-            price: selectedProd.cost_price || selectedProd.price || 0,
-            is_physical: selectedProd.type ? selectedProd.type === 'physical' : true
-          }
-        } else {
-          updated[idx] = { ...updated[idx], product_id: undefined, variant_id: null }
-        }
-      }
-    } else if (field === 'custom_name') {
-      updated[idx] = {
-        ...updated[idx],
-        product_id: undefined,
-        variant_id: null,
-        name: val
-      }
+  const handleDuplicate = (p: Purchase) => {
+    localStorage.setItem(DUPLICATE_PURCHASE_KEY, JSON.stringify(p))
+    router.push('/purchases/new')
+  }
+
+  const handleDeleteOrVoid = async (p: Purchase) => {
+    const isDraft = p.document_status === 'draft'
+    let reason = ''
+    if (isDraft) {
+      if (!confirm(`Hapus draft "${p.purchase_number}"?`)) return
     } else {
-      updated[idx] = { ...updated[idx], [field]: val } as any
+      const input = prompt(`Void pembelian "${p.purchase_number}"? Jurnal dan stok akan dibalik secara append-only.\n\nAlasan void (opsional):`, '')
+      if (input === null) return
+      reason = input.trim()
     }
-    setFormItems(updated)
-  }
-
-  // Handle image upload & compression
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file || !activeBizId) return
-
-    setCompressing(true)
-    setUploadProgress('Mempersiapkan berkas...')
-
     try {
-      let finalFile: Blob | File = file
-
-      if (file.type.startsWith('image/')) {
-        setUploadProgress('Mengompres nota pembelian...')
-        finalFile = await compressImage(file)
-      }
-
-      setUploadProgress('Mengunggah nota...')
-      const fileExt = file.type.startsWith('image/') ? 'jpg' : file.name.split('.').pop()
-      const fileName = `${activeBizId}/${Date.now()}_purchase_receipt.${fileExt}`
-
-      const { data, error } = await supabase.storage
-        .from('attachments')
-        .upload(fileName, finalFile, {
-          contentType: file.type.startsWith('image/') ? 'image/jpeg' : file.type,
-          upsert: true
-        })
-
-      if (error) throw error
-
-      const { data: { publicUrl } } = supabase.storage
-        .from('attachments')
-        .getPublicUrl(fileName)
-
-      setFormAttachmentUrl(publicUrl)
-      setUploadProgress('Nota terunggah! ✅')
-    } catch (err: any) {
-      console.error(err)
-      alert('Gagal mengunggah kuitansi: ' + err.message)
-      setUploadProgress('')
-    } finally {
-      setCompressing(false)
-    }
-  }
-
-  // Compress helper
-  const compressImage = (file: File): Promise<Blob> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader()
-      reader.readAsDataURL(file)
-      reader.onload = (event) => {
-        const img = new Image()
-        img.src = event.target?.result as string
-        img.onload = () => {
-          const canvas = document.createElement('canvas')
-          const MAX = 1024
-          let w = img.width
-          let h = img.height
-          if (w > h && w > MAX) {
-            h *= MAX / w
-            w = MAX
-          } else if (h > MAX) {
-            w *= MAX / h
-            h = MAX
-          }
-          canvas.width = w
-          canvas.height = h
-          const ctx = canvas.getContext('2d')
-          ctx?.drawImage(img, 0, 0, w, h)
-          canvas.toBlob(b => b ? resolve(b) : reject('Blob null'), 'image/jpeg', 0.75)
-        }
-      }
-    })
-  }
-
-  // Open Create Modal
-  const openCreateModal = () => {
-    setEditingPurchase(null)
-    setFormSupplierId('')
-    setFormPurchaseNumber(`PUR-${Date.now().toString().slice(-6)}`)
-    setFormDate(new Date().toISOString().split('T')[0])
-    setFormDueDate('')
-    setFormItems([{ name: '', quantity: 1, price: 0, is_physical: true }])
-    setFormDiscount('0')
-    setFormFees('0')
-    setFormAmountPaid('0')
-    setFormPaymentAccountId('')
-    setFormAttachmentUrl('')
-    setFormTaxIds([])
-    setFormTaxMode('exclusive')
-    setFormTaxCreditable(true)
-    setUploadProgress('')
-    setIsCreateOpen(true)
-  }
-
-  // Open Edit Modal
-  const openEditModal = (purchase: Purchase) => {
-    const taxSum = extractPurchaseTaxSummary(purchase)
-    setEditingPurchase(purchase)
-    setFormSupplierId(purchase.supplier_id || '')
-    setFormPurchaseNumber(purchase.purchase_number)
-    setFormDate(purchase.date)
-    setFormDueDate(purchase.due_date || '')
-    setFormItems(Array.isArray(purchase.items_json) && purchase.items_json.length > 0 ? purchase.items_json : [{ name: '', quantity: 1, price: 0, is_physical: true }])
-    setFormDiscount((purchase.discount_amount || 0).toString())
-    setFormFees((purchase.other_fees || 0).toString())
-    setFormAmountPaid((purchase.amount_paid || 0).toString())
-    setFormPaymentAccountId('')
-    setFormAttachmentUrl(purchase.attachment_url || '')
-    setFormTaxIds(taxSum.taxLines.map(l => l.tax_id).filter((id): id is string => Boolean(id)))
-    setFormTaxMode(taxSum.isInclusive ? 'inclusive' : 'exclusive')
-    setFormTaxCreditable(taxSum.isCreditable)
-    setUploadProgress('')
-    setIsCreateOpen(true)
-  }
-
-  // Submit Bill
-  const handleSubmitCreate = async (e: React.FormEvent) => {
-    e.preventDefault()
-    
-    // validate
-    if (formItems.some(i => !i.name.trim() || i.quantity <= 0 || i.price < 0)) {
-      alert('Mohon periksa baris barang pembelian, nama barang wajib diisi dan harga/kuantitas harus valid!')
-      return
-    }
-
-    // Validasi: setiap item WAJIB terhubung ke produk di database
-    const itemWithoutProduct = formItems.findIndex(i => !i.product_id)
-    if (itemWithoutProduct !== -1) {
-      alert(`Baris barang ke-${itemWithoutProduct + 1} ("${formItems[itemWithoutProduct].name || 'kosong'}") belum terhubung ke produk.\n\nSilakan pilih produk dari daftar, atau buat produk baru terlebih dahulu di menu Produk.`)
-      return
-    }
-
-
-    if (purchaseTaxCalc.rawGrandTotalBeforeClamp < 0) {
-      alert('Total potongan pajak tidak boleh melebihi total tagihan pembelian!')
-      return
-    }
-
-    const paidAmt = parseFloat(formAmountPaid) || 0
-    if (paidAmt > 0 && !formPaymentAccountId) {
-      alert('Pilih Kas/Bank untuk uang muka/pembayaran awal!')
-      return
-    }
-    if (paidAmt > createGrandTotal) {
-      alert('Uang muka tidak boleh melebihi total tagihan!')
-      return
-    }
-
-    setCreateLoading(true)
-    try {
-      const payload = {
-        business_id: activeBizId || undefined,
-        supplier_id: formSupplierId || null,
-        purchase_number: formPurchaseNumber.trim(),
-        date: formDate,
-        due_date: formDueDate || null,
-        items: formItems.map(i => ({
-          product_id: i.product_id,
-          variant_id: i.variant_id || null,
-          name: i.name.trim(),
-          quantity: i.quantity,
-          price: i.price,
-          is_physical: i.is_physical
-        })),
-        discount_amount: parseFloat(formDiscount) || 0,
-        other_fees: parseFloat(formFees) || 0,
-        amount_paid: paidAmt,
-        payment_method_account_id: formPaymentAccountId || null,
-        attachment_url: formAttachmentUrl || null,
-        tax_ids: formTaxIds,
-        tax_mode: formTaxMode,
-        tax_creditable: formTaxCreditable
-      }
-
-      const url = editingPurchase ? `/api/purchases?id=${editingPurchase.id}` : '/api/purchases'
-      const method = editingPurchase ? 'PUT' : 'POST'
-
-      const res = await fetch(url, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      })
-
+      const params = new URLSearchParams({ id: p.id })
+      if (reason) params.set('reason', reason)
+      const res = await fetch(`/api/purchases?${params.toString()}`, { method: 'DELETE' })
       if (!res.ok) {
-        const errData = await res.json()
-        throw new Error(errData.error || 'Gagal menyimpan pembelian')
+        const err = await res.json().catch(() => null)
+        throw new Error(err?.error || 'Gagal membatalkan pembelian')
       }
-
-      if (activeBizId) invalidateAccountingReportCache(activeBizId)
-      setIsCreateOpen(false)
-      setEditingPurchase(null)
-      refreshData()
-    } catch (err: any) {
-      console.error(err)
-      alert(err.message)
-    } finally {
-      setCreateLoading(false)
+      if (selectedId === p.id) setSelectedId(null)
+      refreshAll()
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Gagal membatalkan pembelian')
     }
   }
 
-  // Delete Purchase
-  const handleDelete = async (id: string, num: string) => {
-    if (!confirm(`Hapus pembelian "${num}"? Penghapusan akan membatalkan semua log pembayaran dan jurnal terkait.`)) return
+  const pageTotals = useMemo(
+    () => purchases.reduce((acc, p) => ({ total: acc.total + p.grand_total, balance: acc.balance + Math.max(0, p.grand_total - p.amount_paid) }), { total: 0, balance: 0 }),
+    [purchases]
+  )
 
-    try {
-      const res = await fetch(`/api/purchases?id=${id}`, {
-        method: 'DELETE'
-      })
+  const SortHeader = ({ field, label, align = 'left' }: { field: SortField; label: string; align?: 'left' | 'right' }) => (
+    <th className={`p-3 ${align === 'right' ? 'text-right' : ''}`}>
+      <button type="button" onClick={() => toggleSort(field)} className="inline-flex items-center gap-1 uppercase tracking-widest cursor-pointer hover:text-gray-700">
+        {label}
+        <span className="text-[8px]">{sortField === field ? (sortOrder === 'asc' ? '▲' : '▼') : '↕'}</span>
+      </button>
+    </th>
+  )
 
-      if (!res.ok) {
-        const errData = await res.json()
-        throw new Error(errData.error || 'Gagal menghapus pembelian')
-      }
-
-      if (activeBizId) invalidateAccountingReportCache(activeBizId)
-      refreshData()
-    } catch (err: any) {
-      alert(err.message)
-    }
+  const StatusBadge = ({ p }: { p: Purchase }) => {
+    const s = derivePurchaseStatus(p, today)
+    return <span className={`inline-flex whitespace-nowrap text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full border ${TONE_CLASSES[s.tone]}`}>{s.label}</span>
   }
 
-  // Open Payment Modal
-  const openPayModal = (purchase: Purchase) => {
-    setSelectedPurchase(purchase)
-    const remaining = purchase.grand_total - purchase.amount_paid
-    setPayAmount(remaining.toString())
-    setPayAccountId('')
-    setPayDate(new Date().toISOString().split('T')[0])
-    setPayWriteOffAmount('0')
-    setPayWriteOffAccountId('')
-    setPayNotes('')
-    setIsPayOpen(true)
+  const DueCell = ({ p }: { p: Purchase }) => {
+    if (!p.due_date) return <span className="text-gray-300">—</span>
+    const days = diffDays(p.due_date, today)
+    const hint = p.payment_status === 'paid' ? '' : days < 0 ? `lewat ${-days} hari` : days === 0 ? 'hari ini' : `${days} hari lagi`
+    return (
+      <div>
+        <div>{formatDisplayDate(p.due_date, 'short', timezone)}</div>
+        {hint && <div className={`text-[10px] font-bold ${days < 0 ? 'text-red-500' : days <= 7 ? 'text-amber-600' : 'text-gray-400'}`}>{hint}</div>}
+      </div>
+    )
   }
 
-  // Submit Payment
-  const handleSubmitPayment = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!selectedPurchase) return
-
-    const amount = parseFloat(payAmount) || 0
-    if (amount <= 0) {
-      alert('Nominal pembayaran harus lebih dari 0!')
-      return
-    }
-
-    if (!payAccountId) {
-      alert('Pilih Kas/Bank untuk pembayaran!')
-      return
-    }
-
-    const writeOff = parseFloat(payWriteOffAmount) || 0
-    if (writeOff !== 0 && !payWriteOffAccountId) {
-      alert('Pilih akun write-off jika ada selisih!')
-      return
-    }
-
-    setPayLoading(true)
-    try {
-      const payload = {
-        amount,
-        payment_method_account_id: payAccountId,
-        date: payDate,
-        write_off_amount: writeOff,
-        write_off_account_id: payWriteOffAccountId || null,
-        notes: payNotes.trim() || null
-      }
-
-      const res = await fetch(`/api/purchases/${selectedPurchase.id}/pay`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      })
-
-      if (!res.ok) {
-        const errData = await res.json()
-        throw new Error(errData.error || 'Gagal mencatat pembayaran')
-      }
-
-      if (activeBizId) invalidateAccountingReportCache(activeBizId)
-      setIsPayOpen(false)
-      refreshData()
-    } catch (err: any) {
-      alert(err.message)
-    } finally {
-      setPayLoading(false)
-    }
-  }
-
-  // Formatting Currency
-  const formatPrice = (val: number) => {
-    return new Intl.NumberFormat('id-ID', {
-      style: 'currency',
-      currency: 'IDR',
-      minimumFractionDigits: 0
-    }).format(val)
-  }
+  const cards = [
+    { label: 'Total Hutang', value: summary?.totalPayable, sub: 'Seluruh tagihan belum lunas', tone: 'text-gray-900', onClick: () => setView('unpaid') },
+    { label: 'Jatuh Tempo', value: summary?.overdueAmount, sub: `${summary?.overdueCount ?? 0} pembelian`, tone: 'text-red-600', onClick: () => setView('overdue') },
+    { label: 'Jatuh Tempo ≤ 7 Hari', value: summary?.dueSoonAmount, sub: `${summary?.dueSoonCount ?? 0} pembelian`, tone: 'text-amber-600', onClick: () => setView('unpaid') },
+    { label: 'Dibayar Bulan Ini', value: summary?.paidThisMonth, sub: 'Pembayaran ke pemasok', tone: 'text-emerald-600', onClick: undefined }
+  ]
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-300">
-      
-      {/* Page Header */}
-      <div className="border-b border-gray-200 pb-5 flex flex-col md:flex-row justify-between items-start md:items-end gap-4">
-        <div>
-          <div className="flex items-center gap-2 mb-1">
-            <span className="text-[9px] font-black tracking-widest text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full border border-blue-100 uppercase">
-              Produk & Inventori
-            </span>
-            {activeBizName && (
-              <span className="text-[9px] font-black tracking-widest text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-100 uppercase">
-                📍 {activeBizName}
-              </span>
-            )}
-          </div>
-          <h1 className="text-2xl font-extrabold text-gray-900 tracking-tight leading-none uppercase">
-            Pembelian
-          </h1>
-          <p className="text-sm text-gray-500 mt-1.5 font-medium">
-            Catat tagihan pembelian barang/jasa dari pemasok, perbarui persediaan produk (WAC), serta cicil pembayaran hutang.
-          </p>
-        </div>
+    <PageLayout
+      title="Pembelian"
+      eyebrow={activeBusiness?.name ? `📍 ${activeBusiness.name}` : undefined}
+      description="Catat pembelian dari pemasok, perbarui persediaan, dan kelola pembayaran hutang."
+      width="full"
+      actions={
         <button
-          onClick={openCreateModal}
-          className="w-full md:w-auto px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs uppercase tracking-wider rounded-lg shadow-sm transition-all flex items-center justify-center gap-2 active:scale-98 cursor-pointer"
+          onClick={() => router.push('/purchases/new')}
+          className="w-full sm:w-auto px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs uppercase tracking-wider rounded-lg shadow-sm transition-all cursor-pointer"
         >
-          ➕ Buat Pembelian
+          ➕ Pembelian Baru
         </button>
-      </div>
-
-      {/* Filter / Search */}
-      <div className="bg-white border border-gray-200 rounded-xl p-4 shadow-xs">
-        <div className="relative max-w-md">
-          <input
-            type="text"
-            placeholder="Cari nomor tagihan atau nama pemasok..."
-            className="w-full p-2.5 pl-8 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 placeholder:text-gray-400"
-            value={searchQuery}
-            onChange={e => setSearchQuery(e.target.value)}
-          />
-          <span className="absolute left-3 top-3.5 text-gray-400 text-xs">🔍</span>
+      }
+    >
+      <div className="space-y-5">
+        {/* Summary cards */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {cards.map(c => (
+            <button
+              key={c.label}
+              type="button"
+              onClick={c.onClick}
+              disabled={!c.onClick}
+              className="text-left bg-white border border-gray-200 rounded-xl p-4 shadow-xs hover:border-blue-300 transition-colors disabled:hover:border-gray-200 cursor-pointer disabled:cursor-default min-w-0"
+            >
+              <div className="text-[10px] font-bold uppercase tracking-wider text-gray-400 truncate">{c.label}</div>
+              <div className={`text-lg font-black mt-1 truncate ${c.tone}`}>{summary ? formatIDR(c.value || 0) : '…'}</div>
+              <div className="text-[10px] text-gray-400 font-semibold truncate">{c.sub}</div>
+            </button>
+          ))}
         </div>
-      </div>
 
-      {/* Top Pagination */}
-      {!loading && totalCount > 0 && (
-        <Pagination
-          currentPage={currentPage}
-          totalCount={totalCount}
-          pageSize={pageSize}
-          onPageChange={page => setCurrentPage(page)}
-          onPageSizeChange={newSize => {
-            setPageSize(newSize)
-            setCurrentPage(1)
-          }}
-          isLoading={loading}
-          position="top"
-        />
-      )}
+        {/* Toolbar */}
+        <div className="bg-white border border-gray-200 rounded-xl p-3 shadow-xs flex flex-col sm:flex-row gap-3 sm:items-center">
+          <select
+            value={view}
+            onChange={e => setView(e.target.value as PurchaseView)}
+            className="p-2.5 border border-gray-300 rounded-lg text-xs font-black text-gray-800 bg-white outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer"
+            aria-label="Tampilan"
+          >
+            {PURCHASE_VIEWS.map(v => (
+              <option key={v.key} value={v.key}>
+                {v.label}
+              </option>
+            ))}
+          </select>
+          <div className="relative flex-1 max-w-md">
+            <input
+              type="text"
+              placeholder="Cari no. pembelian atau pemasok..."
+              className="w-full p-2.5 pl-8 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 placeholder:text-gray-400"
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+            />
+            <span className="absolute left-3 top-3 text-gray-400 text-xs">🔍</span>
+          </div>
+        </div>
 
-      {/* Purchases Table */}
-      {loading ? (
-        <div className="bg-white border border-gray-200 rounded-xl p-8 text-center text-xs font-bold text-gray-400 uppercase tracking-widest">
-          Memuat data pembelian...
-        </div>
-      ) : purchases.length === 0 ? (
-        <div className="bg-white border border-gray-200 rounded-xl p-12 text-center shadow-xs">
-          <span className="text-3xl">📦</span>
-          <h3 className="text-sm font-extrabold text-gray-800 mt-2 uppercase tracking-wide">Belum ada tagihan pembelian</h3>
-          <p className="text-xs text-gray-400 mt-1">Buat tagihan pembelian baru untuk menambah stok barang fisik Anda.</p>
-        </div>
-      ) : (
-        <div className="bg-white border border-gray-200 rounded-xl shadow-xs overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-gray-50 border-b border-gray-200 uppercase text-[10px] text-gray-400 font-bold tracking-widest">
-                  <th className="p-4">No. Tagihan</th>
-                  <th className="p-4">Tanggal / Jatuh Tempo</th>
-                  <th className="p-4">Pemasok</th>
-                  <th className="p-4">Total Tagihan</th>
-                  <th className="p-4">Sudah Dibayar</th>
-                  <th className="p-4">Status</th>
-                  <th className="p-4 text-right">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100 text-xs font-semibold text-gray-700">
-                {filteredPurchases.map(p => {
-                  const remaining = p.grand_total - p.amount_paid
+        <div className={splitMode ? 'grid grid-cols-[380px_minmax(0,1fr)] gap-4 items-start' : ''}>
+          {/* List */}
+          <div className="min-w-0">
+            {loading ? (
+              <div className="bg-white border border-gray-200 rounded-xl p-8 text-center text-xs font-bold text-gray-400 uppercase tracking-widest">Memuat data pembelian...</div>
+            ) : purchases.length === 0 ? (
+              <div className="bg-white border border-gray-200 rounded-xl p-12 text-center shadow-xs">
+                <span className="text-3xl">📦</span>
+                <h3 className="text-sm font-extrabold text-gray-800 mt-2 uppercase tracking-wide">Belum ada pembelian</h3>
+                <p className="text-xs text-gray-400 mt-1">Tidak ada data untuk tampilan dan pencarian ini.</p>
+              </div>
+            ) : splitMode || !isDesktop ? (
+              /* Compact list (split view left pane & mobile cards) */
+              <div className="bg-white border border-gray-200 rounded-xl shadow-xs divide-y divide-gray-100 overflow-hidden">
+                {purchases.map(p => {
+                  const balance = Math.max(0, p.grand_total - p.amount_paid)
                   return (
-                    <tr 
-                      key={p.id} 
-                      className="hover:bg-gray-50/50 transition-colors cursor-pointer"
-                      onClick={() => setSelectedPurchaseForDetail(p)}
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => openRow(p)}
+                      className={`w-full text-left p-3.5 hover:bg-gray-50 transition-colors cursor-pointer ${selectedId === p.id ? 'bg-blue-50/60 border-l-4 border-blue-500' : ''}`}
                     >
-                      <td className="p-4 space-y-1">
-                        <div className="font-bold text-gray-900">{p.purchase_number}</div>
-                        {p.attachment_url && (
-                          <a
-                            href={p.attachment_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-[9px] text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-100 uppercase"
-                            onClick={e => e.stopPropagation()}
-                          >
-                            📎 Nota
-                          </a>
-                        )}
-                      </td>
-                      <td className="p-4 space-y-0.5 text-gray-600">
-                        <div>📅 {p.date}</div>
-                        {p.due_date && <div className="text-[10px] text-red-500 font-bold">🚨 JT: {p.due_date}</div>}
-                      </td>
-                      <td className="p-4 text-gray-950 font-bold">{p.suppliers?.name || 'Tanpa Pemasok'}</td>
-                      <td className="p-4 text-gray-900 font-bold text-sm">{formatPrice(p.grand_total)}</td>
-                      <td className="p-4 text-emerald-700 font-bold">{formatPrice(p.amount_paid)}</td>
-                      <td className="p-4">
-                        {p.payment_status === 'paid' && (
-                          <span className="inline-flex text-[9px] font-black uppercase tracking-wider text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100">
-                            Lunas
-                          </span>
-                        )}
-                        {p.payment_status === 'partial' && (
-                          <span className="inline-flex text-[9px] font-black uppercase tracking-wider text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-100">
-                            Cicilan
-                          </span>
-                        )}
-                        {p.payment_status === 'unpaid' && (
-                          <span className="inline-flex text-[9px] font-black uppercase tracking-wider text-red-700 bg-red-50 px-2 py-0.5 rounded-full border border-red-100">
-                            Belum Bayar
-                          </span>
-                        )}
-                      </td>
-                      <td className="p-4 text-right space-x-2" onClick={e => e.stopPropagation()}>
-                        {p.payment_status === 'unpaid' && (
-                          <button
-                            onClick={() => openEditModal(p)}
-                            className="px-2.5 py-1.5 text-blue-600 bg-blue-50 hover:bg-blue-100 rounded border border-blue-100 transition-colors uppercase font-bold text-[10px] tracking-wider cursor-pointer"
-                          >
-                            ✏️ Edit
-                          </button>
-                        )}
-                        {p.payment_status !== 'paid' && (
-                          <button
-                            onClick={() => openPayModal(p)}
-                            className="px-2.5 py-1.5 text-emerald-600 bg-emerald-50 hover:bg-emerald-100 rounded border border-emerald-100 transition-colors uppercase font-bold text-[10px] tracking-wider cursor-pointer"
-                          >
-                            💰 Bayar
-                          </button>
-                        )}
-                        <button
-                          onClick={() => handleDelete(p.id, p.purchase_number)}
-                          className="px-2.5 py-1.5 text-red-600 bg-red-50 hover:bg-red-100 rounded border border-red-100 transition-colors uppercase font-bold text-[10px] tracking-wider cursor-pointer"
-                        >
-                          🗑️ Hapus
-                        </button>
-                      </td>
-                    </tr>
+                      <div className="flex justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-black text-gray-900 truncate">{p.suppliers?.name || 'Tanpa Pemasok'}</div>
+                          <div className="text-[10px] text-gray-400 font-semibold">
+                            {p.purchase_number} · {formatDisplayDate(p.date, 'short', timezone)}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="text-xs font-black text-gray-900">{formatIDR(p.grand_total)}</div>
+                          {balance > 0 && <div className="text-[10px] font-bold text-red-500">Sisa {formatIDR(balance)}</div>}
+                        </div>
+                      </div>
+                      <div className="mt-1.5 flex items-center gap-2">
+                        <StatusBadge p={p} />
+                        <ProgressDot level={receiptLevel(p)} title="Penerimaan barang" />
+                        <ProgressDot level={paymentLevel(p)} title="Pembayaran" />
+                      </div>
+                    </button>
                   )
                 })}
-              </tbody>
-            </table>
+              </div>
+            ) : (
+              /* Full Zoho-style table */
+              <div className="bg-white border border-gray-200 rounded-xl shadow-xs overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-gray-50 border-b border-gray-200 text-[10px] text-gray-400 font-bold">
+                        <SortHeader field="date" label="Tanggal" />
+                        <SortHeader field="purchase_number" label="No. Pembelian" />
+                        <th className="p-3 uppercase tracking-widest">Pemasok</th>
+                        <th className="p-3 uppercase tracking-widest">Status</th>
+                        <th className="p-3 uppercase tracking-widest text-center">Diterima</th>
+                        <th className="p-3 uppercase tracking-widest text-center">Dibayar</th>
+                        <SortHeader field="due_date" label="Jatuh Tempo" />
+                        <SortHeader field="grand_total" label="Total" align="right" />
+                        <th className="p-3 uppercase tracking-widest text-right">Sisa Tagihan</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100 text-xs font-semibold text-gray-700">
+                      {purchases.map(p => {
+                        const balance = Math.max(0, p.grand_total - p.amount_paid)
+                        return (
+                          <tr key={p.id} onClick={() => openRow(p)} className="hover:bg-gray-50/70 transition-colors cursor-pointer">
+                            <td className="p-3 whitespace-nowrap">{formatDisplayDate(p.date, 'short', timezone)}</td>
+                            <td className="p-3">
+                              <div className="font-bold text-blue-700">
+                                {p.purchase_number}
+                                {p.attachment_url && <span className="ml-1.5" title="Ada lampiran">📎</span>}
+                              </div>
+                              {p.supplier_reference && <div className="text-[10px] text-gray-400 font-semibold">{p.supplier_reference}</div>}
+                            </td>
+                            <td className="p-3 font-bold text-gray-900">{p.suppliers?.name || 'Tanpa Pemasok'}</td>
+                            <td className="p-3">
+                              <StatusBadge p={p} />
+                            </td>
+                            <td className="p-3 text-center">
+                              <ProgressDot level={receiptLevel(p)} title={p.receipt_status === 'none' ? 'Belum diterima' : p.receipt_status === 'partial' ? 'Diterima sebagian' : 'Diterima penuh'} />
+                            </td>
+                            <td className="p-3 text-center">
+                              <ProgressDot level={paymentLevel(p)} title={`Dibayar ${formatIDR(p.amount_paid)}`} />
+                            </td>
+                            <td className="p-3 whitespace-nowrap">
+                              <DueCell p={p} />
+                            </td>
+                            <td className="p-3 text-right font-bold text-gray-900 whitespace-nowrap">{formatIDR(p.grand_total)}</td>
+                            <td className={`p-3 text-right font-bold whitespace-nowrap ${balance > 0 ? 'text-red-600' : 'text-gray-300'}`}>{balance > 0 ? formatIDR(balance) : '—'}</td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                    <tfoot>
+                      <tr className="bg-gray-50 border-t border-gray-200 text-xs font-black text-gray-700">
+                        <td className="p-3" colSpan={7}>
+                          Total halaman ini
+                        </td>
+                        <td className="p-3 text-right whitespace-nowrap">{formatIDR(pageTotals.total)}</td>
+                        <td className="p-3 text-right whitespace-nowrap text-red-600">{formatIDR(pageTotals.balance)}</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {!loading && totalCount > 0 && (
+              <div className="mt-3">
+                <Pagination
+                  currentPage={currentPage}
+                  totalCount={totalCount}
+                  pageSize={pageSize}
+                  onPageChange={setCurrentPage}
+                  onPageSizeChange={s => {
+                    setPageSize(s)
+                    setCurrentPage(1)
+                  }}
+                  isLoading={loading}
+                  position="bottom"
+                />
+              </div>
+            )}
           </div>
+
+          {/* Split view right pane */}
+          {splitMode && selected && (
+            <PurchaseDetailPane
+              purchase={selected}
+              today={today}
+              timezone={timezone}
+              onClose={() => setSelectedId(null)}
+              onEdit={() => router.push(`/purchases/${selected.id}/edit`)}
+              onReceive={() => setReceivePurchase(selected)}
+              onPay={() => setPayPurchase(selected)}
+              onDuplicate={() => handleDuplicate(selected)}
+              onDelete={() => handleDeleteOrVoid(selected)}
+              onOpenFull={() => setDetailModalPurchase(selected)}
+              StatusBadge={StatusBadge}
+            />
+          )}
         </div>
-      )}
+      </div>
 
-      {/* Bottom Pagination */}
-      {!loading && totalCount > 0 && (
-        <Pagination
-          currentPage={currentPage}
-          totalCount={totalCount}
-          pageSize={pageSize}
-          onPageChange={page => setCurrentPage(page)}
-          onPageSizeChange={newSize => {
-            setPageSize(newSize)
-            setCurrentPage(1)
-          }}
-          isLoading={loading}
-          position="bottom"
-        />
-      )}
-
-      {/* Create Purchase bill Modal */}
-      {isCreateOpen && mounted && createPortal(
-        <div className="fixed inset-0 bg-gray-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-200 overflow-y-auto">
-          <div className="bg-white rounded-xl shadow-lg border border-gray-200 max-w-2xl w-full overflow-hidden my-8 animate-in zoom-in-95 duration-200">
-            <div className="bg-gray-50 border-b border-gray-200 px-6 py-4 flex justify-between items-center">
-              <h2 className="text-xs font-black uppercase tracking-wider text-gray-700">
-                {editingPurchase ? '✏️ Edit Pembelian Stok' : '📦 Tambah Pembelian Stok Baru'}
-              </h2>
-              <button onClick={() => setIsCreateOpen(false)} className="text-gray-400 hover:text-gray-600 text-sm cursor-pointer">✕</button>
-            </div>
-
-            <form onSubmit={handleSubmitCreate} className="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
-              
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">No. Pembelian / Invoice *</label>
-                  <input
-                    type="text"
-                    required
-                    className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white"
-                    value={formPurchaseNumber}
-                    onChange={e => setFormPurchaseNumber(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <div className="flex justify-between items-center mb-1.5">
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500">Pemasok (Supplier)</label>
-                    <button
-                      type="button"
-                      onClick={() => openQuickAddSupplier()}
-                      className="text-[10px] font-black text-blue-600 hover:text-blue-800 uppercase tracking-wider cursor-pointer"
-                    >
-                      ➕ Tambah Pemasok
-                    </button>
-                  </div>
-                  <SupplierSelectCombobox
-                    suppliers={suppliers}
-                    selectedSupplierId={formSupplierId}
-                    onSelectSupplier={id => setFormSupplierId(id)}
-                    onAddNewSupplier={query => openQuickAddSupplier(query)}
-                    placeholder="Cari & pilih pemasok (ketik nama)..."
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">Tanggal Pembelian *</label>
-                  <input
-                    type="date"
-                    required
-                    className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white"
-                    value={formDate}
-                    onChange={e => setFormDate(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">Jatuh Tempo Pembayaran</label>
-                  <input
-                    type="date"
-                    className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white"
-                    value={formDueDate}
-                    onChange={e => setFormDueDate(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              {/* Items Section */}
-              <div className="space-y-2 border-t border-gray-100 pt-3">
-                <div className="flex justify-between items-center">
-                  <h4 className="text-[10px] font-black uppercase tracking-widest text-gray-400">Rincian Barang / Jasa</h4>
-                  <button
-                    type="button"
-                    onClick={addItemRow}
-                    className="text-[10px] font-black text-blue-600 hover:text-blue-800 uppercase tracking-wider cursor-pointer"
-                  >
-                    ➕ Tambah Baris
-                  </button>
-                </div>
-
-                {formItems.map((item, idx) => (
-                  <div key={idx} className="flex gap-2 items-center bg-gray-50 p-2.5 rounded-lg border border-gray-200">
-                    <div className="flex-1 min-w-[200px]">
-                      <ProductSelectCombobox
-                        products={comboboxProducts}
-                        selectedProductId={item.product_id || null}
-                        selectedVariantId={item.variant_id || null}
-                        selectedProductName={item.name}
-                        showCostPrice={true}
-                        placeholder="Pilih produk dari daftar..."
-                        onSelectProduct={p => {
-                          handleItemChange(idx, 'select_product', p)
-                        }}
-                        onClearProduct={() => {
-                          handleItemChange(idx, 'select_product', null)
-                        }}
-                      />
-                    </div>
-
-                    <div className="w-20">
-                      <input
-                        type="number"
-                        min="1"
-                        placeholder="Qty"
-                        required
-                        className="w-full p-2 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 bg-white outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-                        value={item.quantity}
-                        onChange={e => handleItemChange(idx, 'quantity', parseInt(e.target.value) || 0)}
-                      />
-                    </div>
-
-                    <div className="w-28">
-                      <input
-                        type="number"
-                        min="0"
-                        placeholder="Harga"
-                        required
-                        className="w-full p-2 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 bg-white outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-                        value={item.price}
-                        onChange={e => handleItemChange(idx, 'price', parseFloat(e.target.value) || 0)}
-                      />
-                    </div>
-
-                    <div className="flex items-center gap-1 shrink-0">
-                      <input
-                        type="checkbox"
-                        checked={item.is_physical}
-                        onChange={e => handleItemChange(idx, 'is_physical', e.target.checked)}
-                        className="rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                      />
-                      <span className="text-[10px] font-bold text-gray-500 uppercase">Fisik</span>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => removeItemRow(idx)}
-                      disabled={formItems.length === 1}
-                      className="text-red-500 hover:text-red-700 text-xs font-bold px-1.5 py-1 disabled:opacity-30 cursor-pointer shrink-0"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                ))}
-              </div>
-
-              {/* Tax Controls (Optional Progressive Disclosure) */}
-              {activeBizId && (
-                <PurchaseTaxControls
-                  businessId={activeBizId}
-                  availableTaxes={availableTaxes}
-                  selectedTaxIds={formTaxIds}
-                  taxMode={formTaxMode}
-                  taxCreditable={formTaxCreditable}
-                  taxCalc={purchaseTaxCalc}
-                  contextLabel="Pembelian"
-                  onChangeSelectedTaxIds={setFormTaxIds}
-                  onChangeTaxMode={setFormTaxMode}
-                  onChangeTaxCreditable={setFormTaxCreditable}
-                  onTaxCreated={newTax => setAvailableTaxes(prev => [...prev, newTax])}
-                />
-              )}
-
-              {/* Discount, Fees, and Initial Payment */}
-              <div className="grid grid-cols-2 gap-4 border-t border-gray-100 pt-3">
-                <div className="space-y-3">
-                  <div>
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">Potongan / Diskon (Rp)</label>
-                    <input
-                      type="number"
-                      min="0"
-                      className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white"
-                      value={formDiscount}
-                      onChange={e => setFormDiscount(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">Biaya Ongkir / Lain-lain (Rp)</label>
-                    <input
-                      type="number"
-                      min="0"
-                      className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white"
-                      value={formFees}
-                      onChange={e => setFormFees(e.target.value)}
-                    />
-                  </div>
-                </div>
-
-                <div className="bg-gray-50 p-4 rounded-xl border border-gray-200 flex flex-col justify-between">
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-xs text-gray-500 font-bold uppercase">
-                      <span>Subtotal:</span>
-                      <span>{formatPrice(createSubtotal)}</span>
-                    </div>
-                    {parseFloat(formDiscount) > 0 && (
-                      <div className="flex justify-between text-xs text-red-500 font-bold uppercase">
-                        <span>Diskon:</span>
-                        <span>-{formatPrice(parseFloat(formDiscount))}</span>
-                      </div>
-                    )}
-                    {purchaseTaxCalc.taxLines.map((tl, idx) => (
-                      <div
-                        key={`${tl.tax_id || tl.name}-${idx}`}
-                        className={`flex justify-between text-xs font-bold uppercase ${
-                          tl.tax_type === 'withholding_tax' ? 'text-amber-600' : 'text-blue-600'
-                        }`}
-                      >
-                        <span>{tl.short_code || tl.name}:</span>
-                        <span>
-                          {tl.tax_type === 'withholding_tax'
-                            ? `-${formatPrice(tl.tax_amount)}`
-                            : (tl.is_inclusive ? `(Inkl.) ${formatPrice(tl.tax_amount)}` : `+${formatPrice(tl.tax_amount)}`)}
-                        </span>
-                      </div>
-                    ))}
-                    {parseFloat(formFees) > 0 && (
-                      <div className="flex justify-between text-xs text-blue-500 font-bold uppercase">
-                        <span>Biaya Tambahan:</span>
-                        <span>+{formatPrice(parseFloat(formFees))}</span>
-                      </div>
-                    )}
-                  </div>
-                  <div className="flex justify-between text-sm text-gray-900 font-black uppercase pt-2 border-t border-gray-300">
-                    <span>Total Tagihan:</span>
-                    <span>{formatPrice(createGrandTotal)}</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Initial Payment DP */}
-              <div className="grid grid-cols-2 gap-3 border-t border-gray-100 pt-3">
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">Uang Muka / Jumlah Dibayar (Rp)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    max={createGrandTotal}
-                    className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white"
-                    value={formAmountPaid}
-                    onChange={e => setFormAmountPaid(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">Metode Bayar (Kas/Bank)</label>
-                  <select
-                    className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white"
-                    value={formPaymentAccountId}
-                    onChange={e => setFormPaymentAccountId(e.target.value)}
-                    disabled={parseFloat(formAmountPaid) <= 0}
-                  >
-                    <option value="">-- Pilih Kas/Bank --</option>
-                    {paymentAccounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-                  </select>
-                </div>
-              </div>
-
-              {/* Receipt upload */}
-              <div>
-                <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5 flex justify-between">
-                  <span>Nota Pembelian / Bukti Bayar</span>
-                  <span className="text-[9px] text-gray-400 font-normal normal-case">(Otomatis dikompres &lt; 200KB)</span>
-                </label>
-                <div className="flex gap-2 items-center">
-                  <input type="file" accept="image/*,application/pdf" ref={fileInputRef} onChange={handleFileChange} className="hidden" />
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={compressing}
-                    className="px-4 py-2 bg-gray-100 hover:bg-gray-200 border border-gray-300 text-gray-700 font-bold text-xs uppercase tracking-wider rounded-lg transition-colors cursor-pointer"
-                  >
-                    📂 {compressing ? 'Mengolah...' : 'Pilih Nota'}
-                  </button>
-                  {formAttachmentUrl && (
-                    <span className="text-[10px] font-bold text-emerald-600 bg-emerald-50 px-2 py-1 rounded border border-emerald-100">Terlampir! ✓</span>
-                  )}
-                </div>
-                {uploadProgress && <p className="text-[10px] text-gray-500 mt-1 font-semibold italic">{uploadProgress}</p>}
-              </div>
-
-              <div className="pt-4 border-t border-gray-100 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsCreateOpen(false)}
-                  className="px-4 py-2 border border-gray-300 text-gray-600 font-bold text-xs uppercase tracking-wider rounded-lg hover:bg-gray-50 transition-colors cursor-pointer"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={createLoading || compressing}
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs uppercase tracking-wider rounded-lg shadow-sm transition-all active:scale-98 disabled:opacity-50 cursor-pointer"
-                >
-                  {createLoading ? 'Menyimpan...' : (editingPurchase ? 'Simpan Perubahan' : 'Simpan Pembelian')}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>,
-        document.body
-      )}
-
-      {/* Record Payment installment Modal */}
-      {isPayOpen && selectedPurchase && mounted && createPortal(
-        <div className="fixed inset-0 bg-gray-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-200">
-          <div className="bg-white rounded-xl shadow-lg border border-gray-200 max-w-md w-full overflow-hidden animate-in zoom-in-95 duration-200">
-            <div className="bg-gray-50 border-b border-gray-200 px-6 py-4 flex justify-between items-center">
-              <h2 className="text-xs font-black uppercase tracking-wider text-gray-700">
-                💰 Cicil / Lunasi Hutang Pembelian
-              </h2>
-              <button onClick={() => setIsPayOpen(false)} className="text-gray-400 hover:text-gray-600 text-sm cursor-pointer">✕</button>
-            </div>
-
-            <form onSubmit={handleSubmitPayment} className="p-6 space-y-4">
-              <div className="bg-gray-50 p-3 rounded-lg border border-gray-200 text-xs font-bold text-gray-700 space-y-1">
-                <div className="flex justify-between">
-                  <span>No. Pembelian:</span>
-                  <span className="text-gray-900">{selectedPurchase.purchase_number}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Total Tagihan:</span>
-                  <span className="text-gray-900">{formatPrice(selectedPurchase.grand_total)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Sudah Dibayar:</span>
-                  <span className="text-emerald-700">{formatPrice(selectedPurchase.amount_paid)}</span>
-                </div>
-                <div className="flex justify-between border-t border-gray-200 pt-1 text-sm font-black text-red-600">
-                  <span>Sisa Hutang:</span>
-                  <span>{formatPrice(selectedPurchase.grand_total - selectedPurchase.amount_paid)}</span>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">Tanggal Pembayaran *</label>
-                  <input
-                    type="date"
-                    required
-                    className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white"
-                    value={payDate}
-                    onChange={e => setPayDate(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">Cara Bayar (Kas/Bank) *</label>
-                  <select
-                    required
-                    className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white"
-                    value={payAccountId}
-                    onChange={e => setPayAccountId(e.target.value)}
-                  >
-                    <option value="">-- Pilih Kas/Bank --</option>
-                    {paymentAccounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">Jumlah Dibayarkan (Rp) *</label>
-                  <input
-                    type="number"
-                    required
-                    min="1"
-                    max={selectedPurchase.grand_total - selectedPurchase.amount_paid}
-                    className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white"
-                    value={payAmount}
-                    onChange={e => setPayAmount(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5 flex justify-between">
-                    <span>Selisih / Write-off</span>
-                    <span className="text-[9px] text-gray-400 normal-case">(+/-)</span>
-                  </label>
-                  <input
-                    type="number"
-                    className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white"
-                    value={payWriteOffAmount}
-                    onChange={e => setPayWriteOffAmount(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              {parseFloat(payWriteOffAmount) !== 0 && (
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">Akun Penyesuaian Write-off *</label>
-                  <select
-                    required
-                    className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white"
-                    value={payWriteOffAccountId}
-                    onChange={e => setPayWriteOffAccountId(e.target.value)}
-                  >
-                    <option value="">-- Pilih Akun Biaya Bank / Selisih --</option>
-                    {accounts.map(a => <option key={a.id} value={a.id}>({a.code}) {a.name} [{a.type}]</option>)}
-                  </select>
-                </div>
-              )}
-
-              <div>
-                <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">Catatan Pembayaran</label>
-                <textarea
-                  placeholder="Keterangan transfer bank, nomor referensi cicilan, dll..."
-                  rows={2}
-                  className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white resize-none"
-                  value={payNotes}
-                  onChange={e => setPayNotes(e.target.value)}
-                />
-              </div>
-
-              <div className="pt-4 border-t border-gray-100 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsPayOpen(false)}
-                  className="px-4 py-2 border border-gray-300 text-gray-600 font-bold text-xs uppercase tracking-wider rounded-lg hover:bg-gray-50 transition-colors cursor-pointer"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={payLoading}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs uppercase tracking-wider rounded-lg shadow-sm transition-all active:scale-98 disabled:opacity-50 cursor-pointer"
-                >
-                  {payLoading ? 'Menyimpan...' : 'Bayar Tagihan'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>,
-        document.body
-      )}
-
-      {/* Detail Purchase Modal */}
-      {selectedPurchaseForDetail && (
-        <PurchaseDetailModal
-          purchase={selectedPurchaseForDetail}
-          accounts={accounts}
-          onClose={() => setSelectedPurchaseForDetail(null)}
-          onEdit={openEditModal}
-        />
-      )}
-
-      {/* Quick Add Supplier Modal */}
-      <QuickAddSupplierModal
-        isOpen={isQuickAddSupplierOpen}
-        onClose={() => setIsQuickAddSupplierOpen(false)}
-        initialName={quickAddSupplierQuery}
-        onSuccess={(newSupplier) => {
-          setSuppliers(prev => [...prev, newSupplier])
-          setFormSupplierId(newSupplier.id)
+      <ReceiveGoodsModal
+        isOpen={Boolean(receivePurchase)}
+        purchase={receivePurchase}
+        businessId={activeBizId}
+        today={today}
+        onClose={() => setReceivePurchase(null)}
+        onReceived={() => {
+          setReceivePurchase(null)
+          refreshAll()
         }}
       />
 
-    </div>
+      <RecordPaymentModal
+        isOpen={Boolean(payPurchase)}
+        purchase={payPurchase}
+        accounts={accounts}
+        businessId={activeBizId}
+        today={today}
+        onClose={() => setPayPurchase(null)}
+        onPaid={() => {
+          setPayPurchase(null)
+          refreshAll()
+        }}
+      />
+
+      {detailModalPurchase && (
+        <PurchaseDetailModal
+          purchase={detailModalPurchase}
+          accounts={accounts}
+          onClose={() => setDetailModalPurchase(null)}
+          onEdit={(p: Purchase) => router.push(`/purchases/${p.id}/edit`)}
+        />
+      )}
+    </PageLayout>
+  )
+}
+
+type PaneProps = {
+  purchase: Purchase
+  today: string
+  timezone: string
+  onClose: () => void
+  onEdit: () => void
+  onReceive: () => void
+  onPay: () => void
+  onDuplicate: () => void
+  onDelete: () => void
+  onOpenFull: () => void
+  StatusBadge: (props: { p: Purchase }) => React.ReactElement
+}
+
+function PurchaseDetailPane({ purchase: p, timezone, onClose, onEdit, onReceive, onPay, onDuplicate, onDelete, onOpenFull, StatusBadge }: PaneProps) {
+  const balance = Math.max(0, p.grand_total - p.amount_paid)
+  const items = Array.isArray(p.items_json) ? p.items_json : []
+  const btn = 'px-3 py-1.5 rounded-lg border text-[10px] font-black uppercase tracking-wider transition-colors cursor-pointer'
+  const isDraft = p.document_status === 'draft'
+  const isVoid = p.document_status === 'void'
+  const canEdit = !isVoid && (isDraft || p.receipt_status === 'none' || p.payment_status === 'unpaid')
+  const canReceive = !isDraft && !isVoid && p.receipt_status !== 'full'
+  const canPay = !isDraft && !isVoid && p.payment_status !== 'paid'
+
+  return (
+    <section className="bg-white border border-gray-200 rounded-xl shadow-xs overflow-hidden sticky top-4 min-w-0">
+      <div className="px-5 py-3 border-b border-gray-200 bg-gray-50 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <h2 className="text-sm font-black text-gray-900 truncate">{p.purchase_number}</h2>
+          <StatusBadge p={p} />
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {canEdit && (
+            <button onClick={onEdit} className={`${btn} text-blue-700 bg-blue-50 border-blue-100 hover:bg-blue-100`}>
+              ✏️ Edit
+            </button>
+          )}
+          {canReceive && (
+            <button onClick={onReceive} className={`${btn} text-indigo-700 bg-indigo-50 border-indigo-100 hover:bg-indigo-100`}>
+              📦 Terima Barang
+            </button>
+          )}
+          {canPay && (
+            <button onClick={onPay} className={`${btn} text-emerald-700 bg-emerald-50 border-emerald-100 hover:bg-emerald-100`}>
+              💰 Bayar
+            </button>
+          )}
+          <button onClick={onDuplicate} className={`${btn} text-gray-700 bg-white border-gray-200 hover:bg-gray-100`}>
+            ⧉ Duplikat
+          </button>
+          <button onClick={onOpenFull} className={`${btn} text-gray-700 bg-white border-gray-200 hover:bg-gray-100`}>
+            📄 Detail &amp; Jurnal
+          </button>
+          {!isVoid && (
+            <button onClick={onDelete} className={`${btn} text-red-600 bg-red-50 border-red-100 hover:bg-red-100`}>
+              {isDraft ? '🗑️ Hapus Draft' : '⊘ Void'}
+            </button>
+          )}
+          <button onClick={onClose} className="ml-1 text-gray-400 hover:text-gray-700 text-sm cursor-pointer" aria-label="Tutup panel">
+            ✕
+          </button>
+        </div>
+      </div>
+
+      <div className="p-6 space-y-6 max-h-[calc(100vh-8rem)] overflow-y-auto">
+        <div className="flex flex-wrap justify-between gap-4">
+          <div>
+            <div className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Pemasok</div>
+            <div className="text-base font-black text-gray-900">{p.suppliers?.name || 'Tanpa Pemasok'}</div>
+          </div>
+          <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-xs">
+            <span className="text-gray-400 font-bold">Tanggal</span>
+            <span className="font-bold text-gray-800">{formatDisplayDate(p.date, 'medium', timezone)}</span>
+            <span className="text-gray-400 font-bold">Jatuh Tempo</span>
+            <span className="font-bold text-gray-800">{p.due_date ? formatDisplayDate(p.due_date, 'medium', timezone) : '—'}</span>
+          </div>
+        </div>
+
+        <table className="w-full text-left text-xs">
+          <thead>
+            <tr className="border-b-2 border-gray-200 text-[10px] uppercase tracking-widest text-gray-400">
+              <th className="py-2">Barang</th>
+              <th className="py-2 text-right">Qty</th>
+              <th className="py-2 text-right">Harga</th>
+              <th className="py-2 text-right">Jumlah</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100 font-semibold text-gray-700">
+            {items.map((it, i) => (
+              <tr key={i}>
+                <td className="py-2 pr-2">{it.name}</td>
+                <td className="py-2 text-right">{it.quantity}</td>
+                <td className="py-2 text-right whitespace-nowrap">{formatIDR(it.price)}</td>
+                <td className="py-2 text-right whitespace-nowrap font-bold text-gray-900">{formatIDR(it.quantity * it.price)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        <div className="ml-auto max-w-xs space-y-1.5 text-xs font-bold">
+          <div className="flex justify-between text-gray-500">
+            <span>Subtotal</span>
+            <span>{formatIDR(p.subtotal)}</span>
+          </div>
+          {p.discount_amount > 0 && (
+            <div className="flex justify-between text-red-500">
+              <span>Diskon</span>
+              <span>-{formatIDR(p.discount_amount)}</span>
+            </div>
+          )}
+          {Number(p.tax_total || 0) !== 0 && (
+            <div className="flex justify-between text-blue-600">
+              <span>Pajak</span>
+              <span>{formatIDR(Number(p.tax_total))}</span>
+            </div>
+          )}
+          {p.other_fees > 0 && (
+            <div className="flex justify-between text-blue-500">
+              <span>Biaya Tambahan</span>
+              <span>+{formatIDR(p.other_fees)}</span>
+            </div>
+          )}
+          <div className="flex justify-between text-sm font-black text-gray-900 pt-2 border-t border-gray-300">
+            <span>Total</span>
+            <span>{formatIDR(p.grand_total)}</span>
+          </div>
+          <div className="flex justify-between text-emerald-700">
+            <span>Dibayar</span>
+            <span>-{formatIDR(p.amount_paid)}</span>
+          </div>
+          <div className={`flex justify-between text-sm font-black pt-2 border-t border-gray-300 ${balance > 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+            <span>Sisa Tagihan</span>
+            <span>{formatIDR(balance)}</span>
+          </div>
+        </div>
+
+        {p.attachment_url && (
+          <a href={p.attachment_url} target="_blank" rel="noopener noreferrer" className="inline-flex text-[10px] font-bold text-amber-700 bg-amber-50 px-2 py-1 rounded border border-amber-100">
+            📎 Lihat Nota
+          </a>
+        )}
+      </div>
+    </section>
   )
 }
