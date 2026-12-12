@@ -45,6 +45,8 @@ export interface BusinessTaxRate {
 export function normalizeDppRatio(rawRatio?: number | null): number {
   const num = Number(rawRatio)
   if (!Number.isFinite(num) || num <= 0 || num > 1) return 1
+  // Snap 6-decimal stored 0.916667 back to exact 11/12 so Faktur Pajak DJP rounding matches to the rupiah
+  if (Math.abs(num - 11 / 12) < 0.00001) return 11 / 12
   return num
 }
 
@@ -496,6 +498,10 @@ export function calculatePurchaseTaxes(params: {
     const grossSum = rawLineBases.reduce((s, v) => s + v, 0)
     const effectiveInvoiceDiscount = Math.min(cleanInvoiceDiscount, grossSum)
 
+    // Aggregate base amount per tax first, then apply dpp_ratio & rate on the total
+    // (matches DJP Coretax / e-Faktur rounding: round(sum(Harga Jual) * 11/12) * 12%)
+    const exclusiveSalesBuckets = new Map<string, { tax: BusinessTaxRate; baseSum: number }>()
+    const withholdingBuckets = new Map<string, { tax: BusinessTaxRate; baseSum: number }>()
     const aggregatedLines = new Map<string, PurchaseTaxLineSnapshot>()
     const accumulateLine = (
       tax: BusinessTaxRate,
@@ -584,21 +590,36 @@ export function calculatePurchaseTaxes(params: {
         }
       } else if (salesTaxes.length > 0 && lineBase > 0) {
         for (const tax of salesTaxes) {
-          const ratio = normalizeDppRatio(tax.dpp_ratio)
-          const dppForTax = Math.round(lineDpp * ratio)
-          const taxAmt = Math.round((dppForTax * (Number(tax.rate) || 0)) / 100)
-          accumulateLine(tax, dppForTax, taxAmt, false)
+          const bKey = tax.id || `${tax.name}|${tax.rate}`
+          const prev = exclusiveSalesBuckets.get(bKey)
+          if (prev) prev.baseSum += lineDpp
+          else exclusiveSalesBuckets.set(bKey, { tax, baseSum: lineDpp })
         }
       }
 
       dppTotal += lineDpp
 
       for (const wTax of withholdingTaxes) {
-        const ratio = normalizeDppRatio(wTax.dpp_ratio)
-        const dppForWht = Math.round(lineDpp * ratio)
-        const wAmt = lineBase > 0 ? Math.round((dppForWht * (Number(wTax.rate) || 0)) / 100) : 0
-        accumulateLine(wTax, dppForWht, wAmt, false)
+        if (lineBase <= 0) continue
+        const wKey = wTax.id || `${wTax.name}|${wTax.rate}`
+        const prev = withholdingBuckets.get(wKey)
+        if (prev) prev.baseSum += lineDpp
+        else withholdingBuckets.set(wKey, { tax: wTax, baseSum: lineDpp })
       }
+    }
+
+    for (const { tax, baseSum } of exclusiveSalesBuckets.values()) {
+      const ratio = normalizeDppRatio(tax.dpp_ratio)
+      const dppForTax = Math.round(baseSum * ratio)
+      const taxAmt = Math.round((dppForTax * (Number(tax.rate) || 0)) / 100)
+      accumulateLine(tax, dppForTax, taxAmt, false)
+    }
+
+    for (const { tax, baseSum } of withholdingBuckets.values()) {
+      const ratio = normalizeDppRatio(tax.dpp_ratio)
+      const dppForWht = Math.round(baseSum * ratio)
+      const wAmt = Math.round((dppForWht * (Number(tax.rate) || 0)) / 100)
+      accumulateLine(tax, dppForWht, wAmt, false)
     }
 
     const taxLines = Array.from(aggregatedLines.values())
