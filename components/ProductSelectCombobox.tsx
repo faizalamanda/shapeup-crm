@@ -53,9 +53,11 @@ export function ProductSelectCombobox({
 }: ProductSelectComboboxProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
+  const [activeIndex, setActiveIndex] = useState(0)
   const [dropdownStyle, setDropdownStyle] = useState<{ top: number; left: number; width: number } | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([])
 
   const updatePosition = useCallback(() => {
     if (!containerRef.current) return
@@ -130,6 +132,49 @@ export function ProductSelectCombobox({
   const MAX_VISIBLE_ITEMS = 50
   const visibleProducts = sortedProducts.slice(0, MAX_VISIBLE_ITEMS)
 
+  useEffect(() => {
+    setActiveIndex(0)
+  }, [searchQuery, isOpen])
+
+  useEffect(() => {
+    if (!isOpen) return
+    const el = itemRefs.current[activeIndex]
+    if (el) el.scrollIntoView({ block: 'nearest' })
+  }, [activeIndex, isOpen])
+
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (disabled) return
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      if (!isOpen) {
+        setIsOpen(true)
+        setActiveIndex(0)
+      } else if (visibleProducts.length > 0) {
+        setActiveIndex(prev => (prev + 1) % visibleProducts.length)
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      if (!isOpen) {
+        setIsOpen(true)
+        setActiveIndex(Math.max(0, visibleProducts.length - 1))
+      } else if (visibleProducts.length > 0) {
+        setActiveIndex(prev => (prev - 1 + visibleProducts.length) % visibleProducts.length)
+      }
+    } else if (e.key === 'Enter' && isOpen && visibleProducts.length > 0) {
+      const target = visibleProducts[activeIndex] || visibleProducts[0]
+      if (target) {
+        e.preventDefault()
+        onSelectProduct(target)
+        setSearchQuery('')
+        setIsOpen(false)
+      }
+    } else if (e.key === 'Escape' && isOpen) {
+      e.preventDefault()
+      setIsOpen(false)
+      setSearchQuery('')
+    }
+  }
+
   const hasSelection = Boolean(selectedProduct || selectedProductName)
 
   return (
@@ -158,6 +203,7 @@ export function ProductSelectCombobox({
               onChangeCustomName(val)
             }
           }}
+          onKeyDown={handleInputKeyDown}
           className="w-full p-2 pr-14 text-xs font-semibold rounded-lg border border-gray-300 bg-white text-gray-800 disabled:bg-gray-50 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all"
         />
 
@@ -198,11 +244,12 @@ export function ProductSelectCombobox({
         >
           {visibleProducts.length > 0 ? (
             <>
-              {visibleProducts.map(p => {
+              {visibleProducts.map((p, idx) => {
                 const itemKey = p.variant_id ? `${p.id}_${p.variant_id}` : p.id
                 const isSelected =
                   (selectedProductId === p.id && ((selectedVariantId && p.variant_id === selectedVariantId) || (!selectedVariantId && !p.variant_id))) ||
                   (selectedProductName && (p.name || '').toLowerCase() === selectedProductName.toLowerCase())
+                const isHighlighted = idx === activeIndex
                 const displayPrice = showCostPrice ? (p.cost_price ?? p.price) : p.price
                 const isTracked = !p.stock_type || p.stock_type === 'tracked'
                 const hasStockInfo = isTracked && p.stock_quantity !== undefined && p.stock_quantity !== null
@@ -210,14 +257,22 @@ export function ProductSelectCombobox({
                 return (
                   <button
                     key={itemKey}
+                    ref={el => {
+                      itemRefs.current[idx] = el
+                    }}
                     type="button"
+                    onMouseEnter={() => setActiveIndex(idx)}
                     onMouseDown={() => {
                       onSelectProduct(p)
                       setSearchQuery('')
                       setIsOpen(false)
                     }}
                     className={`w-full text-left p-2.5 text-xs transition-colors flex items-center justify-between gap-2 cursor-pointer ${
-                      isSelected ? 'bg-blue-50/70 font-bold text-blue-900' : 'hover:bg-gray-50 text-gray-800 font-medium'
+                      isHighlighted
+                        ? 'bg-blue-50 font-semibold text-blue-900'
+                        : isSelected
+                        ? 'bg-blue-50/50 font-bold text-blue-900'
+                        : 'hover:bg-gray-50 text-gray-800 font-medium'
                     }`}
                   >
                     <div className="min-w-0 flex-1">

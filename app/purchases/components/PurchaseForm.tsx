@@ -95,6 +95,7 @@ export function PurchaseForm({ purchaseId }: Props) {
   const [taxMode, setTaxMode] = useState<TaxMode>('exclusive')
   const [taxCreditable, setTaxCreditable] = useState(false)
   const [openTaxPickerRow, setOpenTaxPickerRow] = useState<number | null>(null)
+  const [taxHighlightIdx, setTaxHighlightIdx] = useState(0)
 
   const [uploadProgress, setUploadProgress] = useState('')
   const [compressing, setCompressing] = useState(false)
@@ -112,6 +113,18 @@ export function PurchaseForm({ purchaseId }: Props) {
   useModalBackHandler(showSuccess, () => setShowSuccess(false))
   useModalBackHandler(Boolean(duplicateModalMsg), () => setDuplicateModalMsg(null))
   useModalBackHandler(Boolean(variantCreatedPrompt), () => setVariantCreatedPrompt(null))
+
+  // Close per-row tax dropdown when clicking outside
+  useEffect(() => {
+    if (openTaxPickerRow === null) return
+    const handleOutside = (e: MouseEvent) => {
+      const target = e.target as Element | null
+      if (target && target.closest('[data-tax-picker-open="true"]')) return
+      setOpenTaxPickerRow(null)
+    }
+    document.addEventListener('mousedown', handleOutside)
+    return () => document.removeEventListener('mousedown', handleOutside)
+  }, [openTaxPickerRow])
 
   useEffect(() => setMounted(true), [])
 
@@ -882,65 +895,159 @@ export function PurchaseForm({ purchaseId }: Props) {
                           onChange={e => updateItem(idx, { discount: Math.max(0, Math.round(parseFloat(e.target.value) || 0)) })}
                         />
                       </td>
-                      <td className="p-2 relative">
-                        <button
-                          type="button"
-                          disabled={financialDisabled}
-                          onClick={() => setOpenTaxPickerRow(openTaxPickerRow === idx ? null : idx)}
-                          className={`w-full px-2.5 py-2 border rounded-md text-left text-[12px] flex items-center justify-between gap-1.5 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
-                            rowTaxLabels.length > 0
-                              ? 'border-blue-300 bg-blue-50/50 text-blue-800 font-medium'
-                              : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
-                          }`}
-                        >
-                          <span className="truncate">
-                            {rowTaxLabels.length === 0
-                              ? 'Tanpa Pajak'
-                              : rowTaxLabels.map(t => t.short_code || t.name).join(', ')}
-                          </span>
-                          <span className="text-[10px] text-slate-400 shrink-0">▾</span>
-                        </button>
+                      <td
+                        className="p-2 relative"
+                        data-tax-picker-open={openTaxPickerRow === idx ? 'true' : undefined}
+                      >
+                        <div className="relative flex items-center">
+                          <button
+                            type="button"
+                            disabled={financialDisabled}
+                            onClick={() => {
+                              if (openTaxPickerRow === idx) {
+                                setOpenTaxPickerRow(null)
+                              } else {
+                                setTaxHighlightIdx(0)
+                                setOpenTaxPickerRow(idx)
+                              }
+                            }}
+                            onKeyDown={e => {
+                              if (financialDisabled) return
+                              if (e.key === 'ArrowDown') {
+                                e.preventDefault()
+                                if (openTaxPickerRow !== idx) {
+                                  setTaxHighlightIdx(0)
+                                  setOpenTaxPickerRow(idx)
+                                } else if (purchaseTaxOptions.length > 0) {
+                                  setTaxHighlightIdx(prev => (prev + 1) % purchaseTaxOptions.length)
+                                }
+                              } else if (e.key === 'ArrowUp') {
+                                e.preventDefault()
+                                if (openTaxPickerRow !== idx) {
+                                  setTaxHighlightIdx(Math.max(0, purchaseTaxOptions.length - 1))
+                                  setOpenTaxPickerRow(idx)
+                                } else if (purchaseTaxOptions.length > 0) {
+                                  setTaxHighlightIdx(
+                                    prev => (prev - 1 + purchaseTaxOptions.length) % purchaseTaxOptions.length
+                                  )
+                                }
+                              } else if ((e.key === 'Enter' || e.key === ' ') && openTaxPickerRow === idx) {
+                                e.preventDefault()
+                                const targetTax = purchaseTaxOptions[taxHighlightIdx]
+                                if (targetTax) {
+                                  toggleItemTax(idx, targetTax.id)
+                                  setOpenTaxPickerRow(null)
+                                }
+                              } else if ((e.key === 'Escape' || e.key === 'Tab') && openTaxPickerRow === idx) {
+                                if (e.key === 'Escape') e.preventDefault()
+                                setOpenTaxPickerRow(null)
+                              }
+                            }}
+                            className={`w-full px-2.5 py-2 border rounded-md text-left text-[12px] flex items-center justify-between gap-1.5 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                              rowTaxLabels.length > 0 && !financialDisabled ? 'pr-11' : ''
+                            } ${
+                              rowTaxLabels.length > 0
+                                ? 'border-blue-300 bg-blue-50/50 text-blue-800 font-medium'
+                                : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+                            }`}
+                          >
+                            <span className="truncate">
+                              {rowTaxLabels.length === 0
+                                ? 'Tanpa Pajak'
+                                : rowTaxLabels.map(t => t.short_code || t.name).join(', ')}
+                            </span>
+                            {!(rowTaxLabels.length > 0 && !financialDisabled) && (
+                              <span className="text-[10px] text-slate-400 shrink-0">▾</span>
+                            )}
+                          </button>
 
-                        {openTaxPickerRow === idx && !financialDisabled && (
-                          <div className="absolute right-0 top-full mt-1 z-30 w-64 bg-white border border-slate-200 rounded-lg shadow-lg p-2.5 space-y-1.5">
-                            <div className="flex items-center justify-between pb-1.5 border-b border-slate-100">
-                              <span className="text-[11px] font-semibold text-slate-600">Pilih Pajak Baris #{idx + 1}</span>
+                          {rowTaxLabels.length > 0 && !financialDisabled && (
+                            <div className="absolute right-1.5 flex items-center gap-0.5">
                               <button
                                 type="button"
-                                onClick={() => setOpenTaxPickerRow(null)}
-                                className="text-[11px] font-medium text-blue-600 hover:underline cursor-pointer"
+                                onClick={e => {
+                                  e.stopPropagation()
+                                  updateItem(idx, { tax_ids: [] })
+                                  if (openTaxPickerRow === idx) setOpenTaxPickerRow(null)
+                                }}
+                                className="p-1 text-[11px] text-slate-400 hover:text-red-600 font-bold transition-colors cursor-pointer"
+                                title="Hapus pajak baris ini"
+                                aria-label="Hapus pajak baris ini"
                               >
-                                Selesai
+                                ✕
                               </button>
+                              <button
+                                type="button"
+                                tabIndex={-1}
+                                onClick={() => {
+                                  if (openTaxPickerRow === idx) {
+                                    setOpenTaxPickerRow(null)
+                                  } else {
+                                    setTaxHighlightIdx(0)
+                                    setOpenTaxPickerRow(idx)
+                                  }
+                                }}
+                                className="p-0.5 text-[10px] text-slate-400 hover:text-slate-600 cursor-pointer"
+                              >
+                                ▾
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        {openTaxPickerRow === idx && !financialDisabled && (
+                          <div className="absolute right-0 top-full mt-1 z-30 w-64 bg-white border border-slate-200 rounded-lg shadow-lg p-2 space-y-1">
+                            <div className="flex items-center justify-between pb-1 border-b border-slate-100 px-1">
+                              <span className="text-[11px] font-semibold text-slate-600">Pilih Pajak Baris #{idx + 1}</span>
+                              {rowTaxIds.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    updateItem(idx, { tax_ids: [] })
+                                    setOpenTaxPickerRow(null)
+                                  }}
+                                  className="text-[11px] font-medium text-red-500 hover:underline cursor-pointer"
+                                >
+                                  Kosongkan
+                                </button>
+                              )}
                             </div>
                             {purchaseTaxOptions.length === 0 ? (
                               <div className="text-[11px] text-slate-400 py-2 text-center">
                                 Belum ada tarif pajak aktif.
                               </div>
                             ) : (
-                              <div className="max-h-48 overflow-y-auto space-y-1">
-                                {purchaseTaxOptions.map(tax => {
+                              <div className="max-h-48 overflow-y-auto space-y-0.5">
+                                {purchaseTaxOptions.map((tax, tIdx) => {
                                   const checked = rowTaxIds.includes(tax.id)
+                                  const highlighted = tIdx === taxHighlightIdx
                                   return (
-                                    <label
+                                    <button
                                       key={tax.id}
-                                      className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-xs cursor-pointer transition ${
-                                        checked ? 'bg-blue-50 text-blue-900' : 'hover:bg-slate-50 text-slate-700'
+                                      type="button"
+                                      onMouseEnter={() => setTaxHighlightIdx(tIdx)}
+                                      onClick={() => {
+                                        toggleItemTax(idx, tax.id)
+                                        setOpenTaxPickerRow(null)
+                                      }}
+                                      className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-xs cursor-pointer transition text-left ${
+                                        highlighted
+                                          ? 'bg-blue-50 text-blue-900'
+                                          : checked
+                                          ? 'bg-blue-50/50 text-blue-900'
+                                          : 'hover:bg-slate-50 text-slate-700'
                                       }`}
                                     >
                                       <span className="flex items-center gap-2 min-w-0">
-                                        <input
-                                          type="checkbox"
-                                          checked={checked}
-                                          onChange={() => toggleItemTax(idx, tax.id)}
-                                          className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                                        />
+                                        <span className="text-[11px] font-bold w-3.5 text-blue-600">
+                                          {checked ? '✓' : ''}
+                                        </span>
                                         <span className="truncate font-medium">{tax.name}</span>
                                       </span>
                                       <span className="text-[11px] text-slate-500 tabular-nums shrink-0">
                                         {tax.tax_type === 'withholding_tax' ? `-${tax.rate}%` : `+${tax.rate}%`}
                                       </span>
-                                    </label>
+                                    </button>
                                   )
                                 })}
                               </div>
