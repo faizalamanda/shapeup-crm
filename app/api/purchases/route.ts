@@ -167,6 +167,7 @@ export async function GET(req: Request) {
         .select('id')
         .eq('business_id', businessId)
         .ilike('name', `%${sanitizedSearch}%`)
+        .limit(100)
       if (matchedSuppliers && matchedSuppliers.length > 0) {
         supplierIds = matchedSuppliers.map(s => s.id)
       }
@@ -209,7 +210,7 @@ export async function GET(req: Request) {
       }
     }
 
-    const includeSummary = url.searchParams.get('includeSummary') === '1'
+    const includeSummary = url.searchParams.get('includeSummary') === '1' && !sanitizedSearch
     const [{ data: purchases, count, error: fetchErr }, summaryData] = await Promise.all([
       query
         .order(sortField, { ascending, nullsFirst: false })
@@ -223,14 +224,16 @@ export async function GET(req: Request) {
     }
 
     const rows = purchases || []
-    const ids = rows.map(r => r.id)
+    const openIds = rows
+      .filter(r => r.document_status === 'ordered' && r.payment_status !== 'paid')
+      .map(r => r.id)
     const glMap = new Map<string, number>()
-    if (ids.length > 0) {
+    if (openIds.length > 0) {
       const { data: glRows, error: glErr } = await supabase
         .from('v_purchase_ledger_balances')
         .select('purchase_id, gl_payable_balance')
         .eq('business_id', businessId)
-        .in('purchase_id', ids)
+        .in('purchase_id', openIds)
       if (!glErr && Array.isArray(glRows)) {
         for (const g of glRows) {
           glMap.set(g.purchase_id, Number(g.gl_payable_balance || 0))

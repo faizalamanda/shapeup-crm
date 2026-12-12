@@ -1,5 +1,5 @@
 "use client"
-import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { PageLayout } from '@/components/ui/PageLayout'
@@ -86,6 +86,10 @@ export default function PurchasesPage() {
   const [accounts, setAccounts] = useState<Account[]>([])
   const [summary, setSummary] = useState<PurchaseSummary | null>(null)
   const [loading, setLoading] = useState(true)
+  const [isSearching, setIsSearching] = useState(false)
+  const abortControllerRef = useRef<AbortController | null>(null)
+  const purchasesCountRef = useRef(0)
+  purchasesCountRef.current = purchases.length
 
   const [view, setView] = useState<PurchaseView>('all')
   const [searchQuery, setSearchQuery] = useState('')
@@ -115,7 +119,7 @@ export default function PurchasesPage() {
   }, [])
 
   useEffect(() => {
-    const t = setTimeout(() => setDebouncedSearch(searchQuery), 350)
+    const t = setTimeout(() => setDebouncedSearch(searchQuery), 180)
     return () => clearTimeout(t)
   }, [searchQuery])
 
@@ -134,25 +138,43 @@ export default function PurchasesPage() {
           setPurchases(cachedList.data)
           setTotalCount(cachedList.totalCount)
           setLoading(false)
+          setIsSearching(false)
           hasCache = true
         }
         if (cachedSummary) setSummary(cachedSummary)
       }
-      if (!opts?.silent && !hasCache) setLoading(true)
+
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort()
+      }
+      const controller = new AbortController()
+      abortControllerRef.current = controller
+
+      if (!opts?.silent && !hasCache) {
+        if (purchasesCountRef.current === 0) {
+          setLoading(true)
+        } else {
+          setIsSearching(true)
+        }
+      }
 
       try {
+        const trimmedSearch = debouncedSearch.trim()
         const params = new URLSearchParams({
           page: String(currentPage),
           limit: String(pageSize),
           view,
           today,
           sortField,
-          sortOrder,
-          includeSummary: '1'
+          sortOrder
         })
-        if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim())
+        if (!trimmedSearch) params.set('includeSummary', '1')
+        if (trimmedSearch) params.set('search', trimmedSearch)
         if (bizId) params.set('business_id', bizId)
-        const res = await fetch(`/api/purchases?${params.toString()}`)
+        const res = await fetch(`/api/purchases?${params.toString()}`, {
+          headers: bizId ? { 'x-business-id': bizId } : undefined,
+          signal: controller.signal
+        })
         if (!res.ok) throw new Error('Gagal memuat data pembelian')
         const result = await res.json()
         const rows: Purchase[] = result.data || []
@@ -165,9 +187,13 @@ export default function PurchasesPage() {
         }
         if (bizId) setCachedPurchasesList(bizId, listCacheKey, rows, count)
       } catch (err) {
+        if ((err as Error)?.name === 'AbortError') return
         console.error('Error fetching purchases:', err)
       } finally {
-        if (!opts?.silent) setLoading(false)
+        if (abortControllerRef.current === controller && !opts?.silent) {
+          setLoading(false)
+          setIsSearching(false)
+        }
       }
     },
     [currentPage, pageSize, view, today, sortField, sortOrder, debouncedSearch, activeBizId, listCacheKey]
@@ -509,10 +535,22 @@ export default function PurchasesPage() {
             <input
               type="text"
               placeholder="Cari no., ref., atau pemasok..."
-              className="w-full py-1.5 pl-8 pr-3 border border-slate-200 rounded-md text-[13px] text-slate-800 bg-white outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 placeholder:text-slate-400"
+              className="w-full py-1.5 pl-8 pr-8 border border-slate-200 rounded-md text-[13px] text-slate-800 bg-white outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 placeholder:text-slate-400"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
             />
+            {isSearching ? (
+              <span className="absolute right-2.5 top-2 w-4 h-4 border-2 border-slate-200 border-t-blue-500 rounded-full animate-spin" aria-label="Mencari..." />
+            ) : searchQuery ? (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-1.5 text-slate-400 hover:text-slate-600 text-xs px-1 py-0.5 cursor-pointer"
+                aria-label="Hapus pencarian"
+              >
+                ✕
+              </button>
+            ) : null}
           </div>
         </div>
 
