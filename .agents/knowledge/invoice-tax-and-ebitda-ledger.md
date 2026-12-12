@@ -150,6 +150,20 @@ Dokumen ini mendefinisikan standar arsitektur **Tahap 1 (Pondasi Pajak & EBITDA)
 
 ---
 
+## 8B. Implementasi Tahap 4B — Pengaturan Pajak Dual-Akun (Penjualan & Pembelian) & UI UMKM-Friendly
+
+1. **Migrasi Database ([20261212100000_business_taxes_dual_accounts_and_scope.sql](file:///home/faiz-jazuli/shapeup-crm/supabase/migrations/20261212100000_business_taxes_dual_accounts_and_scope.sql)):**
+   - Menambahkan `sales_account_id`, `purchase_account_id`, `applies_to` (`'sales' | 'purchase' | 'both'`), dan `description` pada `public.business_taxes` beserta *idempotent backfill* dari `account_id` / COA standar (`201200` & `105100`).
+2. **Engine, API & Ledger Routing:**
+   - [lib/taxEngine.ts](file:///home/faiz-jazuli/shapeup-crm/lib/taxEngine.ts) & [lib/taxServerHelper.ts](file:///home/faiz-jazuli/shapeup-crm/lib/taxServerHelper.ts): `calculateInvoiceTaxes()` memakai `sales_account_id || account_id`; `calculatePurchaseTaxes()` meneruskan `purchase_account_id` ke [lib/purchaseLedger.ts](file:///home/faiz-jazuli/shapeup-crm/lib/purchaseLedger.ts) dan [lib/expenseLedger.ts](file:///home/faiz-jazuli/shapeup-crm/lib/expenseLedger.ts) dengan validasi kepemilikan akun via `filterValidBusinessAccountIds()` dan agregasi per-akun.
+   - [components/InvoiceTaxControls.tsx](file:///home/faiz-jazuli/shapeup-crm/components/InvoiceTaxControls.tsx) & [components/PurchaseTaxControls.tsx](file:///home/faiz-jazuli/shapeup-crm/components/PurchaseTaxControls.tsx) otomatis menyaring tarif pajak sesuai `applies_to` (kecuali pajak yang sudah terpasang pada transaksi historis).
+3. **UI Pengaturan Pajak Gaya Pembelian / Zoho / Xero ([app/settings/taxes/page.tsx](file:///home/faiz-jazuli/shapeup-crm/app/settings/taxes/page.tsx)):**
+   - **0ms L1/L2 Cache & Optimistic UI:** Hidrasi instan dari `taxMemCache` + `sessionStorage` (`su_taxes_settings_v1_${businessId}`), invalidasi otomatis `su_purchase_lookups_${businessId}` saat mutasi, serta pembaruan optimistik untuk toggle aktif/nonaktif & set default dengan *rollback* aman.
+   - **Layout Gaya Pembelian (`/purchases`):** KPI bar 4-kolom bersekat, toolbar filter + pencarian, kartu responsif di mobile (`< md`), dan tabel pemetaan akun Penjualan & Pembelian di desktop.
+   - **Modal UMKM-Friendly & Anti-Error:** Template Cepat UMKM 1-Klik (`PPN 11%`, `PB1 10%`, `PPh 23 2%`, `PPh 4(2) 10%`), chip persentase cepat, auto-singkatan, **Simulasi Hitungan Langsung (Rp 100.000)**, banner error di dalam modal (`modalError`), *in-flight lock* (`savingRef`), serta validasi nama duplikat di `PATCH /api/taxes/[id]`.
+
+---
+
 ## 9. Roadmap Tahap 4 (Lanjutan) — Ekosistem & Integrasi
 
 > [!IMPORTANT]

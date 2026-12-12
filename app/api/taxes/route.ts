@@ -30,7 +30,7 @@ export async function GET(req: Request) {
             .from('accounts')
             .select('id, code, name, type, sub_type')
             .eq('business_id', businessId)
-            .in('type', ['LIABILITY', 'ASSET'])
+            .in('type', ['LIABILITY', 'ASSET', 'EXPENSE'])
             .order('code', { ascending: true })
         : Promise.resolve({ data: null })
     ])
@@ -72,15 +72,19 @@ export async function POST(req: Request) {
     }
 
     const taxType: TaxType = body?.tax_type === 'withholding_tax' ? 'withholding_tax' : 'sales_tax'
+    const appliesTo = body?.applies_to === 'sales' || body?.applies_to === 'purchase' ? body.applies_to : 'both'
+    const description = typeof body?.description === 'string' ? body.description.trim().slice(0, 240) || null : null
     const rawShort = String(body?.short_code || '').trim()
     const shortCode = (rawShort || name).slice(0, 12).trim()
     const isInclusiveDefault = taxType === 'sales_tax' ? Boolean(body?.is_inclusive_default) : false
-    const isDefault = taxType === 'sales_tax' ? Boolean(body?.is_default) : false
+    const isDefault = taxType === 'sales_tax' && appliesTo !== 'purchase' ? Boolean(body?.is_default) : false
     const isActive = body?.is_active !== undefined ? Boolean(body.is_active) : true
 
-    const [{ data: biz }, resolvedAccountId, { data: existingAll }] = await Promise.all([
+    const requestedSalesAccId = body?.sales_account_id !== undefined ? body.sales_account_id : body?.account_id
+    const [{ data: biz }, resolvedSalesAccountId, resolvedPurchaseAccountId, { data: existingAll }] = await Promise.all([
       supabaseAdmin.from('businesses').select('country_code').eq('id', businessId).maybeSingle(),
-      resolveValidatedTaxAccountId(businessId, body?.account_id, taxType, supabaseAdmin),
+      resolveValidatedTaxAccountId(businessId, requestedSalesAccId, taxType, supabaseAdmin, 'sales'),
+      resolveValidatedTaxAccountId(businessId, body?.purchase_account_id, taxType, supabaseAdmin, 'purchase'),
       supabaseAdmin
         .from('business_taxes')
         .select('*')
@@ -117,10 +121,14 @@ export async function POST(req: Request) {
           short_code: shortCode,
           rate,
           tax_type: taxType,
+          applies_to: appliesTo,
+          description,
           is_inclusive_default: isInclusiveDefault,
           is_default: isDefault,
           is_active: isActive,
-          account_id: resolvedAccountId,
+          account_id: resolvedSalesAccountId,
+          sales_account_id: resolvedSalesAccountId,
+          purchase_account_id: resolvedPurchaseAccountId,
           updated_at: new Date().toISOString()
         })
         .eq('id', duplicateMatch.id)
@@ -158,10 +166,14 @@ export async function POST(req: Request) {
         short_code: shortCode,
         rate,
         tax_type: taxType,
+        applies_to: appliesTo,
+        description,
         is_inclusive_default: isInclusiveDefault,
         is_default: isDefault,
         is_active: isActive,
-        account_id: resolvedAccountId,
+        account_id: resolvedSalesAccountId,
+        sales_account_id: resolvedSalesAccountId,
+        purchase_account_id: resolvedPurchaseAccountId,
         country_code: String(biz?.country_code || body?.country_code || 'ID').toUpperCase(),
         sort_order: nextSortOrder
       })
@@ -232,10 +244,14 @@ export async function PATCH(req: Request) {
               short_code: p.short_code,
               rate: p.rate,
               tax_type: p.tax_type,
+              applies_to: p.applies_to,
+              description: p.description,
               is_inclusive_default: p.is_inclusive_default,
               is_default: p.is_default,
               is_active: p.is_active,
               account_id: accountMap[p.default_account_code] || null,
+              sales_account_id: accountMap[p.default_account_code] || null,
+              purchase_account_id: accountMap[p.default_purchase_account_code] || null,
               country_code: countryCode,
               sort_order: p.sort_order
             }))

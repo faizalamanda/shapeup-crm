@@ -6,16 +6,19 @@
 
 export type TaxType = 'sales_tax' | 'withholding_tax'
 export type TaxMode = 'exclusive' | 'inclusive'
+export type TaxAppliesTo = 'sales' | 'purchase' | 'both'
 
 export interface TaxPresetDef {
   name: string
   short_code: string
   rate: number
   tax_type: TaxType
+  applies_to: TaxAppliesTo
   is_inclusive_default: boolean
   is_default: boolean
   is_active: boolean
   default_account_code: string
+  default_purchase_account_code: string
   sort_order: number
   description: string
 }
@@ -26,10 +29,14 @@ export interface BusinessTaxRate {
   short_code: string
   rate: number
   tax_type: TaxType
+  applies_to?: TaxAppliesTo
+  description?: string | null
   is_inclusive_default?: boolean
   is_default?: boolean
   is_active?: boolean
   account_id?: string | null
+  sales_account_id?: string | null
+  purchase_account_id?: string | null
   country_code?: string
 }
 
@@ -73,10 +80,12 @@ export const COUNTRY_TAX_PRESETS: Record<string, TaxPresetDef[]> = {
       short_code: 'PPN',
       rate: 11,
       tax_type: 'sales_tax',
+      applies_to: 'both',
       is_inclusive_default: false,
       is_default: false,
       is_active: true,
       default_account_code: '201200',
+      default_purchase_account_code: '105100',
       sort_order: 1,
       description: 'Pajak Pertambahan Nilai standar Indonesia (ditambahkan ke tagihan pelanggan).'
     },
@@ -85,10 +94,12 @@ export const COUNTRY_TAX_PRESETS: Record<string, TaxPresetDef[]> = {
       short_code: 'PB1',
       rate: 10,
       tax_type: 'sales_tax',
+      applies_to: 'sales',
       is_inclusive_default: false,
       is_default: false,
       is_active: false,
       default_account_code: '201200',
+      default_purchase_account_code: '105100',
       sort_order: 2,
       description: 'Pajak Barang dan Jasa Tertentu (F&B / Restoran / Perhotelan).'
     },
@@ -97,12 +108,14 @@ export const COUNTRY_TAX_PRESETS: Record<string, TaxPresetDef[]> = {
       short_code: 'PPh 23',
       rate: 2,
       tax_type: 'withholding_tax',
+      applies_to: 'both',
       is_inclusive_default: false,
       is_default: false,
       is_active: false,
       default_account_code: '105100',
+      default_purchase_account_code: '201200',
       sort_order: 3,
-      description: 'Pajak pemotongan B2B atas jasa (mengurangi kas diterima, masuk ke Pajak Dibayar di Muka).'
+      description: 'Pajak pemotongan B2B atas jasa (mengurangi kas diterima/dibayar).'
     }
   ],
   SG: [
@@ -111,10 +124,12 @@ export const COUNTRY_TAX_PRESETS: Record<string, TaxPresetDef[]> = {
       short_code: 'GST',
       rate: 9,
       tax_type: 'sales_tax',
+      applies_to: 'both',
       is_inclusive_default: false,
       is_default: false,
       is_active: true,
       default_account_code: '201200',
+      default_purchase_account_code: '105100',
       sort_order: 1,
       description: 'Singapore Goods and Services Tax (9%).'
     }
@@ -125,10 +140,12 @@ export const COUNTRY_TAX_PRESETS: Record<string, TaxPresetDef[]> = {
       short_code: 'SST',
       rate: 8,
       tax_type: 'sales_tax',
+      applies_to: 'both',
       is_inclusive_default: false,
       is_default: false,
       is_active: true,
       default_account_code: '201200',
+      default_purchase_account_code: '105100',
       sort_order: 1,
       description: 'Malaysia Sales and Service Tax (8%).'
     }
@@ -196,7 +213,7 @@ export function calculateInvoiceTaxes(params: {
         is_inclusive: tax.tax_type === 'sales_tax' ? isInclusive : false,
         taxable_amount: taxableAmount,
         tax_amount: taxAmount,
-        account_id: tax.account_id || null
+        account_id: tax.sales_account_id || tax.account_id || null
       })
     }
   }
@@ -479,8 +496,7 @@ export function calculatePurchaseTaxes(params: {
           is_creditable: isCreditable,
           taxable_amount: dppAmount,
           tax_amount: alloc.amount,
-          // Account ID resolved explicitly on server to avoid copying sales-side 201200/105100 direction
-          account_id: null
+          account_id: isCreditable ? (alloc.tax.purchase_account_id || null) : null
         })
       }
     }
@@ -497,7 +513,7 @@ export function calculatePurchaseTaxes(params: {
         is_creditable: isCreditable,
         taxable_amount: dppAmount,
         tax_amount: taxAmt,
-        account_id: null
+        account_id: isCreditable ? (tax.purchase_account_id || null) : null
       })
     }
   }
@@ -514,7 +530,7 @@ export function calculatePurchaseTaxes(params: {
       is_creditable: false,
       taxable_amount: dppAmount,
       tax_amount: wAmt,
-      account_id: null
+      account_id: wTax.purchase_account_id || null
     })
   }
 

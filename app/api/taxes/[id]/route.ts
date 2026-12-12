@@ -43,6 +43,20 @@ export async function PATCH(
     if (body.name !== undefined) {
       const name = String(body.name || '').trim()
       if (!name) return NextResponse.json({ error: 'Nama pajak wajib diisi' }, { status: 400 })
+      const { data: sameBizTaxes } = await supabaseAdmin
+        .from('business_taxes')
+        .select('id, name')
+        .eq('business_id', businessId)
+        .neq('id', id)
+      const dup = (sameBizTaxes || []).find(
+        (t: any) => String(t.name || '').trim().toLowerCase() === name.toLowerCase()
+      )
+      if (dup) {
+        return NextResponse.json(
+          { error: `Pajak dengan nama "${name}" sudah ada. Gunakan nama lain.` },
+          { status: 409 }
+        )
+      }
       updates.name = name
     }
 
@@ -72,6 +86,20 @@ export async function PATCH(
       }
     }
 
+    if (body.applies_to !== undefined) {
+      const nextAppliesTo = body.applies_to === 'sales' || body.applies_to === 'purchase' ? body.applies_to : 'both'
+      updates.applies_to = nextAppliesTo
+      if (nextAppliesTo === 'purchase') {
+        updates.is_default = false
+      }
+    }
+
+    if (body.description !== undefined) {
+      updates.description = typeof body.description === 'string' ? body.description.trim().slice(0, 240) || null : null
+    }
+
+    const effectiveAppliesTo = updates.applies_to ?? existing.applies_to ?? 'both'
+
     if (body.is_inclusive_default !== undefined) {
       updates.is_inclusive_default =
         effectiveTaxType === 'sales_tax' ? Boolean(body.is_inclusive_default) : false
@@ -85,7 +113,10 @@ export async function PATCH(
     }
 
     if (body.is_default !== undefined) {
-      const nextIsDefault = effectiveTaxType === 'sales_tax' ? Boolean(body.is_default) : false
+      const nextIsDefault =
+        effectiveTaxType === 'sales_tax' && effectiveAppliesTo !== 'purchase'
+          ? Boolean(body.is_default)
+          : false
       updates.is_default = nextIsDefault
       if (nextIsDefault) {
         updates.is_active = true
@@ -98,12 +129,26 @@ export async function PATCH(
       }
     }
 
-    if (body.account_id !== undefined) {
-      updates.account_id = await resolveValidatedTaxAccountId(
+    const requestedSalesAcc = body.sales_account_id !== undefined ? body.sales_account_id : body.account_id
+    if (requestedSalesAcc !== undefined) {
+      const validatedSalesAcc = await resolveValidatedTaxAccountId(
         businessId,
-        body.account_id,
+        requestedSalesAcc,
         effectiveTaxType,
-        supabaseAdmin
+        supabaseAdmin,
+        'sales'
+      )
+      updates.sales_account_id = validatedSalesAcc
+      updates.account_id = validatedSalesAcc
+    }
+
+    if (body.purchase_account_id !== undefined) {
+      updates.purchase_account_id = await resolveValidatedTaxAccountId(
+        businessId,
+        body.purchase_account_id,
+        effectiveTaxType,
+        supabaseAdmin,
+        'purchase'
       )
     }
 

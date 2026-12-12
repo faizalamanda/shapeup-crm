@@ -49,7 +49,7 @@ export function InvoiceTaxControls({
 
   const selectedSet = new Set(selectedTaxIds)
   const visibleTaxes = (availableTaxes || []).filter(
-    t => t.is_active !== false || selectedSet.has(t.id)
+    t => (t.is_active !== false && t.applies_to !== 'purchase') || selectedSet.has(t.id)
   )
 
   const selectedSalesTaxSelected = visibleTaxes.some(

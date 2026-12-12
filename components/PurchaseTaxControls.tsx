@@ -57,7 +57,7 @@ export function PurchaseTaxControls({
 
   const selectedSet = new Set(selectedTaxIds)
   const visibleTaxes = (availableTaxes || []).filter(
-    t => t.is_active !== false || selectedSet.has(t.id)
+    t => (t.is_active !== false && t.applies_to !== 'sales') || selectedSet.has(t.id)
   )
 
   // Keep UI completely hidden if business disabled all tax rates and none is selected

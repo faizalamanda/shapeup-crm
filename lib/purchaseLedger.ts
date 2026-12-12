@@ -7,7 +7,10 @@ import {
   TaxMode,
   validateBalancedJournalLines
 } from '@/lib/taxEngine'
-import { getOrSeedBusinessTaxes } from '@/lib/taxServerHelper'
+import {
+  filterValidBusinessAccountIds,
+  getOrSeedBusinessTaxes
+} from '@/lib/taxServerHelper'
 import { isUuid } from '@/lib/utils'
 
 export type PurchaseItemInput = {
@@ -249,13 +252,29 @@ export async function preparePurchaseLedgerData(
     }
   }
 
+  const validCustomTaxAccounts = await filterValidBusinessAccountIds(
+    businessId,
+    taxCalc.taxLines.map(l => l.account_id),
+    supabase
+  )
+
   const stampedTaxLines: PurchaseTaxLineSnapshot[] = taxCalc.taxLines.map(line => {
     if (line.tax_type === 'withholding_tax') {
-      return { ...line, account_id: accTaxPayable || null }
+      const targetAcc =
+        line.account_id && validCustomTaxAccounts.has(line.account_id)
+          ? line.account_id
+          : (accTaxPayable || null)
+      return { ...line, account_id: targetAcc }
     }
+    const targetVatAcc =
+      line.is_creditable
+        ? (line.account_id && validCustomTaxAccounts.has(line.account_id)
+            ? line.account_id
+            : (accPrepaidTax || null))
+        : null
     return {
       ...line,
-      account_id: line.is_creditable ? (accPrepaidTax || null) : null
+      account_id: targetVatAcc
     }
   })
 
@@ -266,11 +285,23 @@ export async function preparePurchaseLedgerData(
   if (netServiceDebit > 0) {
     journalLines.push({ account_id: accBeban, debit: netServiceDebit, credit: 0 })
   }
-  if (taxCalc.creditableInputVatTotal > 0 && accPrepaidTax) {
-    journalLines.push({ account_id: accPrepaidTax, debit: taxCalc.creditableInputVatTotal, credit: 0 })
+
+  // Group creditable input VAT & withholding tax by configured purchase_account_id
+  const vatDebitByAccount = new Map<string, number>()
+  const whtCreditByAccount = new Map<string, number>()
+  for (const sLine of stampedTaxLines) {
+    if (sLine.tax_amount <= 0 || !sLine.account_id) continue
+    if (sLine.tax_type === 'sales_tax' && sLine.is_creditable) {
+      vatDebitByAccount.set(sLine.account_id, (vatDebitByAccount.get(sLine.account_id) || 0) + sLine.tax_amount)
+    } else if (sLine.tax_type === 'withholding_tax') {
+      whtCreditByAccount.set(sLine.account_id, (whtCreditByAccount.get(sLine.account_id) || 0) + sLine.tax_amount)
+    }
   }
-  if (taxCalc.withholdingTaxTotal > 0 && accTaxPayable) {
-    journalLines.push({ account_id: accTaxPayable, debit: 0, credit: taxCalc.withholdingTaxTotal })
+  for (const [accId, amt] of vatDebitByAccount.entries()) {
+    if (amt > 0) journalLines.push({ account_id: accId, debit: amt, credit: 0 })
+  }
+  for (const [accId, amt] of whtCreditByAccount.entries()) {
+    if (amt > 0) journalLines.push({ account_id: accId, debit: 0, credit: amt })
   }
   if (grandTotal > 0) {
     journalLines.push({ account_id: accHutang, debit: 0, credit: grandTotal })

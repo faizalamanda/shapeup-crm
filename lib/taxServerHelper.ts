@@ -22,13 +22,16 @@ export function invalidateBusinessTaxesCache(businessId?: string): void {
 
 /**
  * Validates that a requested account_id belongs to the given business in `public.accounts`.
- * Falls back to default COA ('201200' for sales_tax, '105100' for withholding_tax) if missing/invalid.
+ * Falls back to default COA:
+ * - side = 'sales': '201200' for sales_tax, '105100' for withholding_tax
+ * - side = 'purchase': '105100' for sales_tax, '201200' for withholding_tax
  */
 export async function resolveValidatedTaxAccountId(
   businessId: string,
   requestedAccountId: any,
   taxType: TaxType,
-  supabaseAdmin: any
+  supabaseAdmin: any,
+  side: 'sales' | 'purchase' = 'sales'
 ): Promise<string | null> {
   if (isUuid(requestedAccountId)) {
     const { data: acc } = await supabaseAdmin
@@ -46,7 +49,10 @@ export async function resolveValidatedTaxAccountId(
   const accountMap = await getOrCreateDefaultAccounts(businessId, supabaseAdmin).catch(
     () => ({} as Record<string, string>)
   )
-  const defaultCode = taxType === 'withholding_tax' ? '105100' : '201200'
+  const defaultCode =
+    side === 'purchase'
+      ? (taxType === 'withholding_tax' ? '201200' : '105100')
+      : (taxType === 'withholding_tax' ? '105100' : '201200')
   return accountMap[defaultCode] || null
 }
 
@@ -55,6 +61,23 @@ export async function resolveValidatedTaxAccountId(
  * Auto-seeds country presets (default Indonesia: PPN 11%, PB1 10%, PPh 23 2%)
  * when the business has zero tax rows yet.
  */
+export async function filterValidBusinessAccountIds(
+  businessId: string,
+  candidateIds: (string | null | undefined)[],
+  supabaseAdmin: any
+): Promise<Set<string>> {
+  const uniqueIds = Array.from(new Set(candidateIds.filter((id): id is string => isUuid(id))))
+  if (uniqueIds.length === 0) return new Set()
+
+  const { data: validRows } = await supabaseAdmin
+    .from('accounts')
+    .select('id')
+    .eq('business_id', businessId)
+    .in('id', uniqueIds)
+
+  return new Set((validRows || []).map((r: any) => String(r.id)))
+}
+
 export async function getOrSeedBusinessTaxes(
   businessId: string,
   supabaseAdmin: any
@@ -88,7 +111,10 @@ export async function getOrSeedBusinessTaxes(
       if (Array.isArray(existing) && existing.length > 0) {
         const normalized = existing.map((t: any) => ({
           ...t,
-          rate: Number(t.rate) || 0
+          rate: Number(t.rate) || 0,
+          applies_to: (t.applies_to === 'sales' || t.applies_to === 'purchase' ? t.applies_to : 'both') as 'sales' | 'purchase' | 'both',
+          sales_account_id: t.sales_account_id || t.account_id || null,
+          purchase_account_id: t.purchase_account_id || null
         }))
         businessTaxesCache.set(businessId, {
           data: normalized,
@@ -118,10 +144,14 @@ export async function getOrSeedBusinessTaxes(
         short_code: p.short_code,
         rate: p.rate,
         tax_type: p.tax_type,
+        applies_to: p.applies_to,
+        description: p.description,
         is_inclusive_default: p.is_inclusive_default,
         is_default: p.is_default,
         is_active: p.is_active,
         account_id: accountMap[p.default_account_code] || null,
+        sales_account_id: accountMap[p.default_account_code] || null,
+        purchase_account_id: accountMap[p.default_purchase_account_code] || null,
         country_code: countryCode,
         sort_order: p.sort_order
       }))

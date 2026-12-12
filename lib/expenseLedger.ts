@@ -7,7 +7,10 @@ import {
   TaxMode,
   validateBalancedJournalLines
 } from '@/lib/taxEngine'
-import { getOrSeedBusinessTaxes } from '@/lib/taxServerHelper'
+import {
+  filterValidBusinessAccountIds,
+  getOrSeedBusinessTaxes
+} from '@/lib/taxServerHelper'
 import { formatTransactionDate } from '@/lib/timeUtils'
 import { isUuid } from '@/lib/utils'
 
@@ -256,6 +259,12 @@ export async function prepareExpenseLedgerData(
       return { ok: false, error: 'Akun Hutang Pajak (201200) belum tersedia.', status: 500 }
     }
 
+    const validCustomTaxAccounts = await filterValidBusinessAccountIds(
+      businessId,
+      taxCalc.taxLines.map(l => l.account_id),
+      supabase
+    )
+
     costDebitAmount = taxCalc.costBaseTotal
     netPayableAmount = taxCalc.grandTotal
     subtotalAmount = taxCalc.grossBase
@@ -266,8 +275,14 @@ export async function prepareExpenseLedgerData(
       ...line,
       account_id:
         line.tax_type === 'withholding_tax'
-          ? (accTaxPayable || null)
-          : (line.is_creditable ? (accPrepaidTax || null) : null)
+          ? (line.account_id && validCustomTaxAccounts.has(line.account_id)
+              ? line.account_id
+              : (accTaxPayable || null))
+          : (line.is_creditable
+              ? (line.account_id && validCustomTaxAccounts.has(line.account_id)
+                  ? line.account_id
+                  : (accPrepaidTax || null))
+              : null)
     }))
   }
 
@@ -315,20 +330,39 @@ export async function prepareExpenseLedgerData(
     })
   }
 
-  if (creditableVatAmount > 0 && resolvedAccountMap?.['105100']) {
-    journalLines.push({
-      account_id: resolvedAccountMap['105100'],
-      debit: creditableVatAmount,
-      credit: 0
-    })
-  }
+  if (stampedTaxLines.length > 0) {
+    const vatDebitByAcc = new Map<string, number>()
+    const whtCreditByAcc = new Map<string, number>()
+    for (const sLine of stampedTaxLines) {
+      if (sLine.tax_amount <= 0 || !sLine.account_id) continue
+      if (sLine.tax_type === 'sales_tax' && sLine.is_creditable) {
+        vatDebitByAcc.set(sLine.account_id, (vatDebitByAcc.get(sLine.account_id) || 0) + sLine.tax_amount)
+      } else if (sLine.tax_type === 'withholding_tax') {
+        whtCreditByAcc.set(sLine.account_id, (whtCreditByAcc.get(sLine.account_id) || 0) + sLine.tax_amount)
+      }
+    }
+    for (const [accId, amt] of vatDebitByAcc.entries()) {
+      if (amt > 0) journalLines.push({ account_id: accId, debit: amt, credit: 0 })
+    }
+    for (const [accId, amt] of whtCreditByAcc.entries()) {
+      if (amt > 0) journalLines.push({ account_id: accId, debit: 0, credit: amt })
+    }
+  } else {
+    if (creditableVatAmount > 0 && resolvedAccountMap?.['105100']) {
+      journalLines.push({
+        account_id: resolvedAccountMap['105100'],
+        debit: creditableVatAmount,
+        credit: 0
+      })
+    }
 
-  if (withholdingAmount > 0 && resolvedAccountMap?.['201200']) {
-    journalLines.push({
-      account_id: resolvedAccountMap['201200'],
-      debit: 0,
-      credit: withholdingAmount
-    })
+    if (withholdingAmount > 0 && resolvedAccountMap?.['201200']) {
+      journalLines.push({
+        account_id: resolvedAccountMap['201200'],
+        debit: 0,
+        credit: withholdingAmount
+      })
+    }
   }
 
   if (numAmountPaid > 0 && paymentAccountId) {
