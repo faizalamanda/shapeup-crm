@@ -44,7 +44,7 @@ type Product = {
 type ComboProduct = ProductComboboxItem & { type?: 'physical' | 'service' }
 type SaveMode = 'draft' | 'ordered' | 'ordered_and_received'
 
-const emptyItem = (): PurchaseItem => ({ name: '', quantity: 1, price: 0, is_physical: true })
+const emptyItem = (): PurchaseItem => ({ name: '', quantity: 1, price: 0, discount: 0, tax_ids: [], is_physical: true })
 
 const inputCls =
   'w-full px-3 py-2 border border-slate-200 rounded-md text-[13px] text-slate-800 outline-none focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 bg-white disabled:bg-slate-50 disabled:text-slate-400'
@@ -96,6 +96,7 @@ export function PurchaseForm({ purchaseId }: Props) {
   const [taxMode, setTaxMode] = useState<TaxMode>('exclusive')
   const [taxCreditable, setTaxCreditable] = useState(true)
   const [showTaxInput, setShowTaxInput] = useState(false)
+  const [openTaxPickerRow, setOpenTaxPickerRow] = useState<number | null>(null)
 
   const [uploadProgress, setUploadProgress] = useState('')
   const [compressing, setCompressing] = useState(false)
@@ -150,12 +151,20 @@ export function PurchaseForm({ purchaseId }: Props) {
         const dup = JSON.parse(raw) as Purchase
         const taxSum = extractPurchaseTaxSummary(dup)
         setSupplierId(dup.supplier_id || '')
-        if (Array.isArray(dup.items_json) && dup.items_json.length > 0) setItems(dup.items_json)
+        const loadedTaxIds = taxSum.taxLines.map(l => l.tax_id).filter((id): id is string => Boolean(id))
+        if (Array.isArray(dup.items_json) && dup.items_json.length > 0) {
+          setItems(
+            dup.items_json.map(it => ({
+              ...it,
+              discount: Math.max(0, Number(it.discount) || 0),
+              tax_ids: Array.isArray(it.tax_ids) ? it.tax_ids : loadedTaxIds
+            }))
+          )
+        }
         setDiscount(String(dup.discount_amount || 0))
         setFees(String(dup.other_fees || 0))
         if ((dup.discount_amount || 0) > 0) setShowDiscountInput(true)
         if ((dup.other_fees || 0) > 0) setShowFeesInput(true)
-        const loadedTaxIds = taxSum.taxLines.map(l => l.tax_id).filter((id): id is string => Boolean(id))
         setTaxIds(loadedTaxIds)
         setTaxMode(taxSum.isInclusive ? 'inclusive' : 'exclusive')
         setTaxCreditable(taxSum.isCreditable)
@@ -187,14 +196,22 @@ export function PurchaseForm({ purchaseId }: Props) {
         setPaymentTerm((p.payment_terms as PaymentTerm) || 'custom')
         setExistingDocStatus(p.document_status || 'ordered')
         setExistingReceiptStatus(p.receipt_status || 'full')
-        setItems(Array.isArray(p.items_json) && p.items_json.length > 0 ? p.items_json : [emptyItem()])
+        const loadedTaxIds = taxSum.taxLines.map(l => l.tax_id).filter((id): id is string => Boolean(id))
+        setItems(
+          Array.isArray(p.items_json) && p.items_json.length > 0
+            ? p.items_json.map(it => ({
+                ...it,
+                discount: Math.max(0, Number(it.discount) || 0),
+                tax_ids: Array.isArray(it.tax_ids) ? it.tax_ids : loadedTaxIds
+              }))
+            : [emptyItem()]
+        )
         setDiscount(String(p.discount_amount || 0))
         setFees(String(p.other_fees || 0))
         setShowDiscountInput((p.discount_amount || 0) > 0)
         setShowFeesInput((p.other_fees || 0) > 0)
         setAmountPaid(String(p.amount_paid || 0))
         setAttachmentUrl(p.attachment_url || '')
-        const loadedTaxIds = taxSum.taxLines.map(l => l.tax_id).filter((id): id is string => Boolean(id))
         setTaxIds(loadedTaxIds)
         setTaxMode(taxSum.isInclusive ? 'inclusive' : 'exclusive')
         setTaxCreditable(taxSum.isCreditable)
@@ -300,24 +317,58 @@ export function PurchaseForm({ purchaseId }: Props) {
     if (def && def.days !== null && baseDate) setDueDate(addDaysToDateString(baseDate, def.days))
   }
 
-  const subtotal = useMemo(() => items.reduce((s, i) => s + i.quantity * i.price, 0), [items])
+  const purchaseTaxOptions = useMemo(
+    () => availableTaxes.filter(t => t.is_active !== false && t.applies_to !== 'sales'),
+    [availableTaxes]
+  )
+
+  const subtotal = useMemo(
+    () => items.reduce((s, i) => s + Math.max(0, Math.round(i.quantity * i.price) - Math.round(i.discount || 0)), 0),
+    [items]
+  )
+
+  const hasAnyRowTax = useMemo(
+    () => items.some(i => Array.isArray(i.tax_ids) && i.tax_ids.length > 0),
+    [items]
+  )
 
   const taxCalc = useMemo(
     () =>
       calculatePurchaseTaxes({
         baseAmount: Math.max(0, subtotal - (parseFloat(discount) || 0)),
+        items: items.map(i => ({
+          price: i.price,
+          quantity: i.quantity,
+          discount: i.discount || 0,
+          tax_ids: Array.isArray(i.tax_ids) ? i.tax_ids : taxIds
+        })),
         availableTaxes,
         selectedTaxIds: taxIds,
         taxMode,
         taxCreditable,
-        otherFees: parseFloat(fees) || 0
+        otherFees: parseFloat(fees) || 0,
+        invoiceDiscount: parseFloat(discount) || 0
       }),
-    [subtotal, discount, fees, availableTaxes, taxIds, taxMode, taxCreditable]
+    [subtotal, items, discount, fees, availableTaxes, taxIds, taxMode, taxCreditable]
   )
   const grandTotal = taxCalc.grandTotal
 
   const updateItem = (idx: number, patch: Partial<PurchaseItem>) =>
     setItems(prev => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)))
+
+  const toggleItemTax = (idx: number, taxId: string) => {
+    setItems(prev =>
+      prev.map((it, i) => {
+        if (i !== idx) return it
+        const cur = Array.isArray(it.tax_ids) ? it.tax_ids : []
+        const exists = cur.includes(taxId)
+        return {
+          ...it,
+          tax_ids: exists ? cur.filter(id => id !== taxId) : [...cur, taxId]
+        }
+      })
+    )
+  }
 
   const selectProduct = (idx: number, p: ComboProduct | null) => {
     if (!p) {
@@ -333,6 +384,8 @@ export function PurchaseForm({ purchaseId }: Props) {
               name: p.name,
               quantity: it.quantity,
               price: p.cost_price || p.price || 0,
+              discount: it.discount || 0,
+              tax_ids: Array.isArray(it.tax_ids) ? it.tax_ids : [],
               is_physical: p.type ? p.type === 'physical' : true
             }
           : it
@@ -540,6 +593,8 @@ export function PurchaseForm({ purchaseId }: Props) {
           name: i.name.trim(),
           quantity: i.quantity,
           price: i.price,
+          discount: Math.max(0, Math.round(Number(i.discount) || 0)),
+          tax_ids: Array.isArray(i.tax_ids) ? i.tax_ids : [],
           is_physical: i.is_physical
         })),
         discount_amount: parseFloat(discount) || 0,
@@ -738,90 +793,187 @@ export function PurchaseForm({ purchaseId }: Props) {
             <h3 className="text-xs font-semibold text-slate-700">Rincian Barang</h3>
             <span className="text-[11px] text-slate-400">Baris baru ditambahkan otomatis</span>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse min-w-[720px]">
+          <div className={`overflow-x-auto ${openTaxPickerRow !== null ? 'pb-52 -mb-52' : ''}`}>
+            <table className="w-full text-left border-collapse min-w-[920px]">
               <thead>
                 <tr className="bg-[#f8fafc] border-b border-slate-200 text-[11.5px] font-medium text-slate-500">
                   <th className="py-2.5 px-3 w-10">#</th>
                   <th className="py-2.5 px-3">Produk</th>
-                  <th className="py-2.5 px-3 w-20 text-center">Fisik</th>
-                  <th className="py-2.5 px-3 w-28 text-right">Qty</th>
-                  <th className="py-2.5 px-3 w-40 text-right">Harga Satuan</th>
-                  <th className="py-2.5 px-3 w-40 text-right">Jumlah</th>
-                  <th className="py-2.5 px-3 w-10" />
+                  <th className="py-2.5 px-2 w-16 text-center">Fisik</th>
+                  <th className="py-2.5 px-2 w-24 text-right">Qty</th>
+                  <th className="py-2.5 px-2 w-36 text-right">Harga Satuan</th>
+                  <th className="py-2.5 px-2 w-32 text-right">Diskon (Rp)</th>
+                  <th className="py-2.5 px-2 w-40">Pajak</th>
+                  <th className="py-2.5 px-3 w-36 text-right">Jumlah</th>
+                  <th className="py-2.5 px-2 w-10" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-[13px]">
-                {items.map((item, idx) => (
-                  <tr key={idx} className="align-middle hover:bg-slate-50/60">
-                    <td className="p-3 text-slate-400 tabular-nums">{idx + 1}</td>
-                    <td className="p-2">
-                      <ProductSelectCombobox
-                        products={comboboxProducts}
-                        selectedProductId={item.product_id || null}
-                        selectedVariantId={item.variant_id || null}
-                        selectedProductName={item.name}
-                        disabled={financialDisabled}
-                        showCostPrice
-                        placeholder="Ketik nama / SKU produk..."
-                        onSelectProduct={p => selectProduct(idx, p as ComboProduct)}
-                        onClearProduct={() => selectProduct(idx, null)}
-                        onAddNewProduct={
-                          financialDisabled
-                            ? undefined
-                            : query => {
-                                setQuickAddProductRowIdx(idx)
-                                setQuickAddProductQuery(query)
-                                setIsQuickAddProductOpen(true)
-                              }
-                        }
-                      />
-                    </td>
-                    <td className="p-2 text-center">
-                      <input
-                        type="checkbox"
-                        disabled={financialDisabled}
-                        checked={item.is_physical}
-                        onChange={e => updateItem(idx, { is_physical: e.target.checked })}
-                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                      />
-                    </td>
-                    <td className="p-2">
-                      <input
-                        type="number"
-                        min="1"
-                        disabled={financialDisabled}
-                        className={inputCls + ' text-right tabular-nums'}
-                        value={item.quantity}
-                        onFocus={e => e.currentTarget.select()}
-                        onChange={e => updateItem(idx, { quantity: parseInt(e.target.value) || 0 })}
-                      />
-                    </td>
-                    <td className="p-2">
-                      <input
-                        type="number"
-                        min="0"
-                        disabled={financialDisabled}
-                        className={inputCls + ' text-right tabular-nums'}
-                        value={item.price}
-                        onFocus={e => e.currentTarget.select()}
-                        onChange={e => updateItem(idx, { price: parseFloat(e.target.value) || 0 })}
-                      />
-                    </td>
-                    <td className="p-3 text-right font-medium text-slate-900 tabular-nums whitespace-nowrap">{formatIDR(item.quantity * item.price)}</td>
-                    <td className="p-2 text-center">
-                      <button
-                        type="button"
-                        onClick={() => removeItem(idx)}
-                        disabled={financialDisabled || items.length === 1}
-                        className="text-red-500 hover:text-red-700 text-xs font-medium px-1.5 py-1 disabled:opacity-30 cursor-pointer"
-                        aria-label="Hapus baris"
-                      >
-                        ✕
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {items.map((item, idx) => {
+                  const grossLine = Math.round(item.quantity * item.price)
+                  const discLine = Math.max(0, Math.round(Number(item.discount) || 0))
+                  const netLine = Math.max(0, grossLine - discLine)
+                  const rowTaxIds = Array.isArray(item.tax_ids) ? item.tax_ids : []
+                  const rowTaxLabels = rowTaxIds
+                    .map(id => availableTaxes.find(t => t.id === id))
+                    .filter((t): t is BusinessTaxRate => Boolean(t))
+
+                  return (
+                    <tr key={idx} className="align-middle hover:bg-slate-50/60">
+                      <td className="p-3 text-slate-400 tabular-nums">{idx + 1}</td>
+                      <td className="p-2">
+                        <ProductSelectCombobox
+                          products={comboboxProducts}
+                          selectedProductId={item.product_id || null}
+                          selectedVariantId={item.variant_id || null}
+                          selectedProductName={item.name}
+                          disabled={financialDisabled}
+                          showCostPrice
+                          placeholder="Ketik nama / SKU produk..."
+                          onSelectProduct={p => selectProduct(idx, p as ComboProduct)}
+                          onClearProduct={() => selectProduct(idx, null)}
+                          onAddNewProduct={
+                            financialDisabled
+                              ? undefined
+                              : query => {
+                                  setQuickAddProductRowIdx(idx)
+                                  setQuickAddProductQuery(query)
+                                  setIsQuickAddProductOpen(true)
+                                }
+                          }
+                        />
+                      </td>
+                      <td className="p-2 text-center">
+                        <input
+                          type="checkbox"
+                          disabled={financialDisabled}
+                          checked={item.is_physical}
+                          onChange={e => updateItem(idx, { is_physical: e.target.checked })}
+                          className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                        />
+                      </td>
+                      <td className="p-2">
+                        <input
+                          type="number"
+                          min="1"
+                          disabled={financialDisabled}
+                          className={inputCls + ' text-right tabular-nums'}
+                          value={item.quantity}
+                          onFocus={e => e.currentTarget.select()}
+                          onChange={e => updateItem(idx, { quantity: parseInt(e.target.value) || 0 })}
+                        />
+                      </td>
+                      <td className="p-2">
+                        <input
+                          type="number"
+                          min="0"
+                          disabled={financialDisabled}
+                          className={inputCls + ' text-right tabular-nums'}
+                          value={item.price}
+                          onFocus={e => e.currentTarget.select()}
+                          onChange={e => updateItem(idx, { price: parseFloat(e.target.value) || 0 })}
+                        />
+                      </td>
+                      <td className="p-2">
+                        <input
+                          type="number"
+                          min="0"
+                          disabled={financialDisabled}
+                          placeholder="0"
+                          className={inputCls + ' text-right tabular-nums'}
+                          value={item.discount || 0}
+                          onFocus={e => e.currentTarget.select()}
+                          onChange={e => updateItem(idx, { discount: Math.max(0, Math.round(parseFloat(e.target.value) || 0)) })}
+                        />
+                      </td>
+                      <td className="p-2 relative">
+                        <button
+                          type="button"
+                          disabled={financialDisabled}
+                          onClick={() => setOpenTaxPickerRow(openTaxPickerRow === idx ? null : idx)}
+                          className={`w-full px-2.5 py-2 border rounded-md text-left text-[12px] flex items-center justify-between gap-1.5 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                            rowTaxLabels.length > 0
+                              ? 'border-blue-300 bg-blue-50/50 text-blue-800 font-medium'
+                              : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span className="truncate">
+                            {rowTaxLabels.length === 0
+                              ? 'Tanpa Pajak'
+                              : rowTaxLabels.map(t => t.short_code || t.name).join(', ')}
+                          </span>
+                          <span className="text-[10px] text-slate-400 shrink-0">▾</span>
+                        </button>
+
+                        {openTaxPickerRow === idx && !financialDisabled && (
+                          <div className="absolute right-0 top-full mt-1 z-30 w-64 bg-white border border-slate-200 rounded-lg shadow-lg p-2.5 space-y-1.5">
+                            <div className="flex items-center justify-between pb-1.5 border-b border-slate-100">
+                              <span className="text-[11px] font-semibold text-slate-600">Pilih Pajak Baris #{idx + 1}</span>
+                              <button
+                                type="button"
+                                onClick={() => setOpenTaxPickerRow(null)}
+                                className="text-[11px] font-medium text-blue-600 hover:underline cursor-pointer"
+                              >
+                                Selesai
+                              </button>
+                            </div>
+                            {purchaseTaxOptions.length === 0 ? (
+                              <div className="text-[11px] text-slate-400 py-2 text-center">
+                                Belum ada tarif pajak aktif.
+                              </div>
+                            ) : (
+                              <div className="max-h-48 overflow-y-auto space-y-1">
+                                {purchaseTaxOptions.map(tax => {
+                                  const checked = rowTaxIds.includes(tax.id)
+                                  return (
+                                    <label
+                                      key={tax.id}
+                                      className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-xs cursor-pointer transition ${
+                                        checked ? 'bg-blue-50 text-blue-900' : 'hover:bg-slate-50 text-slate-700'
+                                      }`}
+                                    >
+                                      <span className="flex items-center gap-2 min-w-0">
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={() => toggleItemTax(idx, tax.id)}
+                                          className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                                        />
+                                        <span className="truncate font-medium">{tax.name}</span>
+                                      </span>
+                                      <span className="text-[11px] text-slate-500 tabular-nums shrink-0">
+                                        {tax.tax_type === 'withholding_tax' ? `-${tax.rate}%` : `+${tax.rate}%`}
+                                      </span>
+                                    </label>
+                                  )
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-3 text-right font-medium text-slate-900 tabular-nums whitespace-nowrap">
+                        {discLine > 0 && (
+                          <div className="text-[10.5px] text-slate-400 line-through font-normal">
+                            {formatIDR(grossLine)}
+                          </div>
+                        )}
+                        <div>{formatIDR(netLine)}</div>
+                      </td>
+                      <td className="p-2 text-center">
+                        <button
+                          type="button"
+                          onClick={() => removeItem(idx)}
+                          disabled={financialDisabled || items.length === 1}
+                          className="text-red-500 hover:text-red-700 text-xs font-medium px-1.5 py-1 disabled:opacity-30 cursor-pointer"
+                          aria-label="Hapus baris"
+                        >
+                          ✕
+                        </button>
+                      </td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>
@@ -985,22 +1137,24 @@ export function PurchaseForm({ purchaseId }: Props) {
                   </div>
                 )}
 
-                {activeBizId && !financialDisabled && showTaxInput && (
+                {activeBizId && !financialDisabled && (showTaxInput || hasAnyRowTax) && (
                   <div className="pt-2.5 border-t border-slate-100 space-y-2">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Pajak Pembelian</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setTaxIds([])
-                          setTaxMode('exclusive')
-                          setShowTaxInput(false)
-                        }}
-                        className="text-slate-400 hover:text-red-500 text-sm px-1 cursor-pointer"
-                        title="Hapus & sembunyikan pajak"
-                      >
-                        ✕
-                      </button>
+                      <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Pengaturan Pajak Pembelian</span>
+                      {!hasAnyRowTax && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTaxIds([])
+                            setTaxMode('exclusive')
+                            setShowTaxInput(false)
+                          }}
+                          className="text-slate-400 hover:text-red-500 text-sm px-1 cursor-pointer"
+                          title="Sembunyikan pengaturan pajak"
+                        >
+                          ✕
+                        </button>
+                      )}
                     </div>
                     <PurchaseTaxControls
                       businessId={activeBizId}
@@ -1021,8 +1175,11 @@ export function PurchaseForm({ purchaseId }: Props) {
 
                 {taxCalc.taxLines.map((tl, i) => (
                   <div key={`${tl.tax_id || tl.name}-${i}`} className={`flex justify-between text-xs ${tl.tax_type === 'withholding_tax' ? 'text-amber-600' : 'text-slate-600'}`}>
-                    <span>{tl.short_code || tl.name}</span>
                     <span>
+                      {tl.name || tl.short_code}{' '}
+                      <span className="text-[10.5px] text-slate-400">({tl.rate}%)</span>
+                    </span>
+                    <span className="font-medium">
                       {tl.tax_type === 'withholding_tax'
                         ? `-${formatIDR(tl.tax_amount)}`
                         : tl.is_inclusive

@@ -19,6 +19,8 @@ export type PurchaseItemInput = {
   name: string
   quantity: number
   price: number
+  discount?: number
+  tax_ids?: string[]
   is_physical: boolean
 }
 
@@ -127,6 +129,10 @@ export async function preparePurchaseLedgerData(
     name: typeof raw?.name === 'string' ? raw.name.trim() : '',
     quantity: Math.max(0, Number(raw?.quantity) || 0),
     price: Math.max(0, Number(raw?.price) || 0),
+    discount: Math.max(0, Math.round(Number(raw?.discount) || 0)),
+    ...(Array.isArray(raw?.tax_ids)
+      ? { tax_ids: Array.from(new Set(raw.tax_ids.filter((id): id is string => isUuid(id)))) }
+      : {}),
     is_physical: raw?.is_physical !== false
   }))
 
@@ -153,12 +159,15 @@ export async function preparePurchaseLedgerData(
   const selectedTaxIds = Array.isArray(input.tax_ids)
     ? Array.from(new Set(input.tax_ids.filter((id): id is string => isUuid(id))))
     : []
+  const hasAnyTaxSelected =
+    selectedTaxIds.length > 0 ||
+    sanitizedItems.some(i => Array.isArray(i.tax_ids) && i.tax_ids.length > 0)
   const taxMode: TaxMode = input.tax_mode === 'inclusive' ? 'inclusive' : 'exclusive'
   const taxCreditable = input.tax_creditable !== false
 
   const [accountMap, availableTaxes] = await Promise.all([
     ensureExpenseAccounts(businessId, supabase),
-    selectedTaxIds.length > 0
+    hasAnyTaxSelected
       ? getOrSeedBusinessTaxes(businessId, supabase)
       : Promise.resolve([] as BusinessTaxRate[])
   ])
@@ -176,7 +185,7 @@ export async function preparePurchaseLedgerData(
   let physicalSubtotal = 0
   let serviceSubtotal = 0
   for (const item of sanitizedItems) {
-    const lineTotal = item.price * item.quantity
+    const lineTotal = Math.max(0, Math.round(item.price * item.quantity) - (item.discount || 0))
     if (item.is_physical) {
       physicalSubtotal += lineTotal
     } else {
@@ -191,11 +200,13 @@ export async function preparePurchaseLedgerData(
 
   const taxCalc = calculatePurchaseTaxes({
     baseAmount: taxableBase,
+    items: sanitizedItems,
     availableTaxes,
     selectedTaxIds,
     taxMode,
     taxCreditable,
-    otherFees: fees
+    otherFees: fees,
+    invoiceDiscount: discount
   })
 
   if (taxCalc.rawGrandTotalBeforeClamp < 0) {
@@ -322,9 +333,10 @@ export async function preparePurchaseLedgerData(
   for (const item of sanitizedItems) {
     if (!item.is_physical || !item.product_id) continue
     const existing = aggMap.get(item.product_id) || { totalQty: 0, rawSubtotal: 0 }
+    const netLine = Math.max(0, Math.round(item.quantity * item.price) - (item.discount || 0))
     aggMap.set(item.product_id, {
       totalQty: existing.totalQty + item.quantity,
-      rawSubtotal: existing.rawSubtotal + (item.quantity * item.price)
+      rawSubtotal: existing.rawSubtotal + netLine
     })
   }
 

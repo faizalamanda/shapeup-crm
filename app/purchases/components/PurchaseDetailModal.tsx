@@ -18,6 +18,8 @@ type PurchaseItem = {
   name: string
   quantity: number
   price: number
+  discount?: number
+  tax_ids?: string[]
   is_physical: boolean
 }
 
@@ -332,7 +334,14 @@ export function PurchaseDetailModal({ purchase, accounts, onClose, onEdit }: Pur
                           </td>
                           <td className="py-2.5 px-4 text-center font-bold text-slate-900">{item.quantity}</td>
                           <td className="py-2.5 px-4 text-right font-medium">{formatIDR(item.price)}</td>
-                          <td className="py-2.5 px-4 text-right font-black text-slate-900">{formatIDR(item.quantity * item.price)}</td>
+                          <td className="py-2.5 px-4 text-right font-black text-slate-900">
+                            {(item.discount || 0) > 0 && (
+                              <div className="text-[10px] font-medium text-rose-600">
+                                Diskon -{formatIDR(item.discount || 0)}
+                              </div>
+                            )}
+                            <div>{formatIDR(Math.max(0, Math.round(item.quantity * item.price) - Math.round(item.discount || 0)))}</div>
+                          </td>
                         </tr>
                       ))}
                     </tbody>

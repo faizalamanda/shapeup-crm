@@ -423,6 +423,13 @@ export interface PurchaseTaxLineSnapshot extends InvoiceTaxLineSnapshot {
   is_creditable: boolean
 }
 
+export interface PurchaseTaxableItemInput {
+  price: number
+  quantity: number
+  discount?: number
+  tax_ids?: string[]
+}
+
 export interface PurchaseTaxCalculationResult {
   grossBase: number
   dppAmount: number
@@ -442,29 +449,34 @@ export interface PurchaseTaxCalculationResult {
 
 /**
  * Pure Purchase / Vendor Bill Tax Calculator (Zero DB / React dependencies).
+ * Supports both aggregate `baseAmount` (for Expenses) and line-item `items` with per-row discount & tax_ids (for Purchases).
  * Direction vs Sales Invoice:
- * - sales_tax (e.g. PPN 11%): Input VAT -> Dr 105100 if isCreditable (PKP), or capitalized into Cost/Inventory (102000 / 503xxx) if !isCreditable (Non-PKP).
- * - withholding_tax (e.g. PPh 23 2% / PPh 4(2) 10%): We withhold from vendor -> Cr 201200 Hutang Pajak, reducing net payable to vendor.
+ * - sales_tax (e.g. PPN 11% / 12% DPP 11/12): Input VAT -> Dr purchase_account_id (default 105100) if isCreditable (PKP), or capitalized into Cost/Inventory if !isCreditable (Non-PKP).
+ * - withholding_tax (e.g. PPh 23 2% / PPh 4(2) 10%): We withhold from vendor -> Cr purchase_account_id (default 201200 Hutang Pajak), reducing net payable to vendor.
  */
 export function calculatePurchaseTaxes(params: {
   baseAmount: number
+  items?: PurchaseTaxableItemInput[]
   availableTaxes: BusinessTaxRate[]
   selectedTaxIds?: string[]
   taxMode?: TaxMode
   taxCreditable?: boolean
   otherFees?: number
+  invoiceDiscount?: number
 }): PurchaseTaxCalculationResult {
   const {
     baseAmount,
+    items,
     availableTaxes,
     selectedTaxIds = [],
     taxMode = 'exclusive',
     taxCreditable = true,
-    otherFees = 0
+    otherFees = 0,
+    invoiceDiscount = 0
   } = params
 
-  const grossBase = Math.max(0, Math.round(Number(baseAmount) || 0))
   const cleanOtherFees = Math.max(0, Math.round(Number(otherFees) || 0))
+  const cleanInvoiceDiscount = Math.max(0, Math.round(Number(invoiceDiscount) || 0))
   const isInclusive = taxMode === 'inclusive'
   const isCreditable = taxCreditable !== false
 
@@ -472,6 +484,157 @@ export function calculatePurchaseTaxes(params: {
   for (const t of availableTaxes || []) {
     if (t && t.id) taxById.set(t.id, t)
   }
+
+  // Per-item tax calculation mode (used by Purchases when items are provided)
+  if (Array.isArray(items) && items.length > 0) {
+    const rawLineBases = items.map(it => {
+      const p = Math.max(0, Number(it.price) || 0)
+      const q = Math.max(0, Number(it.quantity) || 0)
+      const d = Math.max(0, Math.round(Number(it.discount) || 0))
+      return Math.max(0, Math.round(p * q) - d)
+    })
+    const grossSum = rawLineBases.reduce((s, v) => s + v, 0)
+    const effectiveInvoiceDiscount = Math.min(cleanInvoiceDiscount, grossSum)
+
+    const aggregatedLines = new Map<string, PurchaseTaxLineSnapshot>()
+    const accumulateLine = (
+      tax: BusinessTaxRate,
+      taxableAmount: number,
+      taxAmount: number,
+      inclusiveFlag: boolean
+    ) => {
+      const key = tax.id || `${tax.name}|${tax.rate}|${tax.tax_type}|${inclusiveFlag}`
+      const existing = aggregatedLines.get(key)
+      if (existing) {
+        existing.taxable_amount += taxableAmount
+        existing.tax_amount += taxAmount
+      } else {
+        aggregatedLines.set(key, {
+          tax_id: tax.id || null,
+          name: tax.name,
+          short_code: tax.short_code || tax.name,
+          rate: Number(tax.rate) || 0,
+          tax_type: tax.tax_type,
+          is_inclusive: inclusiveFlag,
+          is_creditable: tax.tax_type === 'sales_tax' ? isCreditable : false,
+          taxable_amount: taxableAmount,
+          tax_amount: taxAmount,
+          account_id:
+            tax.tax_type === 'withholding_tax'
+              ? (tax.purchase_account_id || null)
+              : (isCreditable ? (tax.purchase_account_id || null) : null)
+        })
+      }
+    }
+
+    let dppTotal = 0
+    let remainingInvDiscount = effectiveInvoiceDiscount
+
+    for (let idx = 0; idx < items.length; idx++) {
+      const it = items[idx]
+      const rawLine = rawLineBases[idx]
+      let lineDiscountShare = 0
+      if (effectiveInvoiceDiscount > 0 && grossSum > 0) {
+        if (idx === items.length - 1) {
+          lineDiscountShare = remainingInvDiscount
+        } else {
+          lineDiscountShare = Math.round((effectiveInvoiceDiscount * rawLine) / grossSum)
+          remainingInvDiscount -= lineDiscountShare
+        }
+      }
+      const lineBase = Math.max(0, rawLine - lineDiscountShare)
+
+      const rawIds = it.tax_ids !== undefined ? it.tax_ids : selectedTaxIds
+      const uniqueIds = Array.from(new Set((rawIds || []).filter(Boolean)))
+      const appliedTaxes = uniqueIds
+        .map(id => taxById.get(id))
+        .filter((t): t is BusinessTaxRate => Boolean(t && Number(t.rate) >= 0))
+
+      const salesTaxes = appliedTaxes.filter(t => t.tax_type === 'sales_tax')
+      const withholdingTaxes = appliedTaxes.filter(t => t.tax_type === 'withholding_tax')
+
+      let lineDpp = lineBase
+      if (isInclusive && salesTaxes.length > 0 && lineBase > 0) {
+        const totalEffectiveSalesRate = salesTaxes.reduce(
+          (sum, t) => sum + getEffectiveTaxRate(t.rate, t.dpp_ratio),
+          0
+        )
+        if (totalEffectiveSalesRate > 0) {
+          lineDpp = Math.round(lineBase / (1 + totalEffectiveSalesRate / 100))
+          const totalIncTax = Math.max(0, lineBase - lineDpp)
+
+          const allocations = salesTaxes.map(t => ({
+            tax: t,
+            effRate: getEffectiveTaxRate(t.rate, t.dpp_ratio),
+            amount: Math.round((totalIncTax * getEffectiveTaxRate(t.rate, t.dpp_ratio)) / totalEffectiveSalesRate)
+          }))
+          const allocatedSum = allocations.reduce((s, a) => s + a.amount, 0)
+          const remainder = totalIncTax - allocatedSum
+          if (remainder !== 0 && allocations.length > 0) {
+            let targetIdx = 0
+            for (let i = 1; i < allocations.length; i++) {
+              if (allocations[i].effRate > allocations[targetIdx].effRate) targetIdx = i
+            }
+            allocations[targetIdx].amount += remainder
+          }
+          for (const alloc of allocations) {
+            const ratio = normalizeDppRatio(alloc.tax.dpp_ratio)
+            accumulateLine(alloc.tax, Math.round(lineDpp * ratio), alloc.amount, true)
+          }
+        }
+      } else if (salesTaxes.length > 0 && lineBase > 0) {
+        for (const tax of salesTaxes) {
+          const ratio = normalizeDppRatio(tax.dpp_ratio)
+          const dppForTax = Math.round(lineDpp * ratio)
+          const taxAmt = Math.round((dppForTax * (Number(tax.rate) || 0)) / 100)
+          accumulateLine(tax, dppForTax, taxAmt, false)
+        }
+      }
+
+      dppTotal += lineDpp
+
+      for (const wTax of withholdingTaxes) {
+        const ratio = normalizeDppRatio(wTax.dpp_ratio)
+        const dppForWht = Math.round(lineDpp * ratio)
+        const wAmt = lineBase > 0 ? Math.round((dppForWht * (Number(wTax.rate) || 0)) / 100) : 0
+        accumulateLine(wTax, dppForWht, wAmt, false)
+      }
+    }
+
+    const taxLines = Array.from(aggregatedLines.values())
+    const inputVatTotal = taxLines
+      .filter(l => l.tax_type === 'sales_tax')
+      .reduce((sum, l) => sum + l.tax_amount, 0)
+    const withholdingTaxTotal = taxLines
+      .filter(l => l.tax_type === 'withholding_tax')
+      .reduce((sum, l) => sum + l.tax_amount, 0)
+
+    const creditableInputVatTotal = isCreditable ? inputVatTotal : 0
+    const capitalizedInputVatTotal = isCreditable ? 0 : inputVatTotal
+    const netTaxTotal = inputVatTotal - withholdingTaxTotal
+    const costBaseTotal = dppTotal + capitalizedInputVatTotal + cleanOtherFees
+    const rawGrandTotalBeforeClamp = dppTotal + cleanOtherFees + inputVatTotal - withholdingTaxTotal
+    const grandTotal = Math.max(0, Math.round(rawGrandTotalBeforeClamp))
+
+    return {
+      grossBase: Math.max(0, grossSum - effectiveInvoiceDiscount),
+      dppAmount: dppTotal,
+      inputVatTotal,
+      creditableInputVatTotal,
+      capitalizedInputVatTotal,
+      withholdingTaxTotal,
+      netTaxTotal,
+      otherFees: cleanOtherFees,
+      costBaseTotal,
+      rawGrandTotalBeforeClamp: Math.round(rawGrandTotalBeforeClamp),
+      grandTotal,
+      isInclusive,
+      isCreditable,
+      taxLines
+    }
+  }
+
+  const grossBase = Math.max(0, Math.round(Number(baseAmount) || 0))
 
   const uniqueIds = Array.from(new Set((selectedTaxIds || []).filter(Boolean)))
   const appliedTaxes = uniqueIds

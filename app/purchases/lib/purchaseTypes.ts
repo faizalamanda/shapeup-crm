@@ -10,6 +10,8 @@ export type PurchaseItem = {
   name: string
   quantity: number
   price: number
+  discount?: number
+  tax_ids?: string[]
   is_physical: boolean
 }
 
