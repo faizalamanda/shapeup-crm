@@ -13,11 +13,19 @@ import { PurchaseDetailModal } from './components/PurchaseDetailModal'
 import { PaymentSuccessPayload, RecordPaymentModal } from './components/RecordPaymentModal'
 import { ReceiveGoodsModal, ReceiveSuccessPayload } from './components/ReceiveGoodsModal'
 import {
+  getCachedPurchaseLookups,
+  getCachedPurchasePayments,
   getCachedPurchasesList,
   getCachedPurchaseSummary,
+  invalidatePurchasePaymentsCache,
+  removePurchaseFromCache,
+  setCachedPurchaseLookups,
+  setCachedPurchasePayments,
   setCachedPurchasesList,
   setCachedPurchaseSummary,
-  upsertPurchaseInCache
+  subscribePurchasesSync,
+  upsertPurchaseInCache,
+  type PurchasePaymentCacheRow
 } from './lib/purchaseCache'
 import {
   Account,
@@ -92,7 +100,7 @@ export default function PurchasesPage() {
   const [detailModalPurchase, setDetailModalPurchase] = useState<Purchase | null>(null)
   const [payPurchase, setPayPurchase] = useState<Purchase | null>(null)
   const [receivePurchase, setReceivePurchase] = useState<Purchase | null>(null)
-  const [selectedPayments, setSelectedPayments] = useState<any[]>([])
+  const [selectedPayments, setSelectedPayments] = useState<PurchasePaymentCacheRow[]>([])
   const [paymentsLoading, setPaymentsLoading] = useState(false)
   const [paymentRefreshKey, setPaymentRefreshKey] = useState(0)
 
@@ -169,21 +177,41 @@ export default function PurchasesPage() {
 
   useEffect(() => {
     if (bizLoading || !activeBizId) return
+    const cachedLookups = getCachedPurchaseLookups(activeBizId)
+    if (cachedLookups?.accounts?.length) {
+      setAccounts(cachedLookups.accounts)
+    }
     supabase
       .from('accounts')
       .select('id, code, name, type')
       .eq('business_id', activeBizId)
       .order('code', { ascending: true })
-      .then(({ data }) => data && setAccounts(data))
+      .then(({ data }) => {
+        if (!data) return
+        setAccounts(data)
+        const prev = getCachedPurchaseLookups(activeBizId)
+        setCachedPurchaseLookups(activeBizId, {
+          suppliers: prev?.suppliers || [],
+          accounts: data,
+          taxes: prev?.taxes || []
+        })
+      })
   }, [activeBizId, bizLoading])
 
   useEffect(() => {
     if (!selectedId) {
       setSelectedPayments([])
+      setPaymentsLoading(false)
       return
     }
     let cancelled = false
-    setPaymentsLoading(true)
+    const cached = activeBizId ? getCachedPurchasePayments(activeBizId, selectedId) : null
+    if (cached) {
+      setSelectedPayments(cached)
+      setPaymentsLoading(false)
+    } else {
+      setPaymentsLoading(true)
+    }
     supabase
       .from('purchase_payments')
       .select('id, date, amount, write_off_amount, payment_method_account_id, notes, status')
@@ -191,14 +219,35 @@ export default function PurchasesPage() {
       .order('date', { ascending: true })
       .then(({ data, error }) => {
         if (cancelled) return
-        if (!error && data) setSelectedPayments(data)
-        else setSelectedPayments([])
+        if (!error && data) {
+          setSelectedPayments(data)
+          if (activeBizId) setCachedPurchasePayments(activeBizId, selectedId, data)
+        } else if (!cached) {
+          setSelectedPayments([])
+        }
         setPaymentsLoading(false)
       })
     return () => {
       cancelled = true
     }
-  }, [selectedId, paymentRefreshKey])
+  }, [selectedId, activeBizId, paymentRefreshKey])
+
+  useEffect(() => {
+    if (!activeBizId) return
+    return subscribePurchasesSync(activeBizId, changedPurchaseId => {
+      const cachedList = getCachedPurchasesList(activeBizId, listCacheKey)
+      if (cachedList) {
+        setPurchases(cachedList.data)
+        setTotalCount(cachedList.totalCount)
+      }
+      const cachedSummary = getCachedPurchaseSummary(activeBizId)
+      if (cachedSummary) setSummary(cachedSummary)
+      if (changedPurchaseId && changedPurchaseId === selectedId) {
+        setPaymentRefreshKey(k => k + 1)
+      }
+      fetchPurchases({ silent: true })
+    })
+  }, [activeBizId, listCacheKey, selectedId, fetchPurchases])
 
   const handleInjectReceived = (res: ReceiveSuccessPayload) => {
     let updatedItem: Purchase | null = null
@@ -211,6 +260,7 @@ export default function PurchasesPage() {
     )
     if (activeBizId) {
       invalidateAccountingReportCache(activeBizId)
+      invalidatePurchasePaymentsCache(activeBizId, res.purchaseId)
       if (updatedItem) upsertPurchaseInCache(activeBizId, updatedItem, true)
     }
     setPaymentRefreshKey(k => k + 1)
@@ -251,6 +301,7 @@ export default function PurchasesPage() {
     })
     if (activeBizId) {
       invalidateAccountingReportCache(activeBizId)
+      invalidatePurchasePaymentsCache(activeBizId, res.purchaseId)
       if (updatedItem) upsertPurchaseInCache(activeBizId, updatedItem, true)
     }
     setPaymentRefreshKey(k => k + 1)
@@ -301,7 +352,11 @@ export default function PurchasesPage() {
       setPurchases(nextList)
       if (activeBizId) {
         invalidateAccountingReportCache(activeBizId)
-        setCachedPurchasesList(activeBizId, listCacheKey, nextList, isDraft ? Math.max(0, totalCount - 1) : totalCount)
+        if (isDraft) removePurchaseFromCache(activeBizId, p.id)
+        else {
+          const voided = nextList.find(item => item.id === p.id)
+          if (voided) upsertPurchaseInCache(activeBizId, voided, true)
+        }
       }
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : 'Gagal membatalkan pembelian')

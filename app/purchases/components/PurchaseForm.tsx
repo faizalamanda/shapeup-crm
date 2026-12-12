@@ -975,7 +975,7 @@ export function PurchaseForm({ purchaseId }: Props) {
                 ref={numberInputRef}
                 type="text"
                 disabled={financialDisabled}
-                placeholder="Otomatis saat disimpan"
+                placeholder="Otomatis (PUR-DDMMYYYY-xxx)"
                 className={inputCls}
                 value={purchaseNumber}
                 onChange={e => setPurchaseNumber(e.target.value)}

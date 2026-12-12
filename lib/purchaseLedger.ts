@@ -12,6 +12,7 @@ import {
   getOrSeedBusinessTaxes
 } from '@/lib/taxServerHelper'
 import { isUuid } from '@/lib/utils'
+import { getLocalDateString } from '@/lib/timeUtils'
 
 export type PurchaseItemInput = {
   product_id?: string
@@ -82,6 +83,55 @@ export type PreparedPurchaseLedger = {
 }
 
 /**
+ * Format YYYY-MM-DD (or fallback date) into DDMMYYYY for purchase document numbering.
+ */
+function formatPurchaseDatePart(dateStr: string): string {
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr.trim())
+  if (isoMatch) {
+    return `${isoMatch[3]}${isoMatch[2]}${isoMatch[1]}`
+  }
+  const parsed = new Date(dateStr)
+  const localYmd = Number.isNaN(parsed.getTime())
+    ? getLocalDateString(new Date())
+    : getLocalDateString(parsed)
+  const [year, month, day] = localYmd.split('-')
+  return `${day}${month}${year}`
+}
+
+/**
+ * Generate the next collision-free purchase number in `PUR-DDMMYYYY-xxx` format
+ * scoped to the business and document date.
+ */
+export async function generateNextPurchaseNumber(
+  businessId: string,
+  dateStr: string,
+  supabase: SupabaseClient
+): Promise<string> {
+  const datePart = formatPurchaseDatePart(dateStr)
+  const prefix = `PUR-${datePart}-`
+
+  const { data: matches } = await supabase
+    .from('purchases')
+    .select('purchase_number')
+    .eq('business_id', businessId)
+    .like('purchase_number', `${prefix}%`)
+
+  let maxSeq = 0
+  for (const row of matches || []) {
+    const numStr = String(row.purchase_number || '').trim()
+    if (!numStr.startsWith(prefix)) continue
+    const suffix = numStr.slice(prefix.length)
+    if (!/^\d+$/.test(suffix)) continue
+    const n = parseInt(suffix, 10)
+    if (Number.isFinite(n) && n > maxSeq && n < 10000000) {
+      maxSeq = n
+    }
+  }
+
+  return `${prefix}${String(maxSeq + 1).padStart(3, '0')}`
+}
+
+/**
  * Centralized validation, tax calculation, WAC cost allocation (excluding creditable input VAT),
  * and strictly balanced journal line builder for Purchase Create & Edit Semi-Modular ACID RPCs.
  */
@@ -102,25 +152,9 @@ export async function preparePurchaseLedgerData(
     return { ok: false, error: 'Missing required fields', status: 400 }
   }
 
-  // Auto-generate collision-free purchase number when left blank
+  // Auto-generate collision-free purchase number (PUR-DDMMYYYY-xxx) when left blank
   if (!purchaseNumber) {
-    const { data: recentRows } = await supabase
-      .from('purchases')
-      .select('purchase_number')
-      .eq('business_id', businessId)
-      .ilike('purchase_number', 'PUR-%')
-      .order('created_at', { ascending: false })
-      .limit(50)
-
-    let maxSeq = 0
-    for (const r of recentRows || []) {
-      const m = /^PUR-(\d+)$/i.exec(String(r.purchase_number || '').trim())
-      if (m) {
-        const n = parseInt(m[1], 10)
-        if (Number.isFinite(n) && n > maxSeq && n < 10000000) maxSeq = n
-      }
-    }
-    purchaseNumber = `PUR-${String(maxSeq + 1).padStart(5, '0')}`
+    purchaseNumber = await generateNextPurchaseNumber(businessId, dateStr, supabase)
   }
 
   const sanitizedItems: PurchaseItemInput[] = rawItems.map((raw: Record<string, unknown>) => ({

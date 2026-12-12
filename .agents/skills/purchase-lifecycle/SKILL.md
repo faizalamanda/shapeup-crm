@@ -24,7 +24,7 @@ Tabel `public.purchases` memisahkan status menjadi 3 kolom independen:
 
 ## 2. Semi-Modular ACID RPCs (Zero Tolerance)
 Semua mutasi pembelian dieksekusi dalam 1 blok transaksi PostgreSQL (`20261211100500_purchase_lifecycle_rpcs.sql`):
-- `save_purchase_draft_v1`: Simpan/edit `draft` atau `ordered` tanpa jurnal/stok.
+- `save_purchase_draft_v1`: Simpan/edit `draft` (0 jurnal/stok) atau `ordered` (memposting `Dr 102200 / Cr 201000` tanpa `stock_moves`).
 - `receive_purchase_goods_v1`: Penerimaan barang sebagian/penuh (`purchase_receipts` + `purchase_receipt_items`), jurnal Dr Persediaan/Beban / Cr Hutang Usaha, update WAC, dan `stock_moves` (`bucket = 'main'`).
 - `create_purchase_transaction_v1`: Alur instan *Simpan & Terima Barang* sekaligus (`ordered` + `full`).
 - `pay_purchase_v1`: Pencatatan pembayaran/DP (`is_advance = true` jika `receipt_status = 'none'`). **DILARANG** rollback manual `transactions.delete()` di API Route.
@@ -38,9 +38,10 @@ Semua mutasi pembelian dieksekusi dalam 1 blok transaksi PostgreSQL (`2026121110
 Setiap modul lain (AP Aging di `app/api/accounting/reports/route.ts`, Kontak Pemasok di `app/api/contacts/[id]/route.ts`, Laporan Produk) **WAJIB** mengecualikan `draft` dan `void` (`.eq('document_status', 'ordered')` atau `.neq('document_status', 'void')`).
 
 ## 4. Standar UI Pembelian
-- **Daftar (`app/purchases/page.tsx`):** `PageLayout width="full"`, 4 kartu ringkasan, *View dropdown*, indikator `○ ◐ ●` untuk `Diterima` & `Dibayar`, *server-side sorting*, dan **Split View** di desktop.
+- **Daftar (`app/purchases/page.tsx`):** `PageLayout width="full"`, 4 kartu ringkasan, *View dropdown*, indikator `○ ◐ ●` untuk `Diterima` & `Dibayar`, *server-side sorting*, **Split View** di desktop (`>= 1024px`, `sticky top-[68px] z-20` agar toolbar aksi tidak tertutup topbar `52px`), dan `PurchaseDetailPane` di dalam `FullScreenModal` untuk mobile/tablet (`< 1024px`) agar tidak langsung melompat ke modal jurnal.
+- **Detail Dokumen (`PurchaseDetailPane`):** Tabel item menampilkan `Barang` (plus badge `Jasa` & label pajak item dari `tax_ids`), `Qty`, `Harga`, `Diskon`, dan `Jumlah` bersih (`qty * price - discount`); ringkasan bawah menampilkan `Subtotal`, `Diskon`, `Biaya Tambahan`, `DPP`, rincian per pajak via `extractPurchaseTaxSummary()`, serta daftar pembayaran `purchase_payments` bergaya Odoo (baris inline di bawah `Total`) dan Zoho (kartu tabel **Daftar Pembayaran**).
 - **Form (`app/purchases/new` & `[id]/edit`):** Halaman penuh (`PurchaseForm.tsx`) dengan *Success Modal* ("Buat Lagi" / "Selesai") dan aksi **Duplikat** via `localStorage` (`duplicatePurchaseData`).
-- **Modal (`RecordPaymentModal`, `ReceiveGoodsModal`):** Wajib menggunakan `useModalBackHandler` dan *one-time transition guard* `prevIsOpenRef`.
+- **Modal (`RecordPaymentModal`, `ReceiveGoodsModal`):** Wajib menggunakan `useModalBackHandler`, *one-time transition guard* `prevIsOpenRef`, dan `z-[1100]` agar selalu tampil di atas `FullScreenModal` (`z-[1000]`) saat dipicu dari detail pembelian mobile/tablet.
 
 
 ## 5. Daftar COA Standar (Wajib Dirujuk Sebelum Menambah Akun Baru)
@@ -61,3 +62,7 @@ Agar tidak terjadi bentrok kode akun (seperti `102100` milik RMA vs `102200` mil
 - **Hardening RPC:** Seluruh fungsi `SECURITY DEFINER` di `20261211133000` wajib menyertakan `SET search_path = public`.
 - **Cache SWR 0ms & View-Aware Upsert (`app/purchases/lib/purchaseCache.ts`):** Daftar & lookup menggunakan L1 RAM + L2 `sessionStorage` + `includeSummary=1`. `upsertPurchaseInCache()` memvalidasi kecocokan `view` sebelum menyisipkan/memperbarui baris cache, dan mutasi di list menggunakan `silentRefresh` (tanpa spinner).
 - **Fallback Data Lama:** Data lama tanpa `document_status`/`receipt_status` diperlakukan sebagai `ordered` + `full`; `PUT /api/purchases` memakai `document_status !== 'draft'` agar data lama otomatis masuk jalur *metadata-only edit*.
+- **Detail Pembelian Responsif & Daftar Pembayaran (12 Des 2026):**
+  - Klik baris pada mobile/tablet (`< 1024px`) membuka `PurchaseDetailPane` dalam `FullScreenModal` (bukan langsung `PurchaseDetailModal`), menjaga konsistensi toolbar aksi dan navigasi Back LIFO; `PurchaseDetailModal` diakses lewat tombol `Jurnal & Riwayat`.
+  - Split View desktop memakai `sticky top-[68px] z-20` agar header tombol aksi tetap berada di bawah topbar global (`52px`) saat scroll.
+  - `PurchaseDetailPane` menampilkan kolom `Diskon` & pajak item, `DPP` + rincian pajak per baris (`extractPurchaseTaxSummary`), serta riwayat pembayaran `purchase_payments` (inline Odoo-style + kartu tabel Zoho-style). Lihat `.agents/knowledge/purchase-lifecycle-and-split-view.md`.

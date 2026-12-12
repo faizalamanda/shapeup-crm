@@ -112,7 +112,7 @@ export function ReceiveGoodsModal({ isOpen, purchase, businessId, today, onClose
   }
 
   return createPortal(
-    <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-200">
+    <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-[1100] animate-in fade-in duration-200">
       <div className="bg-white rounded-lg shadow-lg border border-slate-200 max-w-xl w-full overflow-hidden">
         <div className="bg-[#f8fafc] border-b border-slate-200 px-6 py-4 flex justify-between items-center">
           <h2 className="text-sm font-semibold text-slate-800">

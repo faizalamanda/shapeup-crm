@@ -1,11 +1,23 @@
 import { getApiContext } from '@/lib/apiContext'
-import { preparePurchaseLedgerData } from '@/lib/purchaseLedger'
+import { generateNextPurchaseNumber, preparePurchaseLedgerData } from '@/lib/purchaseLedger'
 import { invalidateHppCache } from '@/lib/recipeHelper'
 import { isUuid } from '@/lib/utils'
 import { fetchAllSupabaseRows } from '@/lib/chunkedQueryHelper'
 import { getLocalDateString } from '@/lib/timeUtils'
 import { NextResponse } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
+
+async function resolveRetryPurchaseNumber(
+  businessId: string,
+  dateStr: string,
+  currentNumber: string,
+  supabase: SupabaseClient
+): Promise<string> {
+  const nextNumber = await generateNextPurchaseNumber(businessId, dateStr, supabase)
+  if (nextNumber !== currentNumber) return nextNumber
+  const prefix = nextNumber.slice(0, nextNumber.lastIndexOf('-') + 1)
+  return `${prefix}${Date.now().toString().slice(-4)}`
+}
 
 async function computePurchaseSummary(supabase: SupabaseClient, businessId: string, today: string) {
   const monthStart = `${today.slice(0, 7)}-01`
@@ -272,7 +284,8 @@ export async function POST(req: Request) {
         payload: { ...prepared.data, document_status: docMode }
       })
       if (rpcErr && !wasManualNumber && isDuplicateErr(rpcErr.message, rpcErr.code)) {
-        const retryPayload = { ...prepared.data, purchase_number: `PUR-${Date.now().toString().slice(-6)}`, document_status: docMode }
+        const retryNumber = await resolveRetryPurchaseNumber(businessId, prepared.data.date, prepared.data.purchase_number, supabase)
+        const retryPayload = { ...prepared.data, purchase_number: retryNumber, document_status: docMode }
         const retry = await supabase.rpc('save_purchase_draft_v1', { payload: retryPayload })
         rpcRes = retry.data
         rpcErr = retry.error
@@ -303,8 +316,9 @@ export async function POST(req: Request) {
     })
 
     if (rpcErr && !wasManualNumber && isDuplicateErr(rpcErr.message, rpcErr.code)) {
+      const retryNumber = await resolveRetryPurchaseNumber(businessId, prepared.data.date, prepared.data.purchase_number, supabase)
       const retry = await supabase.rpc('create_purchase_transaction_v1', {
-        payload: { ...prepared.data, purchase_number: `PUR-${Date.now().toString().slice(-6)}` }
+        payload: { ...prepared.data, purchase_number: retryNumber }
       })
       rpcRes = retry.data
       rpcErr = retry.error
