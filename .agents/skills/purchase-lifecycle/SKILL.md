@@ -53,7 +53,11 @@ Agar tidak terjadi bentrok kode akun (seperti `102100` milik RMA vs `102200` mil
 
 ## 6. Update Terbaru (11 Des 2026)
 - **Isolasi Pajak & Reklasifikasi `102200 → 102000`:** `preparePurchaseReceiptLedgerData()` membaca saldo debit aktual `102200` dari `journal_lines` transaksi pesanan (dikurangi penerimaan sebelumnya), sehingga `105100` PKP tidak pernah bocor ke Persediaan/WAC dan `102200` lunas tepat Rp 0 saat penerimaan final.
-- **Progressive Disclosure Ringkasan Tagihan:** `PurchaseForm.tsx` memakai pil `+ Pajak` (`defaultExpanded`), `+ Diskon`, `+ Biaya Lainnya` di header `Ringkasan Tagihan` ala Wave/Invoice.
+- **Pajak & Diskon Per Baris Produk (`PurchaseForm.tsx` & `lib/purchaseLedger.ts`):**
+  - Kolom **Diskon (Rp)** dan pemilih **Pajak** multi-pilih langsung di setiap baris produk (`items_json[].discount`, `items_json[].tax_ids`) — tanpa tombol `+ Pajak` atau panel pengaturan pajak di Ringkasan Tagihan.
+  - Ringkasan Tagihan hanya menampilkan `+ Diskon`, `+ Biaya Lainnya`, baris **DPP (Dasar Pengenaan Pajak)** otomatis saat ada pajak, dan rincian baris pajak per jenis pajak.
+  - Status PKP (`businesses.is_pkp`, default `false` Non-PKP) dan `businesses.default_tax_inclusive` dipusatkan di `/settings/taxes`; `lib/purchaseLedger.ts` membaca `businesses.is_pkp` bila `tax_creditable` tidak dikirim eksplisit.
+  - **UX Tablet/HP & Keyboard (`PurchaseForm.tsx` & `ProductSelectCombobox.tsx`):** Kartu baris produk *Jurnal-style* pada `< lg` (`lg:hidden`), tabel desktop `>= lg` (`min-w-[260px]` untuk Produk), nama produk *auto-expanding* `<textarea rows={1}>`, dropdown portal `min 300px`, navigasi keyboard `↑/↓/Enter/Esc`, auto-tutup dropdown pajak saat pilih/klik luar + tombol `✕` cepat, serta input angka berformat ribuan sesuai negara/zona bisnis (`FormattedNumberInput`).
 - **Hardening RPC:** Seluruh fungsi `SECURITY DEFINER` di `20261211133000` wajib menyertakan `SET search_path = public`.
 - **Cache SWR 0ms & View-Aware Upsert (`app/purchases/lib/purchaseCache.ts`):** Daftar & lookup menggunakan L1 RAM + L2 `sessionStorage` + `includeSummary=1`. `upsertPurchaseInCache()` memvalidasi kecocokan `view` sebelum menyisipkan/memperbarui baris cache, dan mutasi di list menggunakan `silentRefresh` (tanpa spinner).
 - **Fallback Data Lama:** Data lama tanpa `document_status`/`receipt_status` diperlakukan sebagai `ordered` + `full`; `PUT /api/purchases` memakai `document_status !== 'draft'` agar data lama otomatis masuk jalur *metadata-only edit*.

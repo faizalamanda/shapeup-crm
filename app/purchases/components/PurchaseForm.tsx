@@ -456,6 +456,165 @@ export function PurchaseForm({ purchaseId }: Props) {
     )
   }
 
+  const renderTaxPicker = (idx: number, rowTaxIds: string[], rowTaxLabels: BusinessTaxRate[], alignLeft = false) => (
+    <div
+      className="relative"
+      data-tax-picker-open={openTaxPickerRow === idx ? 'true' : undefined}
+    >
+      <div className="relative flex items-center">
+        <button
+          type="button"
+          disabled={financialDisabled}
+          onClick={() => {
+            if (openTaxPickerRow === idx) {
+              setOpenTaxPickerRow(null)
+            } else {
+              setTaxHighlightIdx(0)
+              setOpenTaxPickerRow(idx)
+            }
+          }}
+          onKeyDown={e => {
+            if (financialDisabled) return
+            if (e.key === 'ArrowDown') {
+              e.preventDefault()
+              if (openTaxPickerRow !== idx) {
+                setTaxHighlightIdx(0)
+                setOpenTaxPickerRow(idx)
+              } else if (purchaseTaxOptions.length > 0) {
+                setTaxHighlightIdx(prev => (prev + 1) % purchaseTaxOptions.length)
+              }
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault()
+              if (openTaxPickerRow !== idx) {
+                setTaxHighlightIdx(Math.max(0, purchaseTaxOptions.length - 1))
+                setOpenTaxPickerRow(idx)
+              } else if (purchaseTaxOptions.length > 0) {
+                setTaxHighlightIdx(prev => (prev - 1 + purchaseTaxOptions.length) % purchaseTaxOptions.length)
+              }
+            } else if ((e.key === 'Enter' || e.key === ' ') && openTaxPickerRow === idx) {
+              e.preventDefault()
+              const targetTax = purchaseTaxOptions[taxHighlightIdx]
+              if (targetTax) {
+                toggleItemTax(idx, targetTax.id)
+                setOpenTaxPickerRow(null)
+              }
+            } else if ((e.key === 'Escape' || e.key === 'Tab') && openTaxPickerRow === idx) {
+              if (e.key === 'Escape') e.preventDefault()
+              setOpenTaxPickerRow(null)
+            }
+          }}
+          className={`w-full min-h-[38px] px-2.5 py-2 border rounded-md text-left text-[12px] flex items-center justify-between gap-1.5 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+            rowTaxLabels.length > 0 && !financialDisabled ? 'pr-11' : ''
+          } ${
+            rowTaxLabels.length > 0
+              ? 'border-blue-300 bg-blue-50/50 text-blue-800 font-medium'
+              : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+          }`}
+        >
+          <span className="truncate">
+            {rowTaxLabels.length === 0
+              ? 'Tanpa Pajak'
+              : rowTaxLabels.map(t => t.short_code || t.name).join(', ')}
+          </span>
+          {!(rowTaxLabels.length > 0 && !financialDisabled) && (
+            <span className="text-[10px] text-slate-400 shrink-0">▾</span>
+          )}
+        </button>
+
+        {rowTaxLabels.length > 0 && !financialDisabled && (
+          <div className="absolute right-1.5 flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={e => {
+                e.stopPropagation()
+                updateItem(idx, { tax_ids: [] })
+                if (openTaxPickerRow === idx) setOpenTaxPickerRow(null)
+              }}
+              className="p-1 text-[11px] text-slate-400 hover:text-red-600 font-bold transition-colors cursor-pointer"
+              title="Hapus pajak baris ini"
+              aria-label="Hapus pajak baris ini"
+            >
+              ✕
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={() => {
+                if (openTaxPickerRow === idx) {
+                  setOpenTaxPickerRow(null)
+                } else {
+                  setTaxHighlightIdx(0)
+                  setOpenTaxPickerRow(idx)
+                }
+              }}
+              className="p-0.5 text-[10px] text-slate-400 hover:text-slate-600 cursor-pointer"
+            >
+              ▾
+            </button>
+          </div>
+        )}
+      </div>
+
+      {openTaxPickerRow === idx && !financialDisabled && (
+        <div
+          className={`absolute ${alignLeft ? 'left-0' : 'right-0'} top-full mt-1 z-30 w-64 max-w-[calc(100vw-3rem)] bg-white border border-slate-200 rounded-lg shadow-lg p-2 space-y-1`}
+        >
+          <div className="flex items-center justify-between pb-1 border-b border-slate-100 px-1">
+            <span className="text-[11px] font-semibold text-slate-600">Pilih Pajak Baris #{idx + 1}</span>
+            {rowTaxIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  updateItem(idx, { tax_ids: [] })
+                  setOpenTaxPickerRow(null)
+                }}
+                className="text-[11px] font-medium text-red-500 hover:underline cursor-pointer"
+              >
+                Kosongkan
+              </button>
+            )}
+          </div>
+          {purchaseTaxOptions.length === 0 ? (
+            <div className="text-[11px] text-slate-400 py-2 text-center">Belum ada tarif pajak aktif.</div>
+          ) : (
+            <div className="max-h-48 overflow-y-auto space-y-0.5">
+              {purchaseTaxOptions.map((tax, tIdx) => {
+                const checked = rowTaxIds.includes(tax.id)
+                const highlighted = tIdx === taxHighlightIdx
+                return (
+                  <button
+                    key={tax.id}
+                    type="button"
+                    onMouseEnter={() => setTaxHighlightIdx(tIdx)}
+                    onClick={() => {
+                      toggleItemTax(idx, tax.id)
+                      setOpenTaxPickerRow(null)
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-2 py-2 rounded-md text-xs cursor-pointer transition text-left ${
+                      highlighted
+                        ? 'bg-blue-50 text-blue-900'
+                        : checked
+                        ? 'bg-blue-50/50 text-blue-900'
+                        : 'hover:bg-slate-50 text-slate-700'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span className="text-[11px] font-bold w-3.5 text-blue-600">{checked ? '✓' : ''}</span>
+                      <span className="truncate font-medium">{tax.name}</span>
+                    </span>
+                    <span className="text-[11px] text-slate-500 tabular-nums shrink-0">
+                      {tax.tax_type === 'withholding_tax' ? `-${tax.rate}%` : `+${tax.rate}%`}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+
   const selectProduct = (idx: number, p: ComboProduct | null) => {
     if (!p) {
       updateItem(idx, { product_id: undefined, variant_id: null, name: '' })
@@ -879,12 +1038,132 @@ export function PurchaseForm({ purchaseId }: Props) {
             <h3 className="text-xs font-semibold text-slate-700">Rincian Barang</h3>
             <span className="text-[11px] text-slate-400">Baris baru ditambahkan otomatis</span>
           </div>
-          <div className={`overflow-x-auto ${openTaxPickerRow !== null ? 'pb-52 -mb-52' : ''}`}>
-            <table className="w-full text-left border-collapse min-w-[920px]">
+          {/* Mobile & Tablet Jurnal-style Line-Item Cards (< lg) */}
+          <div className="lg:hidden divide-y divide-slate-200">
+            {items.map((item, idx) => {
+              const grossLine = Math.round(item.quantity * item.price)
+              const discLine = Math.max(0, Math.round(Number(item.discount) || 0))
+              const netLine = Math.max(0, grossLine - discLine)
+              const rowTaxIds = Array.isArray(item.tax_ids) ? item.tax_ids : []
+              const rowTaxLabels = rowTaxIds
+                .map(id => availableTaxes.find(t => t.id === id))
+                .filter((t): t is BusinessTaxRate => Boolean(t))
+
+              return (
+                <div key={idx} className="p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-3">
+                      <span className="text-xs font-semibold text-slate-400 tabular-nums">#{idx + 1}</span>
+                      <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          disabled={financialDisabled}
+                          checked={item.is_physical}
+                          onChange={e => updateItem(idx, { is_physical: e.target.checked })}
+                          className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                        />
+                        <span>Barang Fisik</span>
+                      </label>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removeItem(idx)}
+                      disabled={financialDisabled || items.length === 1}
+                      className="text-xs font-medium text-red-500 hover:text-red-700 px-2 py-1 rounded hover:bg-red-50 disabled:opacity-30 cursor-pointer"
+                    >
+                      Hapus
+                    </button>
+                  </div>
+
+                  <div>
+                    <label className={labelCls}>Produk / Jasa *</label>
+                    <ProductSelectCombobox
+                      products={comboboxProducts}
+                      selectedProductId={item.product_id || null}
+                      selectedVariantId={item.variant_id || null}
+                      selectedProductName={item.name}
+                      disabled={financialDisabled}
+                      showCostPrice
+                      placeholder="Ketik nama / SKU produk..."
+                      onSelectProduct={p => selectProduct(idx, p as ComboProduct)}
+                      onClearProduct={() => selectProduct(idx, null)}
+                      onAddNewProduct={
+                        financialDisabled
+                          ? undefined
+                          : query => {
+                              setQuickAddProductRowIdx(idx)
+                              setQuickAddProductQuery(query)
+                              setIsQuickAddProductOpen(true)
+                            }
+                      }
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className={labelCls}>Qty</label>
+                      <FormattedNumberInput
+                        min={1}
+                        disabled={financialDisabled}
+                        locale={numberLocale}
+                        className={inputCls + ' text-right tabular-nums'}
+                        value={item.quantity}
+                        onChangeValue={val => updateItem(idx, { quantity: val })}
+                      />
+                    </div>
+                    <div>
+                      <label className={labelCls}>Harga Satuan</label>
+                      <FormattedNumberInput
+                        min={0}
+                        disabled={financialDisabled}
+                        locale={numberLocale}
+                        className={inputCls + ' text-right tabular-nums'}
+                        value={item.price}
+                        onChangeValue={val => updateItem(idx, { price: val })}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className={labelCls}>Diskon (Rp)</label>
+                      <FormattedNumberInput
+                        min={0}
+                        disabled={financialDisabled}
+                        locale={numberLocale}
+                        placeholder="0"
+                        className={inputCls + ' text-right tabular-nums'}
+                        value={item.discount || 0}
+                        onChangeValue={val => updateItem(idx, { discount: val })}
+                      />
+                    </div>
+                    <div>
+                      <label className={labelCls}>Pajak</label>
+                      {renderTaxPicker(idx, rowTaxIds, rowTaxLabels, false)}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-[13px] tabular-nums">
+                    <span className="text-slate-500 font-medium">Jumlah Baris</span>
+                    <div className="text-right">
+                      {discLine > 0 && (
+                        <span className="text-xs text-slate-400 line-through mr-2">{formatIDR(grossLine)}</span>
+                      )}
+                      <span className="font-semibold text-slate-900">{formatIDR(netLine)}</span>
+                    </div>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+
+          {/* Desktop Spreadsheet Table (>= lg) */}
+          <div className={`hidden lg:block overflow-x-auto ${openTaxPickerRow !== null ? 'pb-52 -mb-52' : ''}`}>
+            <table className="w-full text-left border-collapse min-w-[960px]">
               <thead>
                 <tr className="bg-[#f8fafc] border-b border-slate-200 text-[11.5px] font-medium text-slate-500">
                   <th className="py-2.5 px-3 w-10">#</th>
-                  <th className="py-2.5 px-3">Produk</th>
+                  <th className="py-2.5 px-3 min-w-[260px]">Produk</th>
                   <th className="py-2.5 px-2 w-16 text-center">Fisik</th>
                   <th className="py-2.5 px-2 w-24 text-right">Qty</th>
                   <th className="py-2.5 px-2 w-36 text-right">Harga Satuan</th>
@@ -969,165 +1248,8 @@ export function PurchaseForm({ purchaseId }: Props) {
                           onChangeValue={val => updateItem(idx, { discount: val })}
                         />
                       </td>
-                      <td
-                        className="p-2 relative"
-                        data-tax-picker-open={openTaxPickerRow === idx ? 'true' : undefined}
-                      >
-                        <div className="relative flex items-center">
-                          <button
-                            type="button"
-                            disabled={financialDisabled}
-                            onClick={() => {
-                              if (openTaxPickerRow === idx) {
-                                setOpenTaxPickerRow(null)
-                              } else {
-                                setTaxHighlightIdx(0)
-                                setOpenTaxPickerRow(idx)
-                              }
-                            }}
-                            onKeyDown={e => {
-                              if (financialDisabled) return
-                              if (e.key === 'ArrowDown') {
-                                e.preventDefault()
-                                if (openTaxPickerRow !== idx) {
-                                  setTaxHighlightIdx(0)
-                                  setOpenTaxPickerRow(idx)
-                                } else if (purchaseTaxOptions.length > 0) {
-                                  setTaxHighlightIdx(prev => (prev + 1) % purchaseTaxOptions.length)
-                                }
-                              } else if (e.key === 'ArrowUp') {
-                                e.preventDefault()
-                                if (openTaxPickerRow !== idx) {
-                                  setTaxHighlightIdx(Math.max(0, purchaseTaxOptions.length - 1))
-                                  setOpenTaxPickerRow(idx)
-                                } else if (purchaseTaxOptions.length > 0) {
-                                  setTaxHighlightIdx(
-                                    prev => (prev - 1 + purchaseTaxOptions.length) % purchaseTaxOptions.length
-                                  )
-                                }
-                              } else if ((e.key === 'Enter' || e.key === ' ') && openTaxPickerRow === idx) {
-                                e.preventDefault()
-                                const targetTax = purchaseTaxOptions[taxHighlightIdx]
-                                if (targetTax) {
-                                  toggleItemTax(idx, targetTax.id)
-                                  setOpenTaxPickerRow(null)
-                                }
-                              } else if ((e.key === 'Escape' || e.key === 'Tab') && openTaxPickerRow === idx) {
-                                if (e.key === 'Escape') e.preventDefault()
-                                setOpenTaxPickerRow(null)
-                              }
-                            }}
-                            className={`w-full px-2.5 py-2 border rounded-md text-left text-[12px] flex items-center justify-between gap-1.5 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
-                              rowTaxLabels.length > 0 && !financialDisabled ? 'pr-11' : ''
-                            } ${
-                              rowTaxLabels.length > 0
-                                ? 'border-blue-300 bg-blue-50/50 text-blue-800 font-medium'
-                                : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
-                            }`}
-                          >
-                            <span className="truncate">
-                              {rowTaxLabels.length === 0
-                                ? 'Tanpa Pajak'
-                                : rowTaxLabels.map(t => t.short_code || t.name).join(', ')}
-                            </span>
-                            {!(rowTaxLabels.length > 0 && !financialDisabled) && (
-                              <span className="text-[10px] text-slate-400 shrink-0">▾</span>
-                            )}
-                          </button>
-
-                          {rowTaxLabels.length > 0 && !financialDisabled && (
-                            <div className="absolute right-1.5 flex items-center gap-0.5">
-                              <button
-                                type="button"
-                                onClick={e => {
-                                  e.stopPropagation()
-                                  updateItem(idx, { tax_ids: [] })
-                                  if (openTaxPickerRow === idx) setOpenTaxPickerRow(null)
-                                }}
-                                className="p-1 text-[11px] text-slate-400 hover:text-red-600 font-bold transition-colors cursor-pointer"
-                                title="Hapus pajak baris ini"
-                                aria-label="Hapus pajak baris ini"
-                              >
-                                ✕
-                              </button>
-                              <button
-                                type="button"
-                                tabIndex={-1}
-                                onClick={() => {
-                                  if (openTaxPickerRow === idx) {
-                                    setOpenTaxPickerRow(null)
-                                  } else {
-                                    setTaxHighlightIdx(0)
-                                    setOpenTaxPickerRow(idx)
-                                  }
-                                }}
-                                className="p-0.5 text-[10px] text-slate-400 hover:text-slate-600 cursor-pointer"
-                              >
-                                ▾
-                              </button>
-                            </div>
-                          )}
-                        </div>
-
-                        {openTaxPickerRow === idx && !financialDisabled && (
-                          <div className="absolute right-0 top-full mt-1 z-30 w-64 bg-white border border-slate-200 rounded-lg shadow-lg p-2 space-y-1">
-                            <div className="flex items-center justify-between pb-1 border-b border-slate-100 px-1">
-                              <span className="text-[11px] font-semibold text-slate-600">Pilih Pajak Baris #{idx + 1}</span>
-                              {rowTaxIds.length > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    updateItem(idx, { tax_ids: [] })
-                                    setOpenTaxPickerRow(null)
-                                  }}
-                                  className="text-[11px] font-medium text-red-500 hover:underline cursor-pointer"
-                                >
-                                  Kosongkan
-                                </button>
-                              )}
-                            </div>
-                            {purchaseTaxOptions.length === 0 ? (
-                              <div className="text-[11px] text-slate-400 py-2 text-center">
-                                Belum ada tarif pajak aktif.
-                              </div>
-                            ) : (
-                              <div className="max-h-48 overflow-y-auto space-y-0.5">
-                                {purchaseTaxOptions.map((tax, tIdx) => {
-                                  const checked = rowTaxIds.includes(tax.id)
-                                  const highlighted = tIdx === taxHighlightIdx
-                                  return (
-                                    <button
-                                      key={tax.id}
-                                      type="button"
-                                      onMouseEnter={() => setTaxHighlightIdx(tIdx)}
-                                      onClick={() => {
-                                        toggleItemTax(idx, tax.id)
-                                        setOpenTaxPickerRow(null)
-                                      }}
-                                      className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-xs cursor-pointer transition text-left ${
-                                        highlighted
-                                          ? 'bg-blue-50 text-blue-900'
-                                          : checked
-                                          ? 'bg-blue-50/50 text-blue-900'
-                                          : 'hover:bg-slate-50 text-slate-700'
-                                      }`}
-                                    >
-                                      <span className="flex items-center gap-2 min-w-0">
-                                        <span className="text-[11px] font-bold w-3.5 text-blue-600">
-                                          {checked ? '✓' : ''}
-                                        </span>
-                                        <span className="truncate font-medium">{tax.name}</span>
-                                      </span>
-                                      <span className="text-[11px] text-slate-500 tabular-nums shrink-0">
-                                        {tax.tax_type === 'withholding_tax' ? `-${tax.rate}%` : `+${tax.rate}%`}
-                                      </span>
-                                    </button>
-                                  )
-                                })}
-                              </div>
-                            )}
-                          </div>
-                        )}
+                      <td className="p-2">
+                        {renderTaxPicker(idx, rowTaxIds, rowTaxLabels, false)}
                       </td>
                       <td className="p-3 text-right font-medium text-slate-900 tabular-nums whitespace-nowrap">
                         {discLine > 0 && (

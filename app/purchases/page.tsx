@@ -7,6 +7,8 @@ import { useUserContext } from '@/components/UserContext'
 import { getLocalDateString, formatDisplayDate } from '@/lib/timeUtils'
 import { Pagination } from '../components/Pagination'
 import { invalidateAccountingReportCache } from '../accounting/utils'
+import { FullScreenModal } from '@/components/ui/FullScreenModal'
+import { extractPurchaseTaxSummary } from '@/lib/taxEngine'
 import { PurchaseDetailModal } from './components/PurchaseDetailModal'
 import { PaymentSuccessPayload, RecordPaymentModal } from './components/RecordPaymentModal'
 import { ReceiveGoodsModal, ReceiveSuccessPayload } from './components/ReceiveGoodsModal'
@@ -90,6 +92,9 @@ export default function PurchasesPage() {
   const [detailModalPurchase, setDetailModalPurchase] = useState<Purchase | null>(null)
   const [payPurchase, setPayPurchase] = useState<Purchase | null>(null)
   const [receivePurchase, setReceivePurchase] = useState<Purchase | null>(null)
+  const [selectedPayments, setSelectedPayments] = useState<any[]>([])
+  const [paymentsLoading, setPaymentsLoading] = useState(false)
+  const [paymentRefreshKey, setPaymentRefreshKey] = useState(0)
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 1024px)')
@@ -172,6 +177,29 @@ export default function PurchasesPage() {
       .then(({ data }) => data && setAccounts(data))
   }, [activeBizId, bizLoading])
 
+  useEffect(() => {
+    if (!selectedId) {
+      setSelectedPayments([])
+      return
+    }
+    let cancelled = false
+    setPaymentsLoading(true)
+    supabase
+      .from('purchase_payments')
+      .select('id, date, amount, write_off_amount, payment_method_account_id, notes, status')
+      .eq('purchase_id', selectedId)
+      .order('date', { ascending: true })
+      .then(({ data, error }) => {
+        if (cancelled) return
+        if (!error && data) setSelectedPayments(data)
+        else setSelectedPayments([])
+        setPaymentsLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [selectedId, paymentRefreshKey])
+
   const handleInjectReceived = (res: ReceiveSuccessPayload) => {
     let updatedItem: Purchase | null = null
     setPurchases(prev =>
@@ -185,6 +213,7 @@ export default function PurchasesPage() {
       invalidateAccountingReportCache(activeBizId)
       if (updatedItem) upsertPurchaseInCache(activeBizId, updatedItem, true)
     }
+    setPaymentRefreshKey(k => k + 1)
   }
 
   const handleInjectPaid = (res: PaymentSuccessPayload) => {
@@ -224,6 +253,7 @@ export default function PurchasesPage() {
       invalidateAccountingReportCache(activeBizId)
       if (updatedItem) upsertPurchaseInCache(activeBizId, updatedItem, true)
     }
+    setPaymentRefreshKey(k => k + 1)
   }
 
   const selected = useMemo(() => purchases.find(p => p.id === selectedId) || null, [purchases, selectedId])
@@ -238,8 +268,7 @@ export default function PurchasesPage() {
   }
 
   const openRow = (p: Purchase) => {
-    if (isDesktop) setSelectedId(p.id)
-    else setDetailModalPurchase(p)
+    setSelectedId(p.id)
   }
 
   const handleDuplicate = (p: Purchase) => {
@@ -525,6 +554,9 @@ export default function PurchasesPage() {
           {splitMode && selected && (
             <PurchaseDetailPane
               purchase={selected}
+              accounts={accounts}
+              payments={selectedPayments}
+              paymentsLoading={paymentsLoading}
               today={today}
               timezone={timezone}
               onClose={() => setSelectedId(null)}
@@ -539,6 +571,39 @@ export default function PurchasesPage() {
           )}
         </div>
       </div>
+
+      {/* Mobile & Tablet Detail View (replaces direct jump to Journal Modal) */}
+      {!isDesktop && selected && (
+        <FullScreenModal
+          isOpen={Boolean(selected)}
+          onClose={() => setSelectedId(null)}
+          title={selected.purchase_number}
+          description={`${selected.suppliers?.name || 'Tanpa Pemasok'} • ${formatDisplayDate(selected.date, 'medium', timezone)}`}
+          desktopSize="lg"
+        >
+          <PurchaseDetailPane
+            purchase={selected}
+            accounts={accounts}
+            payments={selectedPayments}
+            paymentsLoading={paymentsLoading}
+            today={today}
+            timezone={timezone}
+            inModal
+            onClose={() => setSelectedId(null)}
+            onEdit={() => {
+              const id = selected.id
+              setSelectedId(null)
+              router.push(`/purchases/${id}/edit`)
+            }}
+            onReceive={() => setReceivePurchase(selected)}
+            onPay={() => setPayPurchase(selected)}
+            onDuplicate={() => handleDuplicate(selected)}
+            onDelete={() => handleDeleteOrVoid(selected)}
+            onOpenFull={() => setDetailModalPurchase(selected)}
+            StatusBadge={StatusBadge}
+          />
+        </FullScreenModal>
+      )}
 
       <ReceiveGoodsModal
         isOpen={Boolean(receivePurchase)}
@@ -571,10 +636,24 @@ export default function PurchasesPage() {
   )
 }
 
+type PaymentRow = {
+  id: string
+  date: string
+  amount: number
+  write_off_amount?: number | null
+  payment_method_account_id?: string | null
+  notes?: string | null
+  status?: string | null
+}
+
 type PaneProps = {
   purchase: Purchase
+  accounts: Account[]
+  payments: PaymentRow[]
+  paymentsLoading: boolean
   today: string
   timezone: string
+  inModal?: boolean
   onClose: () => void
   onEdit: () => void
   onReceive: () => void
@@ -585,9 +664,45 @@ type PaneProps = {
   StatusBadge: (props: { p: Purchase }) => React.ReactElement
 }
 
-function PurchaseDetailPane({ purchase: p, timezone, onClose, onEdit, onReceive, onPay, onDuplicate, onDelete, onOpenFull, StatusBadge }: PaneProps) {
+function PurchaseDetailPane({
+  purchase: p,
+  accounts,
+  payments,
+  paymentsLoading,
+  timezone,
+  inModal = false,
+  onClose,
+  onEdit,
+  onReceive,
+  onPay,
+  onDuplicate,
+  onDelete,
+  onOpenFull,
+  StatusBadge
+}: PaneProps) {
   const balance = getPurchaseBalance(p)
   const items = Array.isArray(p.items_json) ? p.items_json : []
+  const taxSummary = useMemo(() => extractPurchaseTaxSummary(p), [p])
+  const taxById = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const tl of taxSummary.taxLines) {
+      if (tl.tax_id) map.set(tl.tax_id, `${tl.short_code || tl.name} ${tl.rate}%`)
+    }
+    return map
+  }, [taxSummary])
+
+  const getAccountLabel = (id?: string | null) => {
+    if (!id) return 'Kas / Bank'
+    const acc = accounts.find(a => a.id === id)
+    return acc ? `(${acc.code}) ${acc.name}` : 'Kas / Bank'
+  }
+
+  const activePayments = payments.filter(pay => pay.status !== 'void')
+  const primaryDpp =
+    taxSummary.taxLines.find(tl => tl.tax_type === 'sales_tax')?.taxable_amount ??
+    taxSummary.taxLines[0]?.taxable_amount ??
+    0
+
   const btn = 'px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer'
   const isDraft = p.document_status === 'draft'
   const isVoid = p.document_status === 'void'
@@ -596,11 +711,11 @@ function PurchaseDetailPane({ purchase: p, timezone, onClose, onEdit, onReceive,
   const canPay = !isDraft && !isVoid && p.payment_status !== 'paid'
 
   return (
-    <section className="bg-[#f3f4f6] border border-slate-200 rounded-lg overflow-hidden sticky top-4 min-w-0">
+    <section className={`bg-[#f3f4f6] ${inModal ? 'min-h-full' : 'border border-slate-200 rounded-lg overflow-hidden sticky top-[68px] z-20 min-w-0'}`}>
       {/* Zoho-style action toolbar */}
-      <div className="px-4 py-2.5 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2">
+      <div className={`px-4 py-2.5 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 ${inModal ? 'sticky top-0 z-10' : ''}`}>
         <div className="flex items-center gap-2 min-w-0">
-          <h2 className="text-sm font-semibold text-slate-900 truncate">{p.purchase_number}</h2>
+          {!inModal && <h2 className="text-sm font-semibold text-slate-900 truncate">{p.purchase_number}</h2>}
           <StatusBadge p={p} />
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -630,15 +745,17 @@ function PurchaseDetailPane({ purchase: p, timezone, onClose, onEdit, onReceive,
               {isDraft ? 'Hapus Draft' : 'Void'}
             </button>
           )}
-          <button onClick={onClose} className="ml-1 text-slate-400 hover:text-slate-700 text-sm px-1 cursor-pointer" aria-label="Tutup panel">
-            ✕
-          </button>
+          {!inModal && (
+            <button onClick={onClose} className="ml-1 text-slate-400 hover:text-slate-700 text-sm px-1 cursor-pointer" aria-label="Tutup panel">
+              ✕
+            </button>
+          )}
         </div>
       </div>
 
       {/* Paper document sheet */}
-      <div className="p-4 max-h-[calc(100vh-8rem)] overflow-y-auto">
-        <div className="bg-white border border-slate-200 rounded-md shadow-xs p-6 space-y-6">
+      <div className={inModal ? 'p-3 sm:p-4 space-y-4' : 'p-4 max-h-[calc(100vh-7.5rem)] overflow-y-auto space-y-4'}>
+        <div className="bg-white border border-slate-200 rounded-md shadow-xs p-4 sm:p-6 space-y-6">
           <div className="flex flex-wrap justify-between gap-4 border-b border-slate-100 pb-5">
             <div>
               <div className="text-[11px] font-medium text-slate-400">Pemasok</div>
@@ -653,33 +770,60 @@ function PurchaseDetailPane({ purchase: p, timezone, onClose, onEdit, onReceive,
             </div>
           </div>
 
-          <table className="w-full text-left text-[13px] border-collapse">
-            <thead>
-              <tr className="bg-[#f8fafc] border-y border-slate-200 text-[11.5px] font-medium text-slate-500">
-                <th className="py-2 px-3">Barang</th>
-                <th className="py-2 px-3 text-right">Qty</th>
-                <th className="py-2 px-3 text-right">Harga</th>
-                <th className="py-2 px-3 text-right">Jumlah</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-slate-700">
-              {items.map((it, i) => (
-                <tr key={i}>
-                  <td className="py-2.5 px-3">{it.name}</td>
-                  <td className="py-2.5 px-3 text-right tabular-nums">{it.quantity}</td>
-                  <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">{formatIDR(it.price)}</td>
-                  <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap font-medium text-slate-900">{formatIDR(it.quantity * it.price)}</td>
+          <div className="overflow-x-auto -mx-2 px-2">
+            <table className="w-full min-w-[460px] text-left text-[13px] border-collapse">
+              <thead>
+                <tr className="bg-[#f8fafc] border-y border-slate-200 text-[11.5px] font-medium text-slate-500">
+                  <th className="py-2 px-3">Barang</th>
+                  <th className="py-2 px-3 text-right">Qty</th>
+                  <th className="py-2 px-3 text-right">Harga</th>
+                  <th className="py-2 px-3 text-right">Diskon</th>
+                  <th className="py-2 px-3 text-right">Jumlah</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-slate-700">
+                {items.map((it, i) => {
+                  const lineDisc = Math.round(Number(it.discount || 0))
+                  const lineTotal = Math.max(0, Math.round(Number(it.quantity) * Number(it.price)) - lineDisc)
+                  const itemTaxes = Array.isArray(it.tax_ids) ? it.tax_ids.map(id => taxById.get(id)).filter(Boolean) : []
+                  return (
+                    <tr key={i}>
+                      <td className="py-2.5 px-3">
+                        <div className="font-medium text-slate-800">{it.name}</div>
+                        {(itemTaxes.length > 0 || it.is_physical === false) && (
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {it.is_physical === false && (
+                              <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-100">
+                                Jasa
+                              </span>
+                            )}
+                            {itemTaxes.map((label, ti) => (
+                              <span key={ti} className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-100">
+                                {label}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">{it.quantity}</td>
+                      <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">{formatIDR(it.price)}</td>
+                      <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap text-rose-600">
+                        {lineDisc > 0 ? `-${formatIDR(lineDisc)}` : <span className="text-slate-300">—</span>}
+                      </td>
+                      <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap font-medium text-slate-900">{formatIDR(lineTotal)}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
 
-          <div className="flex flex-col sm:flex-row justify-between gap-4 pt-2">
+          <div className="flex flex-col sm:flex-row justify-between gap-4 pt-2 border-t border-slate-100">
             <div className="text-xs text-slate-500 space-y-2 max-w-xs">
               {p.notes && (
                 <div>
                   <div className="font-medium text-slate-400">Catatan</div>
-                  <p className="text-slate-600 mt-0.5">{p.notes}</p>
+                  <p className="text-slate-600 mt-0.5 whitespace-pre-line">{p.notes}</p>
                 </div>
               )}
               {p.attachment_url && (
@@ -689,21 +833,15 @@ function PurchaseDetailPane({ purchase: p, timezone, onClose, onEdit, onReceive,
               )}
             </div>
 
-            <div className="w-full sm:w-64 space-y-1.5 text-[13px] tabular-nums">
+            <div className="w-full sm:w-80 space-y-1.5 text-[13px] tabular-nums">
               <div className="flex justify-between text-slate-500">
                 <span>Subtotal</span>
                 <span>{formatIDR(p.subtotal)}</span>
               </div>
               {p.discount_amount > 0 && (
-                <div className="flex justify-between text-red-600">
+                <div className="flex justify-between text-rose-600">
                   <span>Diskon</span>
                   <span>-{formatIDR(p.discount_amount)}</span>
-                </div>
-              )}
-              {Number(p.tax_total || 0) !== 0 && (
-                <div className="flex justify-between text-slate-600">
-                  <span>Pajak</span>
-                  <span>{formatIDR(Number(p.tax_total))}</span>
                 </div>
               )}
               {p.other_fees > 0 && (
@@ -712,14 +850,75 @@ function PurchaseDetailPane({ purchase: p, timezone, onClose, onEdit, onReceive,
                   <span>+{formatIDR(p.other_fees)}</span>
                 </div>
               )}
+              {taxSummary.hasTax && primaryDpp > 0 && (
+                <div className="flex justify-between text-xs text-slate-500 pt-1.5 border-t border-slate-100">
+                  <span>DPP (Dasar Pengenaan Pajak)</span>
+                  <span className="font-medium text-slate-700">{formatIDR(primaryDpp)}</span>
+                </div>
+              )}
+              {taxSummary.hasTax ? (
+                taxSummary.taxLines.map((tl, i) => (
+                  <div
+                    key={`${tl.tax_id || tl.name}-${i}`}
+                    className={`flex justify-between text-xs ${tl.tax_type === 'withholding_tax' ? 'text-amber-600' : 'text-blue-600'}`}
+                  >
+                    <span>
+                      {tl.name} ({tl.rate}%)
+                      <span className="text-[10.5px] text-slate-400 ml-1">
+                        {tl.tax_type === 'sales_tax' ? (tl.is_creditable ? '• PKP' : '• Non-PKP') : '• Potong'}
+                      </span>
+                    </span>
+                    <span className="font-medium">
+                      {tl.tax_type === 'withholding_tax'
+                        ? `-${formatIDR(tl.tax_amount)}`
+                        : tl.is_inclusive
+                          ? `(Inkl.) ${formatIDR(tl.tax_amount)}`
+                          : `+${formatIDR(tl.tax_amount)}`}
+                    </span>
+                  </div>
+                ))
+              ) : (
+                Number(p.tax_total || 0) !== 0 && (
+                  <div className="flex justify-between text-slate-600">
+                    <span>Pajak</span>
+                    <span>{formatIDR(Number(p.tax_total))}</span>
+                  </div>
+                )
+              )}
+
               <div className="flex justify-between text-sm font-semibold text-slate-900 pt-2 border-t border-slate-200">
                 <span>Total</span>
                 <span>{formatIDR(p.grand_total)}</span>
               </div>
-              <div className="flex justify-between text-emerald-700">
-                <span>Dibayar</span>
-                <span>-{formatIDR(p.amount_paid)}</span>
-              </div>
+
+              {/* Odoo-style inline payment lines */}
+              {paymentsLoading ? (
+                <div className="text-[11.5px] text-slate-400 italic py-1">Memuat rincian pembayaran...</div>
+              ) : activePayments.length > 0 ? (
+                <div className="space-y-1 pt-1">
+                  {activePayments.map(pay => {
+                    const writeOff = Number(pay.write_off_amount || 0)
+                    return (
+                      <div key={pay.id} className="flex justify-between items-start gap-2 text-xs text-emerald-700">
+                        <span className="min-w-0 leading-snug">
+                          ✓ Dibayar {formatDisplayDate(pay.date, 'short', timezone)}
+                          <span className="text-slate-400 block text-[11px] truncate">{getAccountLabel(pay.payment_method_account_id)}</span>
+                        </span>
+                        <span className="shrink-0 font-medium text-right">
+                          -{formatIDR(pay.amount)}
+                          {writeOff !== 0 && <span className="block text-[10.5px] text-rose-500">Penyesuaian {formatIDR(writeOff)}</span>}
+                        </span>
+                      </div>
+                    )
+                  })}
+                </div>
+              ) : p.amount_paid > 0 ? (
+                <div className="flex justify-between text-emerald-700 text-xs">
+                  <span>✓ Dibayar</span>
+                  <span>-{formatIDR(p.amount_paid)}</span>
+                </div>
+              ) : null}
+
               <div className={`flex justify-between text-sm font-semibold pt-2 border-t border-slate-200 ${balance > 0 && !isVoid ? 'text-red-600' : 'text-emerald-700'}`}>
                 <span>Sisa Tagihan</span>
                 <span>{isVoid ? formatIDR(0) : formatIDR(balance)}</span>
@@ -727,6 +926,58 @@ function PurchaseDetailPane({ purchase: p, timezone, onClose, onEdit, onReceive,
             </div>
           </div>
         </div>
+
+        {/* Zoho-style Payment History Card */}
+        {!isDraft && (
+          <div className="bg-white border border-slate-200 rounded-md shadow-xs overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between">
+              <h3 className="text-xs font-semibold text-slate-800">Daftar Pembayaran ({payments.length})</h3>
+              {canPay && (
+                <button type="button" onClick={onPay} className="text-xs font-medium text-blue-600 hover:underline cursor-pointer">
+                  + Catat Pembayaran
+                </button>
+              )}
+            </div>
+            {paymentsLoading ? (
+              <div className="p-4 text-xs text-slate-400">Memuat riwayat pembayaran...</div>
+            ) : payments.length === 0 ? (
+              <div className="p-4 text-xs text-slate-400">
+                {p.amount_paid > 0 ? `Pembayaran awal tercatat sebesar ${formatIDR(p.amount_paid)}.` : 'Belum ada pembayaran untuk tagihan ini.'}
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[440px] text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-[#f8fafc] border-b border-slate-200 text-[11px] font-medium text-slate-500">
+                      <th className="py-2 px-4">Tanggal</th>
+                      <th className="py-2 px-4">Kas / Bank</th>
+                      <th className="py-2 px-4">Catatan</th>
+                      <th className="py-2 px-4 text-right">Jumlah</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-slate-700">
+                    {payments.map(pay => {
+                      const isPayVoid = pay.status === 'void'
+                      return (
+                        <tr key={pay.id} className={isPayVoid ? 'opacity-50 line-through bg-slate-50/50' : ''}>
+                          <td className="py-2.5 px-4 whitespace-nowrap">{formatDisplayDate(pay.date, 'short', timezone)}</td>
+                          <td className="py-2.5 px-4">{getAccountLabel(pay.payment_method_account_id)}</td>
+                          <td className="py-2.5 px-4 text-slate-500">
+                            {pay.notes || '—'}
+                            {isPayVoid && <span className="ml-1.5 no-underline inline-block text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-600">Void</span>}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-medium tabular-nums whitespace-nowrap text-slate-900">
+                            {formatIDR(pay.amount)}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </section>
   )

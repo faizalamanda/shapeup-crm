@@ -63,12 +63,15 @@ export function ProductSelectCombobox({
   const updatePosition = useCallback(() => {
     if (!containerRef.current) return
     const rect = containerRef.current.getBoundingClientRect()
+    const vw = window.innerWidth
+    const desiredWidth = Math.min(Math.max(rect.width, 300), vw - 24)
+    const left = Math.max(12, Math.min(rect.left, vw - desiredWidth - 12))
     const spaceBelow = window.innerHeight - rect.bottom
     const openUpward = spaceBelow < 240 && rect.top > 240
     setDropdownStyle({
       top: openUpward ? Math.max(8, rect.top - 244) : rect.bottom + 4,
-      left: rect.left,
-      width: Math.max(rect.width, 280)
+      left,
+      width: desiredWidth
     })
   }, [])
 
@@ -215,7 +218,7 @@ export function ProductSelectCombobox({
             }
           }}
           onKeyDown={handleInputKeyDown}
-          className="w-full px-3 py-2 pr-12 text-[13px] font-medium leading-snug rounded-md border border-slate-200 bg-white text-slate-800 disabled:bg-slate-50 disabled:text-slate-400 focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 outline-none transition-all resize-none overflow-hidden placeholder:text-slate-400"
+          className="w-full min-h-[38px] px-3 py-2 pr-12 text-[13px] font-medium leading-snug rounded-md border border-slate-200 bg-white text-slate-800 disabled:bg-slate-50 disabled:text-slate-400 focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 outline-none transition-all resize-none overflow-hidden placeholder:text-slate-400"
         />
 
         <div className="absolute right-2 flex items-center gap-1">
