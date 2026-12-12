@@ -5,7 +5,7 @@ import SettingsLayout from '@/components/SettingsLayout'
 import { useUserContext } from '@/components/UserContext'
 import { useModalBackHandler } from '@/hooks/useModalBackHandler'
 import { useBodyScrollLock } from '@/hooks/useBodyScrollLock'
-import { TaxAppliesTo, TaxType } from '@/lib/taxEngine'
+import { getEffectiveTaxRate, normalizeDppRatio, TaxAppliesTo, TaxType } from '@/lib/taxEngine'
 
 type TaxItem = {
   id: string
@@ -13,6 +13,7 @@ type TaxItem = {
   name: string
   short_code: string
   rate: number
+  dpp_ratio?: number
   tax_type: TaxType
   applies_to?: TaxAppliesTo
   description?: string | null
@@ -91,22 +92,35 @@ const COUNTRY_OPTIONS = [
   { code: 'MY', label: '🇲🇾 Malaysia (MY)' }
 ]
 
-const QUICK_RATE_CHIPS = ['11', '10', '2', '0.5', '0']
+const QUICK_RATE_CHIPS = ['12', '11', '10', '2', '0.5', '0']
+const DPP_11_12_RATIO = Number((11 / 12).toFixed(6))
 
 const UMKM_QUICK_TEMPLATES: Array<{
   label: string
   name: string
   shortCode: string
   rate: string
+  dppRatio: number
   taxType: TaxType
   appliesTo: TaxAppliesTo
   description: string
 }> = [
   {
+    label: 'PPN 12% (DPP 11/12)',
+    name: 'PPN 12% (DPP 11/12)',
+    shortCode: 'PPN 12%',
+    rate: '12',
+    dppRatio: DPP_11_12_RATIO,
+    taxType: 'sales_tax',
+    appliesTo: 'both',
+    description: 'Tarif resmi PPN 12% dengan DPP Nilai Lain 11/12 (tarif efektif 11% untuk barang/jasa umum).'
+  },
+  {
     label: 'PPN 11%',
     name: 'PPN 11%',
     shortCode: 'PPN',
     rate: '11',
+    dppRatio: 1,
     taxType: 'sales_tax',
     appliesTo: 'both',
     description: 'Pajak Pertambahan Nilai standar (menambah tagihan penjualan & pembelian).'
@@ -116,6 +130,7 @@ const UMKM_QUICK_TEMPLATES: Array<{
     name: 'PB1 / Pajak Restoran 10%',
     shortCode: 'PB1',
     rate: '10',
+    dppRatio: 1,
     taxType: 'sales_tax',
     appliesTo: 'sales',
     description: 'Pajak daerah untuk usaha F&B, kafe, restoran, dan perhotelan.'
@@ -125,6 +140,7 @@ const UMKM_QUICK_TEMPLATES: Array<{
     name: 'PPh 23 (Jasa) 2%',
     shortCode: 'PPh 23',
     rate: '2',
+    dppRatio: 1,
     taxType: 'withholding_tax',
     appliesTo: 'both',
     description: 'Pajak potong 2% atas transaksi jasa B2B (mengurangi nominal bayar).'
@@ -134,6 +150,7 @@ const UMKM_QUICK_TEMPLATES: Array<{
     name: 'PPh 4(2) Sewa 10%',
     shortCode: 'PPh 4(2)',
     rate: '10',
+    dppRatio: 1,
     taxType: 'withholding_tax',
     appliesTo: 'purchase',
     description: 'Pajak potong 10% saat membayar sewa tempat/bangunan ke pemilik.'
@@ -206,6 +223,8 @@ export default function TaxSettingsPage() {
   const [formName, setFormName] = useState('')
   const [formShortCode, setFormShortCode] = useState('')
   const [formRate, setFormRate] = useState('11')
+  const [formDppMode, setFormDppMode] = useState<'normal' | '11_12' | 'custom'>('normal')
+  const [formCustomDppPercent, setFormCustomDppPercent] = useState('100')
   const [formTaxType, setFormTaxType] = useState<TaxType>('sales_tax')
   const [formAppliesTo, setFormAppliesTo] = useState<TaxAppliesTo>('both')
   const [formDescription, setFormDescription] = useState('')
@@ -289,6 +308,17 @@ export default function TaxSettingsPage() {
         setFormName(editingTax.name)
         setFormShortCode(editingTax.short_code)
         setFormRate(String(editingTax.rate))
+        const ratio = normalizeDppRatio(editingTax.dpp_ratio)
+        if (Math.abs(ratio - 1) < 0.0001) {
+          setFormDppMode('normal')
+          setFormCustomDppPercent('100')
+        } else if (Math.abs(ratio - 11 / 12) < 0.001) {
+          setFormDppMode('11_12')
+          setFormCustomDppPercent('91.67')
+        } else {
+          setFormDppMode('custom')
+          setFormCustomDppPercent(String(Number((ratio * 100).toFixed(2))))
+        }
         setFormTaxType(editingTax.tax_type)
         setFormAppliesTo(
           editingTax.applies_to === 'sales' || editingTax.applies_to === 'purchase'
@@ -306,6 +336,8 @@ export default function TaxSettingsPage() {
         setFormName('')
         setFormShortCode('')
         setFormRate('11')
+        setFormDppMode('normal')
+        setFormCustomDppPercent('100')
         setFormTaxType('sales_tax')
         setFormAppliesTo('both')
         setFormDescription('')
@@ -355,6 +387,13 @@ export default function TaxSettingsPage() {
     setFormName(tpl.name)
     setFormShortCode(tpl.shortCode)
     setFormRate(tpl.rate)
+    if (Math.abs(tpl.dppRatio - 11 / 12) < 0.001) {
+      setFormDppMode('11_12')
+      setFormCustomDppPercent('91.67')
+    } else {
+      setFormDppMode('normal')
+      setFormCustomDppPercent('100')
+    }
     setFormTaxType(tpl.taxType)
     setFormAppliesTo(tpl.appliesTo)
     setFormDescription(tpl.description)
@@ -411,6 +450,21 @@ export default function TaxSettingsPage() {
       return
     }
 
+    const activeDppRatio =
+      formDppMode === '11_12'
+        ? DPP_11_12_RATIO
+        : formDppMode === 'custom'
+        ? normalizeDppRatio((Number(formCustomDppPercent) || 100) / 100)
+        : 1
+
+    if (formDppMode === 'custom') {
+      const pct = Number(formCustomDppPercent)
+      if (!Number.isFinite(pct) || pct <= 0 || pct > 100) {
+        setModalError('Persentase DPP custom harus di antara 0.01% sampai 100%.')
+        return
+      }
+    }
+
     savingRef.current = true
     setSaving(true)
     setModalError(null)
@@ -421,6 +475,7 @@ export default function TaxSettingsPage() {
         name: cleanName,
         short_code: (formShortCode.trim() || deriveShortCode(cleanName)).slice(0, 12),
         rate: numRate,
+        dpp_ratio: activeDppRatio,
         tax_type: formTaxType,
         applies_to: formAppliesTo,
         description: formDescription.trim() || null,
@@ -581,19 +636,29 @@ export default function TaxSettingsPage() {
   // Live UMKM calculation preview for Rp 100.000
   const simulationText = useMemo(() => {
     const r = Math.max(0, Math.min(100, Number(formRate) || 0))
+    const dppRatio =
+      formDppMode === '11_12'
+        ? 11 / 12
+        : formDppMode === 'custom'
+        ? normalizeDppRatio((Number(formCustomDppPercent) || 100) / 100)
+        : 1
+    const effRate = getEffectiveTaxRate(r, dppRatio)
+    const effPrefix = dppRatio < 0.9999 ? `Tarif efektif ${Number(effRate.toFixed(2))}% · ` : ''
     const sample = 100_000
     if (formTaxType === 'withholding_tax') {
-      const taxAmt = Math.round((sample * r) / 100)
-      return `Contoh transaksi ${formatIDR(sample)} − Potongan ${formatIDR(taxAmt)} = Dibayar ${formatIDR(sample - taxAmt)}`
+      const dppVal = Math.round(sample * dppRatio)
+      const taxAmt = Math.round((dppVal * r) / 100)
+      return `${effPrefix}Contoh transaksi ${formatIDR(sample)} − Potongan ${formatIDR(taxAmt)} = Dibayar ${formatIDR(sample - taxAmt)}`
     }
-    if (formIsInclusive && r > 0) {
-      const dpp = Math.round(sample / (1 + r / 100))
+    if (formIsInclusive && effRate > 0) {
+      const dpp = Math.round(sample / (1 + effRate / 100))
       const taxAmt = sample - dpp
-      return `Contoh harga ${formatIDR(sample)} sudah termasuk pajak ${formatIDR(taxAmt)} (Dasar ${formatIDR(dpp)})`
+      return `${effPrefix}Contoh harga ${formatIDR(sample)} sudah termasuk pajak ${formatIDR(taxAmt)} (Dasar ${formatIDR(dpp)})`
     }
-    const taxAmt = Math.round((sample * r) / 100)
-    return `Contoh transaksi ${formatIDR(sample)} + Pajak ${formatIDR(taxAmt)} = Total ${formatIDR(sample + taxAmt)}`
-  }, [formRate, formTaxType, formIsInclusive])
+    const dppVal = Math.round(sample * dppRatio)
+    const taxAmt = Math.round((dppVal * r) / 100)
+    return `${effPrefix}Contoh transaksi ${formatIDR(sample)} + Pajak ${formatIDR(taxAmt)} = Total ${formatIDR(sample + taxAmt)}`
+  }, [formRate, formDppMode, formCustomDppPercent, formTaxType, formIsInclusive])
 
   const kpis = [
     {
@@ -868,6 +933,13 @@ export default function TaxSettingsPage() {
                             <div className={`text-[11px] ${isWithholding ? 'text-amber-700' : 'text-slate-500'}`}>
                               {isWithholding ? '− Memotong' : '+ Menambah'}
                             </div>
+                            {normalizeDppRatio(tax.dpp_ratio) < 0.9999 && (
+                              <div className="text-[10.5px] font-medium text-blue-700 mt-0.5">
+                                {Math.abs(normalizeDppRatio(tax.dpp_ratio) - 11 / 12) < 0.001
+                                  ? `DPP 11/12 · Efektif ${Number(getEffectiveTaxRate(tax.rate, tax.dpp_ratio).toFixed(2))}%`
+                                  : `DPP ${Number((normalizeDppRatio(tax.dpp_ratio) * 100).toFixed(2))}% · Efektif ${Number(getEffectiveTaxRate(tax.rate, tax.dpp_ratio).toFixed(2))}%`}
+                              </div>
+                            )}
                           </td>
 
                           <td className="py-3 px-4 align-top whitespace-nowrap">
@@ -1095,6 +1167,50 @@ export default function TaxSettingsPage() {
                 <div className="mt-2 px-3 py-2 rounded-md bg-slate-50 border border-slate-200 text-[11.5px] text-slate-600">
                   💡 {simulationText}
                 </div>
+              </div>
+
+              {/* Dasar Pengenaan Pajak (DPP) — PPN 12% 11/12 / Custom */}
+              <div>
+                <label className={labelCls}>Dasar Pengenaan Pajak (DPP)</label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'normal', label: 'Normal (100%)' },
+                      { id: '11_12', label: 'DPP 11/12 (PPN 12%)' },
+                      { id: 'custom', label: 'Custom %' }
+                    ] as const
+                  ).map(opt => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setFormDppMode(opt.id)}
+                      className={`py-1.5 px-2 text-[11.5px] font-medium rounded-md border text-center transition cursor-pointer ${
+                        formDppMode === opt.id
+                          ? 'bg-blue-50 text-blue-700 border-blue-400'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                {formDppMode === 'custom' && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      max="100"
+                      value={formCustomDppPercent}
+                      onChange={e => setFormCustomDppPercent(e.target.value)}
+                      className={inputCls + ' max-w-[140px] tabular-nums'}
+                      placeholder="Mis. 10 atau 91.67"
+                    />
+                    <span className="text-[11.5px] text-slate-500">
+                      % dari harga transaksi (misal 10% untuk DPP Nilai Lain tertentu)
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div>

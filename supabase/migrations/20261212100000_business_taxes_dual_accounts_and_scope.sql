@@ -12,7 +12,22 @@ ALTER TABLE public.business_taxes
   ADD COLUMN IF NOT EXISTS sales_account_id uuid NULL REFERENCES public.accounts(id) ON DELETE SET NULL,
   ADD COLUMN IF NOT EXISTS purchase_account_id uuid NULL REFERENCES public.accounts(id) ON DELETE SET NULL,
   ADD COLUMN IF NOT EXISTS applies_to text NOT NULL DEFAULT 'both',
+  ADD COLUMN IF NOT EXISTS dpp_ratio numeric(10,6) NOT NULL DEFAULT 1,
   ADD COLUMN IF NOT EXISTS description text NULL;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_constraint
+    WHERE conname = 'business_taxes_dpp_ratio_check'
+      AND conrelid = 'public.business_taxes'::regclass
+  ) THEN
+    ALTER TABLE public.business_taxes
+      ADD CONSTRAINT business_taxes_dpp_ratio_check
+      CHECK (dpp_ratio > 0 AND dpp_ratio <= 1);
+  END IF;
+END $$;
 
 DO $$
 BEGIN

@@ -12,6 +12,7 @@ export interface TaxPresetDef {
   name: string
   short_code: string
   rate: number
+  dpp_ratio?: number
   tax_type: TaxType
   applies_to: TaxAppliesTo
   is_inclusive_default: boolean
@@ -28,6 +29,7 @@ export interface BusinessTaxRate {
   name: string
   short_code: string
   rate: number
+  dpp_ratio?: number
   tax_type: TaxType
   applies_to?: TaxAppliesTo
   description?: string | null
@@ -40,11 +42,23 @@ export interface BusinessTaxRate {
   country_code?: string
 }
 
+export function normalizeDppRatio(rawRatio?: number | null): number {
+  const num = Number(rawRatio)
+  if (!Number.isFinite(num) || num <= 0 || num > 1) return 1
+  return num
+}
+
+export function getEffectiveTaxRate(rate: number, dppRatio?: number | null): number {
+  const cleanRate = Math.max(0, Number(rate) || 0)
+  return cleanRate * normalizeDppRatio(dppRatio)
+}
+
 export interface InvoiceTaxLineSnapshot {
   tax_id: string | null
   name: string
   short_code: string
   rate: number
+  dpp_ratio?: number
   tax_type: TaxType
   is_inclusive: boolean
   taxable_amount: number
@@ -209,6 +223,7 @@ export function calculateInvoiceTaxes(params: {
         name: tax.name,
         short_code: tax.short_code || tax.name,
         rate: Number(tax.rate) || 0,
+        dpp_ratio: normalizeDppRatio(tax.dpp_ratio),
         tax_type: tax.tax_type,
         is_inclusive: tax.tax_type === 'sales_tax' ? isInclusive : false,
         taxable_amount: taxableAmount,
@@ -242,23 +257,26 @@ export function calculateInvoiceTaxes(params: {
     let dpp = lineBase
 
     if (isInclusive && salesTaxes.length > 0) {
-      const totalSalesRate = salesTaxes.reduce((sum, t) => sum + (Number(t.rate) || 0), 0)
-      if (totalSalesRate > 0) {
-        dpp = Math.round(lineBase / (1 + totalSalesRate / 100))
+      const totalEffectiveSalesRate = salesTaxes.reduce(
+        (sum, t) => sum + getEffectiveTaxRate(t.rate, t.dpp_ratio),
+        0
+      )
+      if (totalEffectiveSalesRate > 0) {
+        dpp = Math.round(lineBase / (1 + totalEffectiveSalesRate / 100))
         const totalIncTax = Math.max(0, lineBase - dpp)
 
         // Allocate totalIncTax proportionally across salesTaxes, guaranteeing sum(amounts) === totalIncTax
         const allocations = salesTaxes.map(t => ({
           tax: t,
-          amount: Math.round((totalIncTax * (Number(t.rate) || 0)) / totalSalesRate)
+          effRate: getEffectiveTaxRate(t.rate, t.dpp_ratio),
+          amount: Math.round((totalIncTax * getEffectiveTaxRate(t.rate, t.dpp_ratio)) / totalEffectiveSalesRate)
         }))
         const allocatedSum = allocations.reduce((s, a) => s + a.amount, 0)
         const remainder = totalIncTax - allocatedSum
         if (remainder !== 0 && allocations.length > 0) {
-          // Put any 1-rupiah rounding remainder on the tax with the largest rate
           let targetIdx = 0
           for (let i = 1; i < allocations.length; i++) {
-            if (Number(allocations[i].tax.rate) > Number(allocations[targetIdx].tax.rate)) {
+            if (allocations[i].effRate > allocations[targetIdx].effRate) {
               targetIdx = i
             }
           }
@@ -266,21 +284,24 @@ export function calculateInvoiceTaxes(params: {
         }
 
         for (const alloc of allocations) {
-          accumulateTaxLine(alloc.tax, dpp, alloc.amount)
+          const dppForTax = Math.round(dpp * normalizeDppRatio(alloc.tax.dpp_ratio))
+          accumulateTaxLine(alloc.tax, dppForTax, alloc.amount)
         }
       }
     } else if (salesTaxes.length > 0) {
       for (const tax of salesTaxes) {
-        const taxAmt = Math.round((dpp * (Number(tax.rate) || 0)) / 100)
-        accumulateTaxLine(tax, dpp, taxAmt)
+        const dppForTax = Math.round(dpp * normalizeDppRatio(tax.dpp_ratio))
+        const taxAmt = Math.round((dppForTax * (Number(tax.rate) || 0)) / 100)
+        accumulateTaxLine(tax, dppForTax, taxAmt)
       }
     }
 
     netRevenueSubtotal += dpp
 
     for (const wTax of withholdingTaxes) {
-      const wAmt = Math.round((dpp * (Number(wTax.rate) || 0)) / 100)
-      accumulateTaxLine(wTax, dpp, wAmt)
+      const dppForWht = Math.round(dpp * normalizeDppRatio(wTax.dpp_ratio))
+      const wAmt = Math.round((dppForWht * (Number(wTax.rate) || 0)) / 100)
+      accumulateTaxLine(wTax, dppForWht, wAmt)
     }
   }
 
@@ -464,21 +485,25 @@ export function calculatePurchaseTaxes(params: {
   let dppAmount = grossBase
 
   if (isInclusive && salesTaxes.length > 0 && grossBase > 0) {
-    const totalSalesRate = salesTaxes.reduce((sum, t) => sum + (Number(t.rate) || 0), 0)
-    if (totalSalesRate > 0) {
-      dppAmount = Math.round(grossBase / (1 + totalSalesRate / 100))
+    const totalEffectiveSalesRate = salesTaxes.reduce(
+      (sum, t) => sum + getEffectiveTaxRate(t.rate, t.dpp_ratio),
+      0
+    )
+    if (totalEffectiveSalesRate > 0) {
+      dppAmount = Math.round(grossBase / (1 + totalEffectiveSalesRate / 100))
       const totalIncTax = Math.max(0, grossBase - dppAmount)
 
       const allocations = salesTaxes.map(t => ({
         tax: t,
-        amount: Math.round((totalIncTax * (Number(t.rate) || 0)) / totalSalesRate)
+        effRate: getEffectiveTaxRate(t.rate, t.dpp_ratio),
+        amount: Math.round((totalIncTax * getEffectiveTaxRate(t.rate, t.dpp_ratio)) / totalEffectiveSalesRate)
       }))
       const allocatedSum = allocations.reduce((s, a) => s + a.amount, 0)
       const remainder = totalIncTax - allocatedSum
       if (remainder !== 0 && allocations.length > 0) {
         let targetIdx = 0
         for (let i = 1; i < allocations.length; i++) {
-          if (Number(allocations[i].tax.rate) > Number(allocations[targetIdx].tax.rate)) {
+          if (allocations[i].effRate > allocations[targetIdx].effRate) {
             targetIdx = i
           }
         }
@@ -486,6 +511,7 @@ export function calculatePurchaseTaxes(params: {
       }
 
       for (const alloc of allocations) {
+        const ratio = normalizeDppRatio(alloc.tax.dpp_ratio)
         taxLines.push({
           tax_id: alloc.tax.id || null,
           name: alloc.tax.name,
@@ -494,7 +520,7 @@ export function calculatePurchaseTaxes(params: {
           tax_type: 'sales_tax',
           is_inclusive: true,
           is_creditable: isCreditable,
-          taxable_amount: dppAmount,
+          taxable_amount: Math.round(dppAmount * ratio),
           tax_amount: alloc.amount,
           account_id: isCreditable ? (alloc.tax.purchase_account_id || null) : null
         })
@@ -502,7 +528,9 @@ export function calculatePurchaseTaxes(params: {
     }
   } else if (salesTaxes.length > 0 && grossBase > 0) {
     for (const tax of salesTaxes) {
-      const taxAmt = Math.round((dppAmount * (Number(tax.rate) || 0)) / 100)
+      const ratio = normalizeDppRatio(tax.dpp_ratio)
+      const dppForTax = Math.round(dppAmount * ratio)
+      const taxAmt = Math.round((dppForTax * (Number(tax.rate) || 0)) / 100)
       taxLines.push({
         tax_id: tax.id || null,
         name: tax.name,
@@ -511,7 +539,7 @@ export function calculatePurchaseTaxes(params: {
         tax_type: 'sales_tax',
         is_inclusive: false,
         is_creditable: isCreditable,
-        taxable_amount: dppAmount,
+        taxable_amount: dppForTax,
         tax_amount: taxAmt,
         account_id: isCreditable ? (tax.purchase_account_id || null) : null
       })
@@ -519,7 +547,9 @@ export function calculatePurchaseTaxes(params: {
   }
 
   for (const wTax of withholdingTaxes) {
-    const wAmt = grossBase > 0 ? Math.round((dppAmount * (Number(wTax.rate) || 0)) / 100) : 0
+    const ratio = normalizeDppRatio(wTax.dpp_ratio)
+    const dppForWht = Math.round(dppAmount * ratio)
+    const wAmt = grossBase > 0 ? Math.round((dppForWht * (Number(wTax.rate) || 0)) / 100) : 0
     taxLines.push({
       tax_id: wTax.id || null,
       name: wTax.name,
@@ -528,7 +558,7 @@ export function calculatePurchaseTaxes(params: {
       tax_type: 'withholding_tax',
       is_inclusive: false,
       is_creditable: false,
-      taxable_amount: dppAmount,
+      taxable_amount: dppForWht,
       tax_amount: wAmt,
       account_id: wTax.purchase_account_id || null
     })

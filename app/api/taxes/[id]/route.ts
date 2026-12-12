@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { getApiContext } from '@/lib/apiContext'
 import { invalidateBusinessTaxesCache, resolveValidatedTaxAccountId } from '@/lib/taxServerHelper'
+import { normalizeDppRatio } from '@/lib/taxEngine'
 import { isUuid } from '@/lib/utils'
 
 export async function PATCH(
@@ -71,6 +72,10 @@ export async function PATCH(
         return NextResponse.json({ error: 'Tarif pajak harus di antara 0% sampai 100%' }, { status: 400 })
       }
       updates.rate = rate
+    }
+
+    if (body.dpp_ratio !== undefined) {
+      updates.dpp_ratio = normalizeDppRatio(body.dpp_ratio)
     }
 
     const effectiveTaxType =

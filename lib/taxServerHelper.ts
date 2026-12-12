@@ -112,6 +112,7 @@ export async function getOrSeedBusinessTaxes(
         const normalized = existing.map((t: any) => ({
           ...t,
           rate: Number(t.rate) || 0,
+          dpp_ratio: Number(t.dpp_ratio) > 0 && Number(t.dpp_ratio) <= 1 ? Number(t.dpp_ratio) : 1,
           applies_to: (t.applies_to === 'sales' || t.applies_to === 'purchase' ? t.applies_to : 'both') as 'sales' | 'purchase' | 'both',
           sales_account_id: t.sales_account_id || t.account_id || null,
           purchase_account_id: t.purchase_account_id || null

@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { getApiContext } from '@/lib/apiContext'
 import { getOrCreateDefaultAccounts } from '@/lib/accountHelper'
-import { getCountryTaxPresets, TaxType } from '@/lib/taxEngine'
+import { getCountryTaxPresets, normalizeDppRatio, TaxType } from '@/lib/taxEngine'
 import {
   getOrSeedBusinessTaxes,
   invalidateBusinessTaxesCache,
@@ -72,6 +72,7 @@ export async function POST(req: Request) {
     }
 
     const taxType: TaxType = body?.tax_type === 'withholding_tax' ? 'withholding_tax' : 'sales_tax'
+    const dppRatio = normalizeDppRatio(body?.dpp_ratio)
     const appliesTo = body?.applies_to === 'sales' || body?.applies_to === 'purchase' ? body.applies_to : 'both'
     const description = typeof body?.description === 'string' ? body.description.trim().slice(0, 240) || null : null
     const rawShort = String(body?.short_code || '').trim()
@@ -120,6 +121,7 @@ export async function POST(req: Request) {
           name,
           short_code: shortCode,
           rate,
+          dpp_ratio: dppRatio,
           tax_type: taxType,
           applies_to: appliesTo,
           description,
@@ -165,6 +167,7 @@ export async function POST(req: Request) {
         name,
         short_code: shortCode,
         rate,
+        dpp_ratio: dppRatio,
         tax_type: taxType,
         applies_to: appliesTo,
         description,
