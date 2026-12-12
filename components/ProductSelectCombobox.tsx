@@ -57,6 +57,7 @@ export function ProductSelectCombobox({
   const [dropdownStyle, setDropdownStyle] = useState<{ top: number; left: number; width: number } | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([])
 
   const updatePosition = useCallback(() => {
@@ -142,7 +143,7 @@ export function ProductSelectCombobox({
     if (el) el.scrollIntoView({ block: 'nearest' })
   }, [activeIndex, isOpen])
 
-  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (disabled) return
     if (e.key === 'ArrowDown') {
       e.preventDefault()
@@ -160,13 +161,15 @@ export function ProductSelectCombobox({
       } else if (visibleProducts.length > 0) {
         setActiveIndex(prev => (prev - 1 + visibleProducts.length) % visibleProducts.length)
       }
-    } else if (e.key === 'Enter' && isOpen && visibleProducts.length > 0) {
-      const target = visibleProducts[activeIndex] || visibleProducts[0]
-      if (target) {
-        e.preventDefault()
-        onSelectProduct(target)
-        setSearchQuery('')
-        setIsOpen(false)
+    } else if (e.key === 'Enter') {
+      e.preventDefault()
+      if (isOpen && visibleProducts.length > 0) {
+        const target = visibleProducts[activeIndex] || visibleProducts[0]
+        if (target) {
+          onSelectProduct(target)
+          setSearchQuery('')
+          setIsOpen(false)
+        }
       }
     } else if (e.key === 'Escape' && isOpen) {
       e.preventDefault()
@@ -176,19 +179,27 @@ export function ProductSelectCombobox({
   }
 
   const hasSelection = Boolean(selectedProduct || selectedProductName)
+  const displayValue = isOpen
+    ? searchQuery
+    : (selectedProduct ? selectedProduct.name : selectedProductName || searchQuery)
+
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${el.scrollHeight}px`
+    if (isOpen) updatePosition()
+  }, [displayValue, isOpen, updatePosition])
 
   return (
     <div className="relative w-full" ref={containerRef}>
       <div className="relative flex items-center">
-        <input
-          type="text"
+        <textarea
+          ref={textareaRef}
+          rows={1}
           disabled={disabled}
           placeholder={placeholder}
-          value={
-            isOpen
-              ? searchQuery
-              : (selectedProduct ? selectedProduct.name : selectedProductName || searchQuery)
-          }
+          value={displayValue}
           onFocus={() => {
             if (!disabled) {
               setIsOpen(true)
@@ -196,7 +207,7 @@ export function ProductSelectCombobox({
             }
           }}
           onChange={e => {
-            const val = e.target.value
+            const val = e.target.value.replace(/\r?\n/g, ' ')
             setSearchQuery(val)
             if (!isOpen) setIsOpen(true)
             if (onChangeCustomName) {
@@ -204,7 +215,7 @@ export function ProductSelectCombobox({
             }
           }}
           onKeyDown={handleInputKeyDown}
-          className="w-full p-2 pr-14 text-xs font-semibold rounded-lg border border-gray-300 bg-white text-gray-800 disabled:bg-gray-50 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all"
+          className="w-full px-3 py-2 pr-12 text-[13px] font-medium leading-snug rounded-md border border-slate-200 bg-white text-slate-800 disabled:bg-slate-50 disabled:text-slate-400 focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 outline-none transition-all resize-none overflow-hidden placeholder:text-slate-400"
         />
 
         <div className="absolute right-2 flex items-center gap-1">

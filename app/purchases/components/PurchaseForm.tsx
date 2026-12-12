@@ -49,6 +49,75 @@ const inputCls =
   'w-full px-3 py-2 border border-slate-200 rounded-md text-[13px] text-slate-800 outline-none focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 bg-white disabled:bg-slate-50 disabled:text-slate-400'
 const labelCls = 'block text-xs font-medium text-slate-600 mb-1.5'
 
+function getNumberLocaleForBusiness(countryCode?: string | null, timezone?: string | null): string {
+  const code = String(countryCode || '').trim().toUpperCase()
+  if (code === 'SG') return 'en-SG'
+  if (code === 'MY') return 'ms-MY'
+  if (code === 'ID') return 'id-ID'
+  const tz = String(timezone || '').trim()
+  if (tz.includes('Singapore')) return 'en-SG'
+  if (tz.includes('Kuala_Lumpur')) return 'ms-MY'
+  return 'id-ID'
+}
+
+function FormattedNumberInput({
+  value,
+  onChangeValue,
+  locale = 'id-ID',
+  min = 0,
+  max,
+  disabled = false,
+  placeholder = '0',
+  className = ''
+}: {
+  value: number
+  onChangeValue: (val: number) => void
+  locale?: string
+  min?: number
+  max?: number
+  disabled?: boolean
+  placeholder?: string
+  className?: string
+}) {
+  const [focused, setFocused] = useState(false)
+  const [draft, setDraft] = useState('')
+
+  const numericVal = Number.isFinite(Number(value)) ? Number(value) : 0
+  const formatted = useMemo(
+    () => new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(Math.round(numericVal)),
+    [locale, numericVal]
+  )
+
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      disabled={disabled}
+      placeholder={placeholder}
+      className={className}
+      value={focused ? draft : formatted}
+      onFocus={e => {
+        setFocused(true)
+        const raw = numericVal === 0 ? '' : String(Math.round(numericVal))
+        setDraft(raw)
+        setTimeout(() => e.target.select(), 0)
+      }}
+      onBlur={() => {
+        setFocused(false)
+      }}
+      onChange={e => {
+        const digitsOnly = e.target.value.replace(/[^\d]/g, '')
+        setDraft(digitsOnly)
+        let parsed = digitsOnly === '' ? 0 : parseInt(digitsOnly, 10)
+        if (!Number.isFinite(parsed)) parsed = 0
+        if (min !== undefined && parsed < min && digitsOnly !== '') parsed = min
+        if (max !== undefined && parsed > max) parsed = max
+        onChangeValue(parsed)
+      }}
+    />
+  )
+}
+
 type Props = { purchaseId?: string }
 
 export function PurchaseForm({ purchaseId }: Props) {
@@ -94,8 +163,13 @@ export function PurchaseForm({ purchaseId }: Props) {
   const [taxIds, setTaxIds] = useState<string[]>([])
   const [taxMode, setTaxMode] = useState<TaxMode>('exclusive')
   const [taxCreditable, setTaxCreditable] = useState(false)
+  const [countryCode, setCountryCode] = useState<string>('')
   const [openTaxPickerRow, setOpenTaxPickerRow] = useState<number | null>(null)
   const [taxHighlightIdx, setTaxHighlightIdx] = useState(0)
+  const numberLocale = useMemo(
+    () => getNumberLocaleForBusiness(countryCode, timezone),
+    [countryCode, timezone]
+  )
 
   const [uploadProgress, setUploadProgress] = useState('')
   const [compressing, setCompressing] = useState(false)
@@ -271,6 +345,9 @@ export function PurchaseForm({ purchaseId }: Props) {
         if (prodData) setProducts(prodData)
         if (accRes.data) setAccounts(nextAccounts)
         if (taxRes?.taxes && Array.isArray(taxRes.taxes)) setAvailableTaxes(nextTaxes)
+        if (typeof taxRes?.country_code === 'string' && taxRes.country_code) {
+          setCountryCode(taxRes.country_code)
+        }
         if (!isEdit && taxRes) {
           if (typeof taxRes.is_pkp === 'boolean') setTaxCreditable(taxRes.is_pkp)
           if (typeof taxRes.default_tax_inclusive === 'boolean') {
@@ -828,7 +905,7 @@ export function PurchaseForm({ purchaseId }: Props) {
                     .filter((t): t is BusinessTaxRate => Boolean(t))
 
                   return (
-                    <tr key={idx} className="align-middle hover:bg-slate-50/60">
+                    <tr key={idx} className="align-top hover:bg-slate-50/60">
                       <td className="p-3 text-slate-400 tabular-nums">{idx + 1}</td>
                       <td className="p-2">
                         <ProductSelectCombobox
@@ -862,37 +939,34 @@ export function PurchaseForm({ purchaseId }: Props) {
                         />
                       </td>
                       <td className="p-2">
-                        <input
-                          type="number"
-                          min="1"
+                        <FormattedNumberInput
+                          min={1}
                           disabled={financialDisabled}
+                          locale={numberLocale}
                           className={inputCls + ' text-right tabular-nums'}
                           value={item.quantity}
-                          onFocus={e => e.currentTarget.select()}
-                          onChange={e => updateItem(idx, { quantity: parseInt(e.target.value) || 0 })}
+                          onChangeValue={val => updateItem(idx, { quantity: val })}
                         />
                       </td>
                       <td className="p-2">
-                        <input
-                          type="number"
-                          min="0"
+                        <FormattedNumberInput
+                          min={0}
                           disabled={financialDisabled}
+                          locale={numberLocale}
                           className={inputCls + ' text-right tabular-nums'}
                           value={item.price}
-                          onFocus={e => e.currentTarget.select()}
-                          onChange={e => updateItem(idx, { price: parseFloat(e.target.value) || 0 })}
+                          onChangeValue={val => updateItem(idx, { price: val })}
                         />
                       </td>
                       <td className="p-2">
-                        <input
-                          type="number"
-                          min="0"
+                        <FormattedNumberInput
+                          min={0}
                           disabled={financialDisabled}
+                          locale={numberLocale}
                           placeholder="0"
                           className={inputCls + ' text-right tabular-nums'}
                           value={item.discount || 0}
-                          onFocus={e => e.currentTarget.select()}
-                          onChange={e => updateItem(idx, { discount: Math.max(0, Math.round(parseFloat(e.target.value) || 0)) })}
+                          onChangeValue={val => updateItem(idx, { discount: val })}
                         />
                       </td>
                       <td
@@ -1175,14 +1249,13 @@ export function PurchaseForm({ purchaseId }: Props) {
                   <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-slate-100">
                     <span className="text-slate-600">Diskon (Rp)</span>
                     <div className="flex items-center gap-2">
-                      <input
-                        type="number"
-                        min="0"
+                      <FormattedNumberInput
+                        min={0}
                         disabled={financialDisabled}
+                        locale={numberLocale}
                         className="w-36 px-3 py-1.5 border border-slate-200 rounded-md text-[13px] text-right text-slate-800 outline-none focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 bg-white tabular-nums"
-                        value={discount}
-                        onFocus={e => e.currentTarget.select()}
-                        onChange={e => setDiscount(e.target.value)}
+                        value={parseFloat(discount) || 0}
+                        onChangeValue={val => setDiscount(String(val))}
                       />
                       {!financialDisabled && (
                         <button
@@ -1205,14 +1278,13 @@ export function PurchaseForm({ purchaseId }: Props) {
                   <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-slate-100">
                     <span className="text-slate-600">Ongkir / Biaya Lainnya (Rp)</span>
                     <div className="flex items-center gap-2">
-                      <input
-                        type="number"
-                        min="0"
+                      <FormattedNumberInput
+                        min={0}
                         disabled={financialDisabled}
+                        locale={numberLocale}
                         className="w-36 px-3 py-1.5 border border-slate-200 rounded-md text-[13px] text-right text-slate-800 outline-none focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 bg-white tabular-nums"
-                        value={fees}
-                        onFocus={e => e.currentTarget.select()}
-                        onChange={e => setFees(e.target.value)}
+                        value={parseFloat(fees) || 0}
+                        onChangeValue={val => setFees(String(val))}
                       />
                       {!financialDisabled && (
                         <button
@@ -1297,14 +1369,13 @@ export function PurchaseForm({ purchaseId }: Props) {
                             Lunas
                           </button>
                         </div>
-                        <input
-                          type="number"
-                          min="0"
+                        <FormattedNumberInput
+                          min={0}
                           max={grandTotal}
+                          locale={numberLocale}
                           className={inputCls + ' text-right tabular-nums'}
-                          value={amountPaid}
-                          onFocus={e => e.currentTarget.select()}
-                          onChange={e => setAmountPaid(e.target.value)}
+                          value={parseFloat(amountPaid) || 0}
+                          onChangeValue={val => setAmountPaid(String(val))}
                         />
                       </div>
                       <div>
