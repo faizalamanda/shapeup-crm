@@ -12,6 +12,7 @@ export const DEFAULT_COA_TEMPLATE = [
   { code: '103000', name: 'Piutang Usaha', type: 'ASSET', sub_type: 'receivable' },
   { code: '105000', name: 'Beban Dibayar di Muka', type: 'ASSET', sub_type: 'current_assets' },
   { code: '105100', name: 'Pajak Dibayar di Muka (PPN Masukan / PPh 23)', type: 'ASSET', sub_type: 'current_assets' },
+  { code: '105200', name: 'Kredit / Uang Muka Pemasok', type: 'ASSET', sub_type: 'current_assets' },
   { code: '120000', name: 'Peralatan & Inventaris Kantor', type: 'ASSET', sub_type: 'fixed_assets' },
   { code: '129000', name: 'Akumulasi Penyusutan Aset Tetap', type: 'ASSET', sub_type: 'fixed_assets' },
 

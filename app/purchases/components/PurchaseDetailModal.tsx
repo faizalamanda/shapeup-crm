@@ -36,6 +36,8 @@ type Purchase = {
   other_fees: number
   grand_total: number
   amount_paid: number
+  returned_payable_amount?: number
+  returned_total_amount?: number
   payment_status: 'unpaid' | 'partial' | 'paid'
   document_status?: 'draft' | 'ordered' | 'void' | null
   receipt_status?: 'none' | 'partial' | 'full' | null
@@ -55,17 +57,20 @@ interface PurchaseDetailModalProps {
   accounts: Account[]
   onClose: () => void
   onEdit?: (purchase: any) => void
+  onReturnVoided?: () => void
 }
 
-export function PurchaseDetailModal({ purchase, accounts, onClose, onEdit }: PurchaseDetailModalProps) {
+export function PurchaseDetailModal({ purchase, accounts, onClose, onEdit, onReturnVoided }: PurchaseDetailModalProps) {
   const { activeBusiness } = useUserContext()
   const businessTimezone = activeBusiness?.timezone || 'Asia/Jakarta'
   const [mounted, setMounted] = useState(false)
   const [activeTab, setActiveTab] = useState<'details' | 'stock' | 'journal'>('details')
   
   const [payments, setPayments] = useState<any[]>([])
+  const [returns, setReturns] = useState<any[]>([])
   const [paymentsLoading, setPaymentsLoading] = useState(false)
   const [hasFetchedPayments, setHasFetchedPayments] = useState(false)
+  const [voidingReturnId, setVoidingReturnId] = useState<string | null>(null)
 
   const [stockMoves, setStockMoves] = useState<any[]>([])
   const [stockLoading, setStockLoading] = useState(false)
@@ -96,15 +101,21 @@ export function PurchaseDetailModal({ purchase, accounts, onClose, onEdit }: Pur
     if (purchaseId && activeTab === 'details' && !hasFetchedPayments) {
       async function fetchPayments() {
         setPaymentsLoading(true)
-        const { data, error } = await supabase
-          .from('purchase_payments')
-          .select('*')
-          .eq('purchase_id', purchaseId)
-          .order('date', { ascending: true })
+        const [{ data, error }, retRes] = await Promise.all([
+          supabase
+            .from('purchase_payments')
+            .select('*')
+            .eq('purchase_id', purchaseId)
+            .order('date', { ascending: true }),
+          fetch(`/api/purchases/${purchaseId}/returns`).then(r => (r.ok ? r.json() : null)).catch(() => null)
+        ])
         if (!error && data) {
           setPayments(data)
-          setHasFetchedPayments(true)
         }
+        if (retRes && Array.isArray(retRes.returns)) {
+          setReturns(retRes.returns)
+        }
+        setHasFetchedPayments(true)
         setPaymentsLoading(false)
       }
       fetchPayments()
@@ -117,11 +128,19 @@ export function PurchaseDetailModal({ purchase, accounts, onClose, onEdit }: Pur
     if (purchaseId && activeTab === 'stock' && !hasFetchedStock) {
       async function fetchStock() {
         setStockLoading(true)
+        const { data: retRows } = await supabase
+          .from('purchase_returns')
+          .select('id')
+          .eq('purchase_id', purchaseId)
+        const retIds = (retRows || []).map((r: { id: string }) => r.id)
+        const orFilter =
+          retIds.length > 0
+            ? `and(source_type.eq.purchase,source_id.eq.${purchaseId}),and(source_type.eq.purchase_return,source_id.in.(${retIds.join(',')}))`
+            : `and(source_type.eq.purchase,source_id.eq.${purchaseId})`
         const { data, error } = await supabase
           .from('v_stock_moves_ledger')
           .select('id, created_at, reference, type, qty, bucket, origin_location_id, system_stock, in_transit_stock, products ( name )')
-          .eq('source_type', 'purchase')
-          .eq('source_id', purchaseId)
+          .or(orFilter)
           .eq('bucket', 'main')
           .order('created_at', { ascending: false })
         if (!error && data) {
@@ -144,9 +163,10 @@ export function PurchaseDetailModal({ purchase, accounts, onClose, onEdit }: Pur
         setJournalLoading(true)
         setJournalError(null)
         try {
-          const [{ data: payData }, { data: recData }] = await Promise.all([
+          const [{ data: payData }, { data: recData }, { data: retData }] = await Promise.all([
             supabase.from('purchase_payments').select('transaction_id, reversal_transaction_id').eq('purchase_id', purchaseId),
-            supabase.from('purchase_receipts').select('transaction_id, reversal_transaction_id').eq('purchase_id', purchaseId)
+            supabase.from('purchase_receipts').select('transaction_id, reversal_transaction_id').eq('purchase_id', purchaseId),
+            supabase.from('purchase_returns').select('transaction_id, reversal_transaction_id').eq('purchase_id', purchaseId)
           ])
           const txSet = new Set<string>()
           if (txId) txSet.add(txId)
@@ -158,6 +178,10 @@ export function PurchaseDetailModal({ purchase, accounts, onClose, onEdit }: Pur
           recData?.forEach((r: { transaction_id?: string | null; reversal_transaction_id?: string | null }) => {
             if (r.transaction_id) txSet.add(r.transaction_id)
             if (r.reversal_transaction_id) txSet.add(r.reversal_transaction_id)
+          })
+          retData?.forEach((rt: { transaction_id?: string | null; reversal_transaction_id?: string | null }) => {
+            if (rt.transaction_id) txSet.add(rt.transaction_id)
+            if (rt.reversal_transaction_id) txSet.add(rt.reversal_transaction_id)
           })
           const txIds = Array.from(txSet)
 
@@ -229,7 +253,30 @@ export function PurchaseDetailModal({ purchase, accounts, onClose, onEdit }: Pur
   if (!purchase || !mounted) return null
 
   const items = Array.isArray(purchase.items_json) ? purchase.items_json : []
-  const outstandingAmount = Math.max(0, purchase.grand_total - purchase.amount_paid)
+  const outstandingAmount = Math.max(0, purchase.grand_total - purchase.amount_paid - Number(purchase.returned_payable_amount || 0))
+
+  const handleVoidReturn = async (ret: any) => {
+    const reasonInput = prompt(`Batalkan (Void) retur "${ret.return_number}"?\nStok dan jurnal akuntansi akan dibalik secara append-only.\n\nAlasan void (opsional):`, '')
+    if (reasonInput === null) return
+    setVoidingReturnId(ret.id)
+    try {
+      const res = await fetch(`/api/purchase-returns/${ret.id}/void`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ business_id: purchase.business_id, reason: reasonInput.trim() || null })
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok) throw new Error(data?.error || 'Gagal membatalkan retur')
+      setHasFetchedPayments(false)
+      setHasFetchedStock(false)
+      setHasFetchedJournal(false)
+      onReturnVoided?.()
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Gagal membatalkan retur')
+    } finally {
+      setVoidingReturnId(null)
+    }
+  }
   const taxSummary = extractPurchaseTaxSummary(purchase)
 
   const canEdit = Boolean(onEdit) && purchase.document_status !== 'void'
@@ -663,11 +710,58 @@ export function PurchaseDetailModal({ purchase, accounts, onClose, onEdit }: Pur
               <span>Sudah Dibayar</span>
               <span>{formatIDR(purchase.amount_paid)}</span>
             </div>
+            {Number(purchase.returned_payable_amount || 0) > 0 && (
+              <div className="flex justify-between items-center text-[10px] font-bold uppercase text-rose-500">
+                <span>Potongan Retur</span>
+                <span>-{formatIDR(purchase.returned_payable_amount)}</span>
+              </div>
+            )}
             <div className="pt-5 mt-3 border-t-2 border-slate-900 flex justify-between items-center">
               <span className="text-[11px] font-black text-slate-900 uppercase">Sisa Hutang</span>
               <span className="text-xl font-black text-rose-600">{formatIDR(outstandingAmount)}</span>
             </div>
           </div>
+
+          {returns.length > 0 && (
+            <div className="pt-6 border-t border-slate-200 space-y-3">
+              <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em]">Riwayat Retur</h3>
+              <div className="space-y-2">
+                {returns.map((ret: any) => (
+                  <div key={ret.id} className="bg-white border border-slate-200 rounded-sm p-3 text-xs space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-800">{ret.return_number}</span>
+                      <span
+                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded uppercase ${
+                          ret.status === 'void'
+                            ? 'bg-slate-100 text-slate-500'
+                            : 'bg-rose-50 text-rose-700'
+                        }`}
+                      >
+                        {ret.status === 'void' ? 'Void' : 'Posted'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-[11px] text-slate-500">
+                      <span>{formatDisplayDate(ret.return_date, 'short', businessTimezone)}</span>
+                      <span className="font-semibold text-slate-800 tabular-nums">{formatIDR(ret.total)}</span>
+                    </div>
+                    {ret.tax_return_number && (
+                      <div className="text-[10px] text-blue-600">Nota Retur: {ret.tax_return_number}</div>
+                    )}
+                    {ret.status === 'posted' && (
+                      <button
+                        type="button"
+                        disabled={voidingReturnId === ret.id}
+                        onClick={() => handleVoidReturn(ret)}
+                        className="mt-1 text-[11px] font-semibold text-rose-600 hover:underline disabled:opacity-50 cursor-pointer"
+                      >
+                        {voidingReturnId === ret.id ? 'Membatalkan...' : 'Void Retur'}
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
         </div>
       </div>

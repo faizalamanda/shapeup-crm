@@ -75,6 +75,7 @@ export async function getOrCreateDefaultAccounts(
     { code: '102100', name: 'Persediaan Karantina & Retur', type: 'ASSET', business_id: businessId },
     { code: '103000', name: 'Piutang Usaha', type: 'ASSET', business_id: businessId },
     { code: '105100', name: 'Pajak Dibayar di Muka (PPN Masukan / PPh 23)', type: 'ASSET', business_id: businessId },
+    { code: '105200', name: 'Kredit / Uang Muka Pemasok', type: 'ASSET', business_id: businessId },
     { code: '201000', name: 'Hutang Usaha', type: 'LIABILITY', business_id: businessId },
     { code: '201200', name: 'Hutang Pajak (PPN/PPh)', type: 'LIABILITY', business_id: businessId },
     { code: '202000', name: 'Pendapatan Diterima di Muka / Kredit Pelanggan', type: 'LIABILITY', business_id: businessId },

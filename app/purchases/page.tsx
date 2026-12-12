@@ -12,6 +12,7 @@ import { extractPurchaseTaxSummary } from '@/lib/taxEngine'
 import { PurchaseDetailModal } from './components/PurchaseDetailModal'
 import { PaymentSuccessPayload, RecordPaymentModal } from './components/RecordPaymentModal'
 import { ReceiveGoodsModal, ReceiveSuccessPayload } from './components/ReceiveGoodsModal'
+import { ReturnGoodsModal, ReturnSuccessPayload } from './components/ReturnGoodsModal'
 import {
   getCachedPurchaseLookups,
   getCachedPurchasePayments,
@@ -100,6 +101,7 @@ export default function PurchasesPage() {
   const [detailModalPurchase, setDetailModalPurchase] = useState<Purchase | null>(null)
   const [payPurchase, setPayPurchase] = useState<Purchase | null>(null)
   const [receivePurchase, setReceivePurchase] = useState<Purchase | null>(null)
+  const [returnPurchase, setReturnPurchase] = useState<Purchase | null>(null)
   const [selectedPayments, setSelectedPayments] = useState<PurchasePaymentCacheRow[]>([])
   const [paymentsLoading, setPaymentsLoading] = useState(false)
   const [paymentRefreshKey, setPaymentRefreshKey] = useState(0)
@@ -305,6 +307,46 @@ export default function PurchasesPage() {
       if (updatedItem) upsertPurchaseInCache(activeBizId, updatedItem, true)
     }
     setPaymentRefreshKey(k => k + 1)
+  }
+
+  const handleInjectReturned = (res: ReturnSuccessPayload) => {
+    let updatedItem: Purchase | null = null
+    let wasOverdue = false
+    let prevRem = 0
+    setPurchases(prev =>
+      prev.map(item => {
+        if (item.id !== res.purchaseId) return item
+        prevRem = getPurchaseBalance(item)
+        wasOverdue = Boolean(item.due_date && item.due_date < today && prevRem > 0)
+        const nextBalance = Math.max(0, prevRem - res.payable_reduced_amount)
+        updatedItem = {
+          ...item,
+          returned_payable_amount: Number(item.returned_payable_amount || 0) + res.payable_reduced_amount,
+          returned_total_amount: Number(item.returned_total_amount || 0) + res.total,
+          payment_status: res.payment_status,
+          gl_payable_balance: nextBalance
+        }
+        return updatedItem
+      })
+    )
+    if (res.payable_reduced_amount > 0) {
+      setSummary(prev => {
+        if (!prev) return prev
+        const delta = Math.min(prevRem, res.payable_reduced_amount)
+        const next: PurchaseSummary = {
+          ...prev,
+          totalPayable: Math.max(0, prev.totalPayable - delta),
+          overdueAmount: wasOverdue ? Math.max(0, prev.overdueAmount - delta) : prev.overdueAmount,
+          overdueCount: wasOverdue && res.payment_status === 'paid' ? Math.max(0, prev.overdueCount - 1) : prev.overdueCount
+        }
+        if (activeBizId) setCachedPurchaseSummary(activeBizId, next)
+        return next
+      })
+    }
+    if (activeBizId) {
+      invalidateAccountingReportCache(activeBizId)
+      if (updatedItem) upsertPurchaseInCache(activeBizId, updatedItem, true)
+    }
   }
 
   const selected = useMemo(() => purchases.find(p => p.id === selectedId) || null, [purchases, selectedId])
@@ -618,6 +660,7 @@ export default function PurchasesPage() {
               onEdit={() => router.push(`/purchases/${selected.id}/edit`)}
               onReceive={() => setReceivePurchase(selected)}
               onPay={() => setPayPurchase(selected)}
+              onReturn={() => setReturnPurchase(selected)}
               onDuplicate={() => handleDuplicate(selected)}
               onDelete={() => handleDeleteOrVoid(selected)}
               onOpenFull={() => setDetailModalPurchase(selected)}
@@ -652,6 +695,7 @@ export default function PurchasesPage() {
             }}
             onReceive={() => setReceivePurchase(selected)}
             onPay={() => setPayPurchase(selected)}
+            onReturn={() => setReturnPurchase(selected)}
             onDuplicate={() => handleDuplicate(selected)}
             onDelete={() => handleDeleteOrVoid(selected)}
             onOpenFull={() => setDetailModalPurchase(selected)}
@@ -679,12 +723,26 @@ export default function PurchasesPage() {
         onPaid={handleInjectPaid}
       />
 
+      <ReturnGoodsModal
+        isOpen={Boolean(returnPurchase)}
+        purchase={returnPurchase}
+        accounts={accounts}
+        businessId={activeBizId}
+        today={today}
+        onClose={() => setReturnPurchase(null)}
+        onReturned={handleInjectReturned}
+      />
+
       {detailModalPurchase && (
         <PurchaseDetailModal
           purchase={detailModalPurchase}
           accounts={accounts}
           onClose={() => setDetailModalPurchase(null)}
           onEdit={(p: Purchase) => router.push(`/purchases/${p.id}/edit`)}
+          onReturnVoided={() => {
+            if (activeBizId) invalidateAccountingReportCache(activeBizId)
+            fetchPurchases({ silent: true })
+          }}
         />
       )}
     </PageLayout>
@@ -713,6 +771,7 @@ type PaneProps = {
   onEdit: () => void
   onReceive: () => void
   onPay: () => void
+  onReturn: () => void
   onDuplicate: () => void
   onDelete: () => void
   onOpenFull: () => void
@@ -730,6 +789,7 @@ function PurchaseDetailPane({
   onEdit,
   onReceive,
   onPay,
+  onReturn,
   onDuplicate,
   onDelete,
   onOpenFull,
@@ -764,6 +824,7 @@ function PurchaseDetailPane({
   const canEdit = !isVoid
   const canReceive = !isDraft && !isVoid && p.receipt_status !== 'full'
   const canPay = !isDraft && !isVoid && p.payment_status !== 'paid'
+  const canReturn = !isDraft && !isVoid && p.receipt_status !== 'none'
 
   return (
     <section className={`bg-[#f3f4f6] ${inModal ? 'min-h-full' : 'border border-slate-200 rounded-lg overflow-hidden sticky top-[68px] z-20 min-w-0'}`}>
@@ -787,6 +848,11 @@ function PurchaseDetailPane({
           {canPay && (
             <button onClick={onPay} className={`${btn} text-white bg-blue-600 border-blue-600 hover:bg-blue-700`}>
               Catat Pembayaran
+            </button>
+          )}
+          {canReturn && (
+            <button onClick={onReturn} className={`${btn} text-rose-700 bg-rose-50 border-rose-200 hover:bg-rose-100`}>
+              Retur Barang
             </button>
           )}
           <button onClick={onDuplicate} className={`${btn} text-slate-700 bg-white border-slate-200 hover:bg-slate-50`}>

@@ -282,7 +282,7 @@ export async function GET(req: NextRequest) {
           for (const p of purchasesRes.data || []) {
             const remaining = purchaseGlMap.has(p.id)
               ? purchaseGlMap.get(p.id)!
-              : Math.max(0, Number(p.grand_total || 0) - Number(p.amount_paid || 0))
+              : Math.max(0, Number(p.grand_total || 0) - Number(p.amount_paid || 0) - Number((p as { returned_payable_amount?: number }).returned_payable_amount || 0))
             accumulateAp(remaining, p.due_date ? String(p.due_date).slice(0, 10) : null, 'purchase')
           }
 

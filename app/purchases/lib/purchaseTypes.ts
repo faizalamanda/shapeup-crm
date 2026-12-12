@@ -26,7 +26,43 @@ export type PurchaseItemRow = {
   quantity: number
   unit_price: number
   qty_received: number
+  qty_returned?: number
   is_physical: boolean
+}
+
+export type PurchaseReturnItem = {
+  id: string
+  purchase_item_id: string
+  product_id: string | null
+  variant_id: string | null
+  description: string
+  is_physical: boolean
+  quantity: number
+  unit_cost: number
+  tax_amount: number
+  line_total: number
+}
+
+export type PurchaseReturn = {
+  id: string
+  purchase_id: string
+  return_number: string
+  tax_return_number?: string | null
+  return_date: string
+  status: 'posted' | 'void'
+  settlement_method: 'reduce_payable' | 'cash_refund' | 'supplier_credit'
+  include_tax: boolean
+  subtotal: number
+  tax_amount: number
+  total: number
+  payable_reduced_amount: number
+  cash_refund_amount: number
+  supplier_credit_amount: number
+  reason?: string | null
+  notes?: string | null
+  voided_at?: string | null
+  void_reason?: string | null
+  purchase_return_items?: PurchaseReturnItem[]
 }
 
 export type Purchase = {
@@ -45,6 +81,8 @@ export type Purchase = {
   other_fees: number
   grand_total: number
   amount_paid: number
+  returned_payable_amount?: number
+  returned_total_amount?: number
   /** Single Source of Truth balance from GL COA 201000 (v_purchase_ledger_balances) */
   gl_payable_balance?: number
   document_status?: DocumentStatus
@@ -52,6 +90,7 @@ export type Purchase = {
   payment_status: 'unpaid' | 'partial' | 'paid'
   items_json: PurchaseItem[]
   purchase_items?: PurchaseItemRow[]
+  purchase_returns?: PurchaseReturn[]
   attachment_url: string | null
   tax_mode?: TaxMode | null
   tax_creditable?: boolean | null
@@ -101,12 +140,14 @@ export const formatIDR = (val: number) =>
   )
 
 /** Recognized payable balance: GL 201000 Single Source of Truth with safe fallback. */
-export function getPurchaseBalance(p: Pick<Purchase, 'gl_payable_balance' | 'document_status' | 'grand_total' | 'amount_paid'>): number {
+export function getPurchaseBalance(
+  p: Pick<Purchase, 'gl_payable_balance' | 'document_status' | 'grand_total' | 'amount_paid' | 'returned_payable_amount'>
+): number {
   if (p.document_status === 'draft' || p.document_status === 'void') return 0
   if (typeof p.gl_payable_balance === 'number' && Number.isFinite(p.gl_payable_balance)) {
     return Math.max(0, p.gl_payable_balance)
   }
-  return Math.max(0, p.grand_total - p.amount_paid)
+  return Math.max(0, p.grand_total - p.amount_paid - Number(p.returned_payable_amount || 0))
 }
 
 /** Adds days to a YYYY-MM-DD string using pure calendar math (no timezone shift). */

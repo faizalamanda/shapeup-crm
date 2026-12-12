@@ -46,7 +46,7 @@ Setiap modul lain (AP Aging di `app/api/accounting/reports/route.ts`, Kontak Pem
 
 ## 5. Daftar COA Standar (Wajib Dirujuk Sebelum Menambah Akun Baru)
 Agar tidak terjadi bentrok kode akun (seperti `102100` milik RMA vs `102200` milik Pembelian), berikut daftar lengkap COA default (`seed_default_coa_for_business` + `lib/coa.ts`):
-- **ASSET (`100000–199999`):** `101000` Kas POS (Tunai), `101100` Rekening Bank Utama, `101200` Bank / QRIS POS, `101300` Kas Kecil / Petty Cash, `102000` Persediaan Barang Dagangan, `102100` Persediaan Karantina & Retur (RMA), `102200` Persediaan Dalam Perjalanan (Pembelian `ordered`), `103000` Piutang Usaha, `105000` Beban Dibayar di Muka, `105100` Pajak Dibayar di Muka (PPN Masukan / PPh 23), `120000` Peralatan & Inventaris Kantor, `129000` Akumulasi Penyusutan Aset Tetap.
+- **ASSET (`100000–199999`):** `101000` Kas POS (Tunai), `101100` Rekening Bank Utama, `101200` Bank / QRIS POS, `101300` Kas Kecil / Petty Cash, `102000` Persediaan Barang Dagangan, `102100` Persediaan Karantina & Retur (RMA), `102200` Persediaan Dalam Perjalanan (Pembelian `ordered`), `103000` Piutang Usaha, `105000` Beban Dibayar di Muka, `105100` Pajak Dibayar di Muka (PPN Masukan / PPh 23), `105200` Kredit / Uang Muka Pemasok, `120000` Peralatan & Inventaris Kantor, `129000` Akumulasi Penyusutan Aset Tetap.
 - **LIABILITY (`200000–299999`):** `201000` Hutang Usaha, `201100` Hutang Gaji & Upah, `201200` Hutang Pajak (PPN/PPh), `202000` Pendapatan Diterima di Muka, `210000` Hutang Bank / Pinjaman Usaha.
 - **EQUITY (`300000–399999`):** `301000` Modal Pemilik, `302000` Prive / Penarikan Pemilik, `303000` Laba Ditahan.
 - **REVENUE (`400000–499999`):** `401000` Pendapatan Penjualan POS, `401100` Potongan & Retur Penjualan, `402000` Pendapatan Ongkir, `403000` Pendapatan Lain-lain & Biaya Admin.
@@ -66,3 +66,14 @@ Agar tidak terjadi bentrok kode akun (seperti `102100` milik RMA vs `102200` mil
   - Klik baris pada mobile/tablet (`< 1024px`) membuka `PurchaseDetailPane` dalam `FullScreenModal` (bukan langsung `PurchaseDetailModal`), menjaga konsistensi toolbar aksi dan navigasi Back LIFO; `PurchaseDetailModal` diakses lewat tombol `Jurnal & Riwayat`.
   - Split View desktop memakai `sticky top-[68px] z-20` agar header tombol aksi tetap berada di bawah topbar global (`52px`) saat scroll.
   - `PurchaseDetailPane` menampilkan kolom `Diskon` & pajak item, `DPP` + rincian pajak per baris (`extractPurchaseTaxSummary`), serta riwayat pembayaran `purchase_payments` (inline Odoo-style + kartu tabel Zoho-style). Lihat `.agents/knowledge/purchase-lifecycle-and-split-view.md`.
+
+## 7. Retur Pembelian & Kredit Pemasok (12 Des 2026)
+- **Migrasi & Skema (`20261212100000_purchase_returns_and_supplier_credits.sql`):**
+  - Tabel `purchase_returns`, `purchase_return_items`, `supplier_credits` (PK `(business_id, contact_id)`), dan `supplier_credit_ledger` dengan RLS union owner/staff.
+  - Kolom `purchase_items.qty_returned`, `purchases.returned_payable_amount`, `purchases.returned_total_amount`, `purchase_payments.is_supplier_credit`.
+  - `v_purchase_ledger_balances` mencakup transaksi retur (`transaction_id` & `reversal_transaction_id`), `get_ap_ar_summary` memperhitungkan `returned_payable_amount`, dan `void_purchase_v1` memblokir void bila masih ada retur aktif.
+- **Modul Terpusat & ACID RPC:**
+  - `preparePurchaseReturnLedgerData()` di `lib/purchaseReturnLedger.ts` menghitung DPP proporsional, Nota Retur PPN (`105100`, opsional via toggle `include_tax`), selisih WAC (`502000`), dan alokasi penyelesaian (`reduce_payable` / `cash_refund` / `supplier_credit` ke `105200`).
+  - Mutasi stok langsung keluar dari gudang utama via `stock_moves` (`type = 'delivery'`, `qty > 0`, `bucket = 'main'`, `source_type = 'purchase_return'`).
+  - Penebusan kredit pemasok via `redeem_supplier_credit_v1` (`Dr 201000 / Cr 105200` dengan `FOR UPDATE` row lock) dari `RecordPaymentModal` → `POST /api/purchases/[id]/pay`.
+  - Void retur bersifat append-only via `void_purchase_return_v1` (`POST /api/purchase-returns/[id]/void`).

@@ -31,29 +31,60 @@ export async function POST(
       write_off_amount = 0,
       write_off_account_id,
       notes,
-      attachment_url
+      attachment_url,
+      use_supplier_credit = false,
+      contact_id
     } = body
 
-    if (amount === undefined || !isUuid(payment_method_account_id) || typeof date !== 'string' || !date) {
+    const isCreditRedeem = Boolean(use_supplier_credit)
+    if (amount === undefined || (!isCreditRedeem && !isUuid(payment_method_account_id)) || typeof date !== 'string' || !date) {
       return NextResponse.json({ error: 'Field wajib belum lengkap' }, { status: 400 })
     }
 
     const numAmount = Math.round(Number(amount) || 0)
-    const numWriteOff = Math.round(Number(write_off_amount) || 0)
+    const numWriteOff = isCreditRedeem ? 0 : Math.round(Number(write_off_amount) || 0)
 
     if (!Number.isFinite(numAmount) || numAmount <= 0) {
       return NextResponse.json({ error: 'Nominal pembayaran tidak valid' }, { status: 400 })
-    }
-
-    const writeOffAccountId = isUuid(write_off_account_id) ? write_off_account_id : null
-    if (numWriteOff !== 0 && !writeOffAccountId) {
-      return NextResponse.json({ error: 'Akun write-off wajib dipilih jika ada selisih' }, { status: 400 })
     }
 
     const accountMap = await ensureExpenseAccounts(businessId, supabase)
     const accHutang = accountMap['201000']
     if (!accHutang) {
       return NextResponse.json({ error: 'Akun Hutang Usaha (201000) tidak ditemukan' }, { status: 500 })
+    }
+
+    if (isCreditRedeem) {
+      const accSupplierCredit = accountMap['105200'] || accHutang
+      const creditJournalLines = [
+        { account_id: accHutang, debit: numAmount, credit: 0 },
+        { account_id: accSupplierCredit, debit: 0, credit: numAmount }
+      ]
+      const creditCheck = validateBalancedJournalLines(creditJournalLines)
+      if (!creditCheck.balanced) {
+        return NextResponse.json({ error: `Jurnal kredit tidak seimbang (selisih Rp ${creditCheck.diff})` }, { status: 400 })
+      }
+      const { data: creditRes, error: creditErr } = await supabase.rpc('redeem_supplier_credit_v1', {
+        payload: {
+          business_id: businessId,
+          purchase_id: id,
+          contact_id: isUuid(contact_id) ? contact_id : null,
+          amount: numAmount,
+          date,
+          credit_account_id: accSupplierCredit,
+          notes: typeof notes === 'string' && notes.trim() ? notes.trim() : null,
+          journal_lines: creditJournalLines
+        }
+      })
+      if (creditErr) {
+        return NextResponse.json({ error: creditErr.message }, { status: 400 })
+      }
+      return NextResponse.json(creditRes)
+    }
+
+    const writeOffAccountId = isUuid(write_off_account_id) ? write_off_account_id : null
+    if (numWriteOff !== 0 && !writeOffAccountId) {
+      return NextResponse.json({ error: 'Akun write-off wajib dipilih jika ada selisih' }, { status: 400 })
     }
 
     const totalDebtCleared = numAmount + numWriteOff

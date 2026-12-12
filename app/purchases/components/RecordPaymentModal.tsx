@@ -33,6 +33,9 @@ export function RecordPaymentModal({ isOpen, purchase, accounts, businessId, tod
   const [writeOff, setWriteOff] = useState('0')
   const [writeOffAccountId, setWriteOffAccountId] = useState('')
   const [notes, setNotes] = useState('')
+  const [supplierCreditBal, setSupplierCreditBal] = useState(0)
+  const [creditContactId, setCreditContactId] = useState<string | null>(null)
+  const [useSupplierCredit, setUseSupplierCredit] = useState(false)
   const [loading, setLoading] = useState(false)
   const [successInfo, setSuccessInfo] = useState<PaymentSuccessPayload | null>(null)
   const [mounted, setMounted] = useState(false)
@@ -51,7 +54,19 @@ export function RecordPaymentModal({ isOpen, purchase, accounts, businessId, tod
       setWriteOff('0')
       setWriteOffAccountId('')
       setNotes('')
+      setUseSupplierCredit(false)
+      setSupplierCreditBal(0)
+      setCreditContactId(null)
       setSuccessInfo(null)
+      if (purchase.supplier_id) {
+        fetch(`/api/suppliers/credit?supplier_id=${encodeURIComponent(purchase.supplier_id)}`)
+          .then(r => (r.ok ? r.json() : null))
+          .then(d => {
+            setSupplierCreditBal(Number(d?.balance || 0))
+            setCreditContactId(d?.contact_id || null)
+          })
+          .catch(() => {})
+      }
     }
     prevIsOpenRef.current = isOpen
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -66,9 +81,12 @@ export function RecordPaymentModal({ isOpen, purchase, accounts, businessId, tod
     e.preventDefault()
     if (isSubmittingRef.current) return
     const amt = parseFloat(amount) || 0
-    const wo = parseFloat(writeOff) || 0
+    const wo = useSupplierCredit ? 0 : parseFloat(writeOff) || 0
     if (amt <= 0) return alert('Nominal pembayaran harus lebih dari 0!')
-    if (!accountId) return alert('Pilih Kas/Bank untuk pembayaran!')
+    if (!useSupplierCredit && !accountId) return alert('Pilih Kas/Bank untuk pembayaran!')
+    if (useSupplierCredit && amt > supplierCreditBal) {
+      return alert(`Nominal melebihi saldo kredit pemasok (${formatIDR(supplierCreditBal)})!`)
+    }
     if (wo !== 0 && !writeOffAccountId) return alert('Pilih akun write-off jika ada selisih!')
 
     isSubmittingRef.current = true
@@ -80,11 +98,13 @@ export function RecordPaymentModal({ isOpen, purchase, accounts, businessId, tod
         body: JSON.stringify({
           business_id: businessId || undefined,
           amount: amt,
-          payment_method_account_id: accountId,
+          payment_method_account_id: useSupplierCredit ? null : accountId,
           date,
           write_off_amount: wo,
           write_off_account_id: writeOffAccountId || null,
-          notes: notes.trim() || null
+          notes: notes.trim() || null,
+          use_supplier_credit: useSupplierCredit,
+          contact_id: creditContactId
         })
       })
       const data = await res.json().catch(() => null)
@@ -96,7 +116,11 @@ export function RecordPaymentModal({ isOpen, purchase, accounts, businessId, tod
         paidCash: amt,
         writeOff: wo,
         amount_paid: Number(data?.amount_paid ?? purchase.amount_paid + amt + wo),
-        payment_status: data?.payment_status || (purchase.amount_paid + amt + wo >= purchase.grand_total - 0.01 ? 'paid' : 'partial')
+        payment_status:
+          data?.payment_status ||
+          (purchase.amount_paid + amt + wo + Number(purchase.returned_payable_amount || 0) >= purchase.grand_total - 0.01
+            ? 'paid'
+            : 'partial')
       }
       // Inject directly into parent UI & cache immediately (0ms, no reload)
       onPaid(payload)
@@ -162,6 +186,34 @@ export function RecordPaymentModal({ isOpen, purchase, accounts, businessId, tod
               </div>
             </div>
 
+            {supplierCreditBal > 0 && (
+              <label className="flex items-start gap-2.5 p-3 rounded-md border border-emerald-200 bg-emerald-50/60 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={useSupplierCredit}
+                  onChange={e => {
+                    const checked = e.target.checked
+                    setUseSupplierCredit(checked)
+                    if (checked) {
+                      setAmount(String(Math.min(remaining, supplierCreditBal)))
+                      setWriteOff('0')
+                    } else {
+                      setAmount(String(remaining))
+                    }
+                  }}
+                  className="mt-0.5 rounded border-emerald-400 text-emerald-600"
+                />
+                <div className="text-xs">
+                  <div className="font-semibold text-emerald-800">
+                    Potong dari Kredit Pemasok (Saldo: {formatIDR(supplierCreditBal)})
+                  </div>
+                  <div className="text-[11px] text-emerald-700 mt-0.5">
+                    Pakai saldo kredit hasil retur sebelumnya tanpa mengeluarkan kas/bank.
+                  </div>
+                </div>
+              </label>
+            )}
+
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className={labelCls}>Tanggal *</label>
@@ -169,8 +221,14 @@ export function RecordPaymentModal({ isOpen, purchase, accounts, businessId, tod
               </div>
               <div>
                 <label className={labelCls}>Kas/Bank *</label>
-                <select required className={inputCls} value={accountId} onChange={e => setAccountId(e.target.value)}>
-                  <option value="">-- Pilih --</option>
+                <select
+                  required={!useSupplierCredit}
+                  disabled={useSupplierCredit}
+                  className={inputCls + ' disabled:bg-slate-100 disabled:text-slate-400'}
+                  value={accountId}
+                  onChange={e => setAccountId(e.target.value)}
+                >
+                  <option value="">{useSupplierCredit ? 'Kredit Pemasok (105200)' : '-- Pilih --'}</option>
                   {paymentAccounts.map(a => (
                     <option key={a.id} value={a.id}>
                       {a.name}
@@ -184,7 +242,7 @@ export function RecordPaymentModal({ isOpen, purchase, accounts, businessId, tod
                   type="number"
                   required
                   min="1"
-                  max={remaining}
+                  max={useSupplierCredit ? Math.min(remaining, supplierCreditBal) : remaining}
                   className={inputCls + ' text-right tabular-nums'}
                   value={amount}
                   onFocus={e => e.currentTarget.select()}
@@ -195,7 +253,8 @@ export function RecordPaymentModal({ isOpen, purchase, accounts, businessId, tod
                 <label className={labelCls}>Selisih / Write-off (+/-)</label>
                 <input
                   type="number"
-                  className={inputCls + ' text-right tabular-nums'}
+                  disabled={useSupplierCredit}
+                  className={inputCls + ' text-right tabular-nums disabled:bg-slate-100'}
                   value={writeOff}
                   onFocus={e => e.currentTarget.select()}
                   onChange={e => setWriteOff(e.target.value)}

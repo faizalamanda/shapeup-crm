@@ -22,11 +22,11 @@ async function resolveRetryPurchaseNumber(
 async function computePurchaseSummary(supabase: SupabaseClient, businessId: string, today: string) {
   const monthStart = `${today.slice(0, 7)}-01`
   const [openRows, glRes, payRows] = await Promise.all([
-    fetchAllSupabaseRows<{ id: string; grand_total: number; amount_paid: number; due_date: string | null }>(
+    fetchAllSupabaseRows<{ id: string; grand_total: number; amount_paid: number; returned_payable_amount?: number; due_date: string | null }>(
       (from, to) =>
         supabase
           .from('purchases')
-          .select('id, grand_total, amount_paid, due_date')
+          .select('id, grand_total, amount_paid, returned_payable_amount, due_date')
           .eq('business_id', businessId)
           .eq('document_status', 'ordered')
           .neq('payment_status', 'paid')
@@ -61,7 +61,7 @@ async function computePurchaseSummary(supabase: SupabaseClient, businessId: stri
     .slice(0, 10)
   const summary = { totalPayable: 0, overdueAmount: 0, overdueCount: 0, dueSoonAmount: 0, dueSoonCount: 0, paidThisMonth: 0 }
   for (const r of openRows) {
-    const remaining = glMap.has(r.id) ? glMap.get(r.id)! : Math.max(0, Number(r.grand_total || 0) - Number(r.amount_paid || 0))
+    const remaining = glMap.has(r.id) ? glMap.get(r.id)! : Math.max(0, Number(r.grand_total || 0) - Number(r.amount_paid || 0) - Number(r.returned_payable_amount || 0))
     summary.totalPayable += remaining
     if (remaining > 0 && r.due_date && r.due_date < today) {
       summary.overdueAmount += remaining
@@ -110,7 +110,8 @@ export async function GET(req: Request) {
             *,
             suppliers(id, name),
             purchase_items(*),
-            purchase_receipts(*, purchase_receipt_items(*))
+            purchase_receipts(*, purchase_receipt_items(*)),
+            purchase_returns(*, purchase_return_items(*))
           `)
           .eq('business_id', businessId)
           .eq('id', id)

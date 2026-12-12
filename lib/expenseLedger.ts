@@ -25,12 +25,13 @@ export async function ensureExpenseAccounts(
   supabase: SupabaseClient
 ): Promise<Record<string, string>> {
   let accountMap = expenseAccountCache[businessId]
-  if (accountMap && accountMap['105100'] && accountMap['201200'] && accountMap['102200']) {
+  if (accountMap && accountMap['105100'] && accountMap['105200'] && accountMap['201200'] && accountMap['102200']) {
     return accountMap
   }
 
   const defaultAccounts = [
     { code: '105100', name: 'Pajak Dibayar di Muka (PPN Masukan / PPh 23)', type: 'ASSET', sub_type: 'current_assets', business_id: businessId },
+    { code: '105200', name: 'Kredit / Uang Muka Pemasok', type: 'ASSET', sub_type: 'current_assets', business_id: businessId },
     { code: '201000', name: 'Hutang Usaha', type: 'LIABILITY', sub_type: 'payable', business_id: businessId },
     { code: '201100', name: 'Hutang Gaji & Upah', type: 'LIABILITY', sub_type: 'payable', business_id: businessId },
     { code: '201200', name: 'Hutang Pajak (PPN/PPh)', type: 'LIABILITY', sub_type: 'current_liabilities', business_id: businessId },
