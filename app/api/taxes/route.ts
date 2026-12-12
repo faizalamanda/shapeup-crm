@@ -22,7 +22,7 @@ export async function GET(req: Request) {
       getOrSeedBusinessTaxes(businessId, supabaseAdmin),
       supabaseAdmin
         .from('businesses')
-        .select('country_code')
+        .select('country_code, is_pkp, default_tax_inclusive')
         .eq('id', businessId)
         .maybeSingle(),
       includeAccounts
@@ -38,6 +38,8 @@ export async function GET(req: Request) {
     return NextResponse.json({
       success: true,
       country_code: String(bizRes?.data?.country_code || 'ID').toUpperCase(),
+      is_pkp: Boolean(bizRes?.data?.is_pkp),
+      default_tax_inclusive: Boolean(bizRes?.data?.default_tax_inclusive),
       taxes,
       ...(includeAccounts ? { tax_accounts: accountsRes?.data || [] } : {})
     })
@@ -265,6 +267,25 @@ export async function PATCH(req: Request) {
       invalidateBusinessTaxesCache(businessId)
       const taxes = await getOrSeedBusinessTaxes(businessId, supabaseAdmin)
       return NextResponse.json({ success: true, country_code: countryCode, taxes })
+    }
+
+    if (body?.action === 'update_settings') {
+      const updates: Record<string, boolean> = {}
+      if (body.is_pkp !== undefined) updates.is_pkp = Boolean(body.is_pkp)
+      if (body.default_tax_inclusive !== undefined) {
+        updates.default_tax_inclusive = Boolean(body.default_tax_inclusive)
+      }
+      if (Object.keys(updates).length === 0) {
+        return NextResponse.json({ error: 'Tidak ada pengaturan yang diubah' }, { status: 400 })
+      }
+      const { error: updErr } = await supabaseAdmin
+        .from('businesses')
+        .update(updates)
+        .eq('id', businessId)
+      if (updErr) throw updErr
+
+      invalidateBusinessTaxesCache(businessId)
+      return NextResponse.json({ success: true, ...updates })
     }
 
     return NextResponse.json({ error: 'Aksi tidak dikenali' }, { status: 400 })

@@ -12,7 +12,6 @@ import QuickAddSupplierModal from '@/components/QuickAddSupplierModal'
 import ProductModal, { SavedProductResult } from '@/components/ProductModal'
 import { useModalBackHandler } from '@/hooks/useModalBackHandler'
 import { useUserContext } from '@/components/UserContext'
-import { PurchaseTaxControls } from '@/components/PurchaseTaxControls'
 import { BusinessTaxRate, calculatePurchaseTaxes, extractPurchaseTaxSummary, TaxMode } from '@/lib/taxEngine'
 import { getLocalDateString } from '@/lib/timeUtils'
 import { invalidateAccountingReportCache } from '../../accounting/utils'
@@ -94,8 +93,7 @@ export function PurchaseForm({ purchaseId }: Props) {
   const [attachmentUrl, setAttachmentUrl] = useState('')
   const [taxIds, setTaxIds] = useState<string[]>([])
   const [taxMode, setTaxMode] = useState<TaxMode>('exclusive')
-  const [taxCreditable, setTaxCreditable] = useState(true)
-  const [showTaxInput, setShowTaxInput] = useState(false)
+  const [taxCreditable, setTaxCreditable] = useState(false)
   const [openTaxPickerRow, setOpenTaxPickerRow] = useState<number | null>(null)
 
   const [uploadProgress, setUploadProgress] = useState('')
@@ -136,8 +134,7 @@ export function PurchaseForm({ purchaseId }: Props) {
     setAttachmentUrl('')
     setTaxIds([])
     setTaxMode('exclusive')
-    setTaxCreditable(true)
-    setShowTaxInput(false)
+    setTaxCreditable(false)
     setUploadProgress('')
   }, [todayStr])
 
@@ -168,7 +165,6 @@ export function PurchaseForm({ purchaseId }: Props) {
         setTaxIds(loadedTaxIds)
         setTaxMode(taxSum.isInclusive ? 'inclusive' : 'exclusive')
         setTaxCreditable(taxSum.isCreditable)
-        if (loadedTaxIds.length > 0) setShowTaxInput(true)
       }
     } catch {
       /* ignore malformed duplicate payload */
@@ -215,7 +211,6 @@ export function PurchaseForm({ purchaseId }: Props) {
         setTaxIds(loadedTaxIds)
         setTaxMode(taxSum.isInclusive ? 'inclusive' : 'exclusive')
         setTaxCreditable(taxSum.isCreditable)
-        if (loadedTaxIds.length > 0) setShowTaxInput(true)
         if (p.document_status === 'void') {
           setLockedReason('Pembelian ini sudah di-void dan tidak dapat diubah.')
         }
@@ -263,6 +258,12 @@ export function PurchaseForm({ purchaseId }: Props) {
         if (prodData) setProducts(prodData)
         if (accRes.data) setAccounts(nextAccounts)
         if (taxRes?.taxes && Array.isArray(taxRes.taxes)) setAvailableTaxes(nextTaxes)
+        if (!isEdit && taxRes) {
+          if (typeof taxRes.is_pkp === 'boolean') setTaxCreditable(taxRes.is_pkp)
+          if (typeof taxRes.default_tax_inclusive === 'boolean') {
+            setTaxMode(taxRes.default_tax_inclusive ? 'inclusive' : 'exclusive')
+          }
+        }
         setCachedPurchaseLookups(activeBizId, { suppliers: nextSuppliers, accounts: nextAccounts, taxes: nextTaxes })
       } catch (err) {
         console.error('Error fetching purchase lookups:', err)
@@ -324,11 +325,6 @@ export function PurchaseForm({ purchaseId }: Props) {
 
   const subtotal = useMemo(
     () => items.reduce((s, i) => s + Math.max(0, Math.round(i.quantity * i.price) - Math.round(i.discount || 0)), 0),
-    [items]
-  )
-
-  const hasAnyRowTax = useMemo(
-    () => items.some(i => Array.isArray(i.tax_ids) && i.tax_ids.length > 0),
     [items]
   )
 
@@ -1039,15 +1035,6 @@ export function PurchaseForm({ purchaseId }: Props) {
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-600">Ringkasan Tagihan</span>
                 {!financialDisabled && (
                   <div className="flex flex-wrap items-center justify-end gap-1.5">
-                    {activeBizId && !showTaxInput && (
-                      <button
-                        type="button"
-                        onClick={() => setShowTaxInput(true)}
-                        className="px-2.5 py-1 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold transition-colors cursor-pointer"
-                      >
-                        + Pajak
-                      </button>
-                    )}
                     {!showDiscountInput && (
                       <button
                         type="button"
@@ -1137,41 +1124,18 @@ export function PurchaseForm({ purchaseId }: Props) {
                   </div>
                 )}
 
-                {activeBizId && !financialDisabled && (showTaxInput || hasAnyRowTax) && (
-                  <div className="pt-2.5 border-t border-slate-100 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Pengaturan Pajak Pembelian</span>
-                      {!hasAnyRowTax && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setTaxIds([])
-                            setTaxMode('exclusive')
-                            setShowTaxInput(false)
-                          }}
-                          className="text-slate-400 hover:text-red-500 text-sm px-1 cursor-pointer"
-                          title="Sembunyikan pengaturan pajak"
-                        >
-                          ✕
-                        </button>
-                      )}
+                {taxCalc.taxLines.length > 0 && (() => {
+                  const primaryDpp =
+                    taxCalc.taxLines.find(tl => tl.tax_type === 'sales_tax')?.taxable_amount ??
+                    taxCalc.taxLines[0]?.taxable_amount ??
+                    taxCalc.dppAmount
+                  return (
+                    <div className="flex justify-between text-xs text-slate-500 pt-2 border-t border-slate-100">
+                      <span>DPP (Dasar Pengenaan Pajak)</span>
+                      <span className="font-medium text-slate-700">{formatIDR(primaryDpp)}</span>
                     </div>
-                    <PurchaseTaxControls
-                      businessId={activeBizId}
-                      availableTaxes={availableTaxes}
-                      selectedTaxIds={taxIds}
-                      taxMode={taxMode}
-                      taxCreditable={taxCreditable}
-                      taxCalc={taxCalc}
-                      contextLabel="Pembelian"
-                      defaultExpanded
-                      onChangeSelectedTaxIds={setTaxIds}
-                      onChangeTaxMode={setTaxMode}
-                      onChangeTaxCreditable={setTaxCreditable}
-                      onTaxCreated={t => setAvailableTaxes(prev => [...prev, t])}
-                    />
-                  </div>
-                )}
+                  )
+                })()}
 
                 {taxCalc.taxLines.map((tl, i) => (
                   <div key={`${tl.tax_id || tl.name}-${i}`} className={`flex justify-between text-xs ${tl.tax_type === 'withholding_tax' ? 'text-amber-600' : 'text-slate-600'}`}>

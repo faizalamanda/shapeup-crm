@@ -8,6 +8,10 @@
 --   2. Backfill existing rows safely and idempotently so existing businesses
 --      retain exact accounting behavior (Sales: 201200/105100; Purchase: 105100/201200).
 
+ALTER TABLE public.businesses
+  ADD COLUMN IF NOT EXISTS is_pkp boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS default_tax_inclusive boolean NOT NULL DEFAULT false;
+
 ALTER TABLE public.business_taxes
   ADD COLUMN IF NOT EXISTS sales_account_id uuid NULL REFERENCES public.accounts(id) ON DELETE SET NULL,
   ADD COLUMN IF NOT EXISTS purchase_account_id uuid NULL REFERENCES public.accounts(id) ON DELETE SET NULL,
@@ -23,7 +27,11 @@ BEGIN
     WHERE conname = 'business_taxes_dpp_ratio_check'
       AND conrelid = 'public.business_taxes'::regclass
   ) THEN
-    ALTER TABLE public.business_taxes
+    ALTER TABLE public.businesses
+  ADD COLUMN IF NOT EXISTS is_pkp boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS default_tax_inclusive boolean NOT NULL DEFAULT false;
+
+ALTER TABLE public.business_taxes
       ADD CONSTRAINT business_taxes_dpp_ratio_check
       CHECK (dpp_ratio > 0 AND dpp_ratio <= 1);
   END IF;
@@ -37,7 +45,11 @@ BEGIN
     WHERE conname = 'business_taxes_applies_to_check'
       AND conrelid = 'public.business_taxes'::regclass
   ) THEN
-    ALTER TABLE public.business_taxes
+    ALTER TABLE public.businesses
+  ADD COLUMN IF NOT EXISTS is_pkp boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS default_tax_inclusive boolean NOT NULL DEFAULT false;
+
+ALTER TABLE public.business_taxes
       ADD CONSTRAINT business_taxes_applies_to_check
       CHECK (applies_to IN ('sales', 'purchase', 'both'));
   END IF;

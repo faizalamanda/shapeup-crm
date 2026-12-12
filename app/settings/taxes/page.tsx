@@ -37,6 +37,8 @@ type COAAccount = {
 
 type CachedTaxPayload = {
   country_code: string
+  is_pkp: boolean
+  default_tax_inclusive: boolean
   taxes: TaxItem[]
   tax_accounts: COAAccount[]
   ts: number
@@ -197,6 +199,9 @@ export default function TaxSettingsPage() {
   const [bgSyncing, setBgSyncing] = useState(false)
   const [saving, setSaving] = useState(false)
   const [countryCode, setCountryCode] = useState<string>('ID')
+  const [isPkp, setIsPkp] = useState<boolean>(false)
+  const [defaultTaxInclusive, setDefaultTaxInclusive] = useState<boolean>(false)
+  const [savingBizTaxSetting, setSavingBizTaxSetting] = useState(false)
   const [taxes, setTaxes] = useState<TaxItem[]>([])
   const [taxAccounts, setTaxAccounts] = useState<COAAccount[]>([])
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; msg: string } | null>(null)
@@ -256,14 +261,20 @@ export default function TaxSettingsPage() {
         throw new Error(json?.error || `Gagal memuat pengaturan pajak (Status: ${res.status})`)
       }
       const nextCountry = json.country_code || 'ID'
+      const nextIsPkp = Boolean(json.is_pkp)
+      const nextDefaultInc = Boolean(json.default_tax_inclusive)
       const nextTaxes = Array.isArray(json.taxes) ? json.taxes : []
       const nextAccounts = Array.isArray(json.tax_accounts) ? json.tax_accounts : []
 
       setCountryCode(nextCountry)
+      setIsPkp(nextIsPkp)
+      setDefaultTaxInclusive(nextDefaultInc)
       setTaxes(nextTaxes)
       setTaxAccounts(nextAccounts)
       writeTaxCache(activeBusinessId, {
         country_code: nextCountry,
+        is_pkp: nextIsPkp,
+        default_tax_inclusive: nextDefaultInc,
         taxes: nextTaxes,
         tax_accounts: nextAccounts
       })
@@ -287,6 +298,8 @@ export default function TaxSettingsPage() {
     const cached = readTaxCache(activeBusinessId)
     if (cached) {
       setCountryCode(cached.country_code)
+      setIsPkp(Boolean(cached.is_pkp))
+      setDefaultTaxInclusive(Boolean(cached.default_tax_inclusive))
       setTaxes(cached.taxes)
       setTaxAccounts(cached.tax_accounts)
       setLoading(false)
@@ -427,12 +440,61 @@ export default function TaxSettingsPage() {
       }
       const nextTaxes = Array.isArray(json.taxes) ? json.taxes : []
       setTaxes(nextTaxes)
-      writeTaxCache(activeBusinessId, { country_code: nextCountry, taxes: nextTaxes, tax_accounts: taxAccounts })
+      writeTaxCache(activeBusinessId, {
+        country_code: nextCountry,
+        is_pkp: isPkp,
+        default_tax_inclusive: defaultTaxInclusive,
+        taxes: nextTaxes,
+        tax_accounts: taxAccounts
+      })
       invalidateCrossModuleTaxCaches(activeBusinessId)
       setFeedback({ type: 'success', msg: `Negara pajak diperbarui ke ${nextCountry} beserta preset standarnya.` })
     } catch (err: any) {
       setCountryCode(prevCountry)
       setFeedback({ type: 'error', msg: err.message || 'Gagal memperbarui negara' })
+    }
+  }
+
+  const handleUpdateBizTaxSetting = async (patch: { is_pkp?: boolean; default_tax_inclusive?: boolean }) => {
+    if (!activeBusinessId || savingBizTaxSetting) return
+    const prevPkp = isPkp
+    const prevInc = defaultTaxInclusive
+    const nextPkp = patch.is_pkp !== undefined ? patch.is_pkp : isPkp
+    const nextInc = patch.default_tax_inclusive !== undefined ? patch.default_tax_inclusive : defaultTaxInclusive
+
+    setIsPkp(nextPkp)
+    setDefaultTaxInclusive(nextInc)
+    setSavingBizTaxSetting(true)
+    setFeedback(null)
+    try {
+      const res = await fetch('/api/taxes', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          business_id: activeBusinessId,
+          action: 'update_settings',
+          ...patch
+        })
+      })
+      const json = await res.json().catch(() => null)
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || 'Gagal memperbarui pengaturan status pajak usaha')
+      }
+      writeTaxCache(activeBusinessId, {
+        country_code: countryCode,
+        is_pkp: nextPkp,
+        default_tax_inclusive: nextInc,
+        taxes,
+        tax_accounts: taxAccounts
+      })
+      invalidateCrossModuleTaxCaches(activeBusinessId)
+      setFeedback({ type: 'success', msg: 'Pengaturan status pajak usaha berhasil disimpan.' })
+    } catch (err: any) {
+      setIsPkp(prevPkp)
+      setDefaultTaxInclusive(prevInc)
+      setFeedback({ type: 'error', msg: err.message || 'Gagal memperbarui pengaturan pajak usaha' })
+    } finally {
+      setSavingBizTaxSetting(false)
     }
   }
 
@@ -504,7 +566,13 @@ export default function TaxSettingsPage() {
           const updated = exists
             ? prev.map(t => (t.id === savedTax.id ? savedTax : savedTax.is_default ? { ...t, is_default: false } : t))
             : [...prev.map(t => (savedTax.is_default ? { ...t, is_default: false } : t)), savedTax]
-          writeTaxCache(activeBusinessId, { country_code: countryCode, taxes: updated, tax_accounts: taxAccounts })
+          writeTaxCache(activeBusinessId, {
+            country_code: countryCode,
+            is_pkp: isPkp,
+            default_tax_inclusive: defaultTaxInclusive,
+            taxes: updated,
+            tax_accounts: taxAccounts
+          })
           return updated
         })
       }
@@ -545,7 +613,13 @@ export default function TaxSettingsPage() {
       if (!res.ok || !json?.success) {
         throw new Error(json?.error || 'Gagal mengubah status pajak')
       }
-      writeTaxCache(activeBusinessId, { country_code: countryCode, taxes: optimistic, tax_accounts: taxAccounts })
+      writeTaxCache(activeBusinessId, {
+        country_code: countryCode,
+        is_pkp: isPkp,
+        default_tax_inclusive: defaultTaxInclusive,
+        taxes: optimistic,
+        tax_accounts: taxAccounts
+      })
       invalidateCrossModuleTaxCaches(activeBusinessId)
     } catch (err: any) {
       setTaxes(prevTaxes)
@@ -579,7 +653,13 @@ export default function TaxSettingsPage() {
       if (!res.ok || !json?.success) {
         throw new Error(json?.error || 'Gagal memperbarui pajak default')
       }
-      writeTaxCache(activeBusinessId, { country_code: countryCode, taxes: optimistic, tax_accounts: taxAccounts })
+      writeTaxCache(activeBusinessId, {
+        country_code: countryCode,
+        is_pkp: isPkp,
+        default_tax_inclusive: defaultTaxInclusive,
+        taxes: optimistic,
+        tax_accounts: taxAccounts
+      })
       invalidateCrossModuleTaxCaches(activeBusinessId)
     } catch (err: any) {
       setTaxes(prevTaxes)
@@ -767,6 +847,88 @@ export default function TaxSettingsPage() {
               <div className="text-[11px] text-slate-400 truncate">{k.sub}</div>
             </button>
           ))}
+        </div>
+
+        {/* Pengaturan Umum Status Pajak Usaha (Non-PKP Default vs PKP) */}
+        <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[13px] font-semibold text-slate-900">
+                Status Pajak Usaha (Diakui Sebagai Apa?)
+              </h2>
+              <p className="text-[12px] text-slate-500">
+                Cukup atur sekali di sini agar form Pembelian & Pengeluaran tetap bersih dan tidak membingungkan.
+              </p>
+            </div>
+            {savingBizTaxSetting && (
+              <span className="text-[11px] text-slate-400">Menyimpan...</span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <button
+              type="button"
+              disabled={savingBizTaxSetting}
+              onClick={() => handleUpdateBizTaxSetting({ is_pkp: false })}
+              className={`p-3 rounded-lg border text-left transition cursor-pointer ${
+                !isPkp
+                  ? 'bg-blue-50/60 border-blue-500 ring-1 ring-blue-500/20'
+                  : 'bg-white border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[13px] font-semibold text-slate-900">
+                  🏪 Non-PKP / UMKM (Default)
+                </span>
+                {!isPkp && (
+                  <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded bg-blue-600 text-white">
+                    Aktif
+                  </span>
+                )}
+              </div>
+              <p className="text-[11.5px] text-slate-500 mt-1 leading-relaxed">
+                Jika membeli barang/biaya yang ada PPN-nya, PPN otomatis digabung ke <strong>harga modal (HPP) / biaya</strong>. Cocok untuk usaha omzet di bawah Rp 4,8 M/tahun.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              disabled={savingBizTaxSetting}
+              onClick={() => handleUpdateBizTaxSetting({ is_pkp: true })}
+              className={`p-3 rounded-lg border text-left transition cursor-pointer ${
+                isPkp
+                  ? 'bg-emerald-50/60 border-emerald-500 ring-1 ring-emerald-500/20'
+                  : 'bg-white border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[13px] font-semibold text-slate-900">
+                  🏛️ PKP (Pengusaha Kena Pajak)
+                </span>
+                {isPkp && (
+                  <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded bg-emerald-600 text-white">
+                    Aktif
+                  </span>
+                )}
+              </div>
+              <p className="text-[11.5px] text-slate-500 mt-1 leading-relaxed">
+                PPN pembelian dicatat terpisah ke akun <strong>PPN Masukan (105100)</strong> sebagai kredit pajak yang mengurangi PPN yang disetor ke negara, tanpa menambah HPP.
+              </p>
+            </button>
+          </div>
+
+          <label className="flex items-center gap-2 pt-1 text-[12px] text-slate-600 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              disabled={savingBizTaxSetting}
+              checked={defaultTaxInclusive}
+              onChange={e => handleUpdateBizTaxSetting({ default_tax_inclusive: e.target.checked })}
+              className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+            />
+            <span>
+              Harga beli pada form Pembelian secara default <strong>sudah termasuk pajak (Inklusif)</strong>
+            </span>
+          </label>
         </div>
 
         {/* Feedback Banner */}
@@ -962,10 +1124,19 @@ export default function TaxSettingsPage() {
 
                           <td className="py-3 px-4 align-top">
                             {showPurchaseAcc ? (
-                              renderAccountCell(
-                                tax.purchase_account_id,
-                                isWithholding ? '201200' : '105100',
-                                isWithholding ? 'Hutang Pajak' : 'Pajak Dibayar di Muka'
+                              !isWithholding && !isPkp ? (
+                                <div className="min-w-0">
+                                  <div className="text-[12.5px] font-medium text-slate-700 truncate max-w-[210px]">
+                                    Gabung ke HPP / Biaya
+                                  </div>
+                                  <div className="text-[11px] text-slate-400">Mode Non-PKP · Otomatis</div>
+                                </div>
+                              ) : (
+                                renderAccountCell(
+                                  tax.purchase_account_id,
+                                  isWithholding ? '201200' : '105100',
+                                  isWithholding ? 'Hutang Pajak' : 'Pajak Dibayar di Muka'
+                                )
                               )
                             ) : (
                               <span className="text-slate-300">—</span>
@@ -1306,20 +1477,27 @@ export default function TaxSettingsPage() {
                     {(formAppliesTo === 'both' || formAppliesTo === 'purchase') && (
                       <div>
                         <label className={labelCls}>Saat Pembelian / Pengeluaran, catat ke akun:</label>
-                        <select
-                          value={formPurchaseAccountId}
-                          onChange={e => setFormPurchaseAccountId(e.target.value)}
-                          className={inputCls}
-                        >
-                          <option value="">
-                            Otomatis — {formTaxType === 'withholding_tax' ? '[201200] Hutang Pajak (PPN/PPh)' : '[105100] Pajak Dibayar di Muka (PPN Masukan)'}
-                          </option>
-                          {purchaseAccountOptions.map(acc => (
-                            <option key={acc.id} value={acc.id}>
-                              [{acc.code}] {acc.name}
+                        {formTaxType === 'sales_tax' && !isPkp ? (
+                          <div className="px-3 py-2 rounded-md border border-slate-200 bg-slate-50 text-[12px] text-slate-600 leading-relaxed">
+                            <strong>Otomatis (Non-PKP):</strong> PPN pembelian langsung digabung ke{' '}
+                            <strong>Harga Modal (HPP) / Biaya</strong>. Jika ingin dicatat ke akun PPN Masukan (<code>105100</code>), ubah status usaha ke <strong>PKP</strong>.
+                          </div>
+                        ) : (
+                          <select
+                            value={formPurchaseAccountId}
+                            onChange={e => setFormPurchaseAccountId(e.target.value)}
+                            className={inputCls}
+                          >
+                            <option value="">
+                              Otomatis — {formTaxType === 'withholding_tax' ? '[201200] Hutang Pajak (PPN/PPh)' : '[105100] Pajak Dibayar di Muka (PPN Masukan)'}
                             </option>
-                          ))}
-                        </select>
+                            {purchaseAccountOptions.map(acc => (
+                              <option key={acc.id} value={acc.id}>
+                                [{acc.code}] {acc.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
                       </div>
                     )}
 

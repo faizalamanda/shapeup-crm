@@ -163,14 +163,20 @@ export async function preparePurchaseLedgerData(
     selectedTaxIds.length > 0 ||
     sanitizedItems.some(i => Array.isArray(i.tax_ids) && i.tax_ids.length > 0)
   const taxMode: TaxMode = input.tax_mode === 'inclusive' ? 'inclusive' : 'exclusive'
-  const taxCreditable = input.tax_creditable !== false
+  const explicitTaxCreditable =
+    typeof input.tax_creditable === 'boolean' ? input.tax_creditable : undefined
 
-  const [accountMap, availableTaxes] = await Promise.all([
+  const [accountMap, availableTaxes, bizTaxFlags] = await Promise.all([
     ensureExpenseAccounts(businessId, supabase),
     hasAnyTaxSelected
       ? getOrSeedBusinessTaxes(businessId, supabase)
-      : Promise.resolve([] as BusinessTaxRate[])
+      : Promise.resolve([] as BusinessTaxRate[]),
+    hasAnyTaxSelected && explicitTaxCreditable === undefined
+      ? supabase.from('businesses').select('is_pkp').eq('id', businessId).maybeSingle()
+      : Promise.resolve({ data: null })
   ])
+  const taxCreditable =
+    explicitTaxCreditable !== undefined ? explicitTaxCreditable : Boolean(bizTaxFlags?.data?.is_pkp)
 
   const accHutang = accountMap['201000']
   const accPersediaan = options?.useInTransitAccount ? (accountMap['102200'] || accountMap['102000']) : accountMap['102000']
