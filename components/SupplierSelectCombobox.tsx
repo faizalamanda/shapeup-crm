@@ -175,9 +175,10 @@ export function SupplierSelectCombobox({
         <div
           ref={dropdownRef}
           style={{ position: 'fixed', top: dropdownStyle.top, left: dropdownStyle.left, width: dropdownStyle.width, zIndex: 9999 }}
-          className="max-h-60 overflow-y-auto bg-white border border-slate-200 rounded-md shadow-lg py-1"
+          className="flex flex-col max-h-64 overflow-hidden bg-white border border-slate-200 rounded-md shadow-lg"
         >
-          {visibleSuppliers.length > 0 ? (
+          <div className="flex-1 overflow-y-auto py-1">
+            {visibleSuppliers.length > 0 ? (
             <>
               {visibleSuppliers.map((s, idx) => {
                 const isSelected = s.id === selectedSupplierId
@@ -232,23 +233,26 @@ export function SupplierSelectCombobox({
               Pemasok &quot;{searchQuery}&quot; tidak ditemukan.
             </div>
           )}
+          </div>
 
           {onAddNewSupplier && (
-            <button
-              type="button"
-              onMouseDown={e => {
-                e.preventDefault()
-                setIsOpen(false)
-                onAddNewSupplier(searchQuery.trim())
-              }}
-              className="w-full text-left px-3 py-2 text-[12.5px] text-blue-600 hover:bg-blue-50/70 font-medium border-t border-slate-100 flex items-center gap-1.5 transition-colors cursor-pointer"
-            >
-              <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M5 12h14" />
-                <path d="M12 5v14" />
-              </svg>
-              <span>{searchQuery.trim() ? `Tambah "${searchQuery.trim()}" sebagai Pemasok Baru` : 'Tambah Pemasok Baru'}</span>
-            </button>
+            <div className="shrink-0 border-t border-slate-100 bg-white">
+              <button
+                type="button"
+                onMouseDown={e => {
+                  e.preventDefault()
+                  setIsOpen(false)
+                  onAddNewSupplier(searchQuery.trim())
+                }}
+                className="w-full text-left px-3 py-2 text-[12.5px] text-blue-600 hover:bg-blue-50/70 font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M5 12h14" />
+                  <path d="M12 5v14" />
+                </svg>
+                <span>{searchQuery.trim() ? `Tambah "${searchQuery.trim()}" sebagai Pemasok Baru` : 'Tambah Pemasok Baru'}</span>
+              </button>
+            </div>
           )}
         </div>,
         document.body
