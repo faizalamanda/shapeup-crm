@@ -113,9 +113,13 @@ export function ProductSelectCombobox({
         onSelectProduct(target)
         setSearchQuery('')
         setIsOpen(false)
+        textareaRef.current?.blur()
       }
     },
-    onEscape: () => setSearchQuery('')
+    onEscape: () => {
+      setSearchQuery('')
+      textareaRef.current?.blur()
+    }
   })
 
   const hasSelection = Boolean(selectedProduct || selectedProductName)
@@ -243,6 +247,7 @@ export function ProductSelectCombobox({
                       onSelectProduct(p)
                       setSearchQuery('')
                       setIsOpen(false)
+                      textareaRef.current?.blur()
                     }}
                     className={`w-full text-left px-3 py-2 text-[13px] transition-colors flex items-center justify-between gap-2.5 cursor-pointer ${
                       isHighlighted

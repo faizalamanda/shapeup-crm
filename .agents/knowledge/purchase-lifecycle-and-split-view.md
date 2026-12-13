@@ -25,3 +25,7 @@ Halaman daftar pembelian menggunakan pola **Zoho/Odoo-style Master-Detail** deng
    - **Gaya Odoo:** Di blok ringkasan bawah (antara `Total` dan `Sisa Tagihan`), setiap pembayaran aktif (`status !== 'void'`) ditampilkan sebagai baris `✓ Dibayar <tanggal> • (<kode>) <nama akun>` beserta nominalnya.
    - **Gaya Zoho:** Di bawah dokumen tagihan, ditampilkan kartu tabel **Daftar Pembayaran** (Tanggal, Kas / Bank, Catatan, Jumlah, penanda `Void` dicoret, dan tombol cepat `+ Catat Pembayaran`).
 
+5. **0ms Edit Form Hydration & Zoho/Xero Combobox (`PurchaseForm.tsx`):**
+   - Halaman Edit (`/purchases/[id]/edit`) melakukan hidrasi instan **0ms** dari `findCachedPurchaseById()` (`purchaseCache.ts`) dan `getCachedPurchaseProducts()` (dengan fallback ke `su_pos_cat_v2_${businessId}`), lalu menyinkronkan data terbaru lewat `GET /api/purchases?id=...&slim=1&business_id=...` di latar belakang (*SWR*) tanpa menimpa ketikan pengguna (`hasUserEditedRef`).
+   - `ProductSelectCombobox` (dibagi dengan modul Invoice) dan `SupplierSelectCombobox` memakai `useComboboxNavigation` (`hooks/useComboboxNavigation.ts`) untuk navigasi panah `↑/↓/Enter/Esc`, portal, DOM windowing 50 item, *capture-phase outside click*, dan tipografi Zoho/Xero tanpa emoji. Lihat skill `zero-latency-ux`.
+

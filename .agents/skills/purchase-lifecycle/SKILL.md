@@ -66,6 +66,9 @@ Agar tidak terjadi bentrok kode akun (seperti `102100` milik RMA vs `102200` mil
   - Klik baris pada mobile/tablet (`< 1024px`) membuka `PurchaseDetailPane` dalam `FullScreenModal` (bukan langsung `PurchaseDetailModal`), menjaga konsistensi toolbar aksi dan navigasi Back LIFO; `PurchaseDetailModal` diakses lewat tombol `Jurnal & Riwayat`.
   - Split View desktop memakai `sticky top-[68px] z-20` agar header tombol aksi tetap berada di bawah topbar global (`52px`) saat scroll.
   - `PurchaseDetailPane` menampilkan kolom `Diskon` & pajak item, `DPP` + rincian pajak per baris (`extractPurchaseTaxSummary`), serta riwayat pembayaran `purchase_payments` (inline Odoo-style + kartu tabel Zoho-style). Lihat `.agents/knowledge/purchase-lifecycle-and-split-view.md`.
+- **0ms Edit Hydration & Combobox Zoho/Xero (13 Des 2026):**
+  - Mode Edit (`PurchaseForm.tsx`) memakai *0ms Instant Hydration + SWR* via `findCachedPurchaseById()` & `getCachedPurchaseProducts()` di `purchaseCache.ts` (dengan fallback `su_pos_cat_v2_*`) serta endpoint `GET /api/purchases?id=...&slim=1&business_id=...` yang melewati view buku besar & relasi anak berat (lihat skill `zero-latency-ux`).
+  - `ProductSelectCombobox.tsx` dan `SupplierSelectCombobox.tsx` memakai `hooks/useComboboxNavigation.ts` (navigasi panah `↑/↓/Enter/Esc`, portal, DOM windowing 50 item, capture-phase outside click, dan tipografi Zoho/Xero tanpa emoji).
 
 ## 7. Retur Pembelian & Kredit Pemasok (12 Des 2026)
 - **Migrasi & Skema (`20261212100000_purchase_returns_and_supplier_credits.sql`):**

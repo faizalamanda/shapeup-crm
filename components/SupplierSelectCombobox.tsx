@@ -86,9 +86,13 @@ export function SupplierSelectCombobox({
         onSelectSupplier(target.id)
         setSearchQuery('')
         setIsOpen(false)
+        inputRef.current?.blur()
       }
     },
-    onEscape: () => setSearchQuery('')
+    onEscape: () => {
+      setSearchQuery('')
+      inputRef.current?.blur()
+    }
   })
 
   return (
@@ -191,6 +195,7 @@ export function SupplierSelectCombobox({
                       onSelectSupplier(s.id)
                       setSearchQuery('')
                       setIsOpen(false)
+                      inputRef.current?.blur()
                     }}
                     className={`w-full text-left px-3 py-2 text-[13px] transition-colors flex items-center justify-between gap-2.5 cursor-pointer ${
                       isHighlighted
