@@ -64,20 +64,36 @@ export function useComboboxNavigation({
     }
   }, [isOpen, updatePosition])
 
+  const isOpenRef = useRef(isOpen)
+  isOpenRef.current = isOpen
+
   useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      const target = e.target as Node
+    const closeIfOutside = (target: EventTarget | null) => {
+      if (!isOpenRef.current) return
+      const node = target as Node | null
       if (
+        node &&
         containerRef.current &&
-        !containerRef.current.contains(target) &&
-        (!dropdownRef.current || !dropdownRef.current.contains(target))
+        !containerRef.current.contains(node) &&
+        (!dropdownRef.current || !dropdownRef.current.contains(node))
       ) {
         setIsOpen(false)
         onOutsideClose?.()
       }
     }
-    document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
+
+    const handlePointerDown = (e: Event) => closeIfOutside(e.target)
+    const handleFocusIn = (e: FocusEvent) => closeIfOutside(e.target)
+
+    // Capture phase ensures outside clicks close the dropdown even if another component stops propagation
+    document.addEventListener('mousedown', handlePointerDown, true)
+    document.addEventListener('touchstart', handlePointerDown, true)
+    document.addEventListener('focusin', handleFocusIn, true)
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown, true)
+      document.removeEventListener('touchstart', handlePointerDown, true)
+      document.removeEventListener('focusin', handleFocusIn, true)
+    }
   }, [onOutsideClose])
 
   // Reset active highlight to top when search query changes or dropdown closes
