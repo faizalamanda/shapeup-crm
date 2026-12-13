@@ -208,6 +208,8 @@ export function calculateInvoiceTaxes(params: {
   let netRevenueSubtotal = 0
 
   const aggregatedLines = new Map<string, InvoiceTaxLineSnapshot>()
+  const exclusiveSalesBuckets = new Map<string, { tax: BusinessTaxRate; baseSum: number }>()
+  const withholdingBuckets = new Map<string, { tax: BusinessTaxRate; baseSum: number }>()
 
   const accumulateTaxLine = (
     tax: BusinessTaxRate,
@@ -258,7 +260,7 @@ export function calculateInvoiceTaxes(params: {
 
     let dpp = lineBase
 
-    if (isInclusive && salesTaxes.length > 0) {
+    if (isInclusive && salesTaxes.length > 0 && lineBase > 0) {
       const totalEffectiveSalesRate = salesTaxes.reduce(
         (sum, t) => sum + getEffectiveTaxRate(t.rate, t.dpp_ratio),
         0
@@ -290,21 +292,39 @@ export function calculateInvoiceTaxes(params: {
           accumulateTaxLine(alloc.tax, dppForTax, alloc.amount)
         }
       }
-    } else if (salesTaxes.length > 0) {
+    } else if (salesTaxes.length > 0 && lineBase > 0) {
       for (const tax of salesTaxes) {
-        const dppForTax = Math.round(dpp * normalizeDppRatio(tax.dpp_ratio))
-        const taxAmt = Math.round((dppForTax * (Number(tax.rate) || 0)) / 100)
-        accumulateTaxLine(tax, dppForTax, taxAmt)
+        const bKey = tax.id || `${tax.name}|${tax.rate}`
+        const prev = exclusiveSalesBuckets.get(bKey)
+        if (prev) prev.baseSum += dpp
+        else exclusiveSalesBuckets.set(bKey, { tax, baseSum: dpp })
       }
     }
 
     netRevenueSubtotal += dpp
 
     for (const wTax of withholdingTaxes) {
-      const dppForWht = Math.round(dpp * normalizeDppRatio(wTax.dpp_ratio))
-      const wAmt = Math.round((dppForWht * (Number(wTax.rate) || 0)) / 100)
-      accumulateTaxLine(wTax, dppForWht, wAmt)
+      if (lineBase <= 0) continue
+      const wKey = wTax.id || `${wTax.name}|${wTax.rate}`
+      const prev = withholdingBuckets.get(wKey)
+      if (prev) prev.baseSum += dpp
+      else withholdingBuckets.set(wKey, { tax: wTax, baseSum: dpp })
     }
+  }
+
+  // Aggregate exclusive sales & withholding taxes per tax type before rounding (DJP Coretax parity)
+  for (const { tax, baseSum } of exclusiveSalesBuckets.values()) {
+    if (baseSum <= 0) continue
+    const dppForTax = Math.round(baseSum * normalizeDppRatio(tax.dpp_ratio))
+    const taxAmt = Math.round((dppForTax * (Number(tax.rate) || 0)) / 100)
+    accumulateTaxLine(tax, dppForTax, taxAmt)
+  }
+
+  for (const { tax, baseSum } of withholdingBuckets.values()) {
+    if (baseSum <= 0) continue
+    const dppForWht = Math.round(baseSum * normalizeDppRatio(tax.dpp_ratio))
+    const wAmt = Math.round((dppForWht * (Number(tax.rate) || 0)) / 100)
+    accumulateTaxLine(tax, dppForWht, wAmt)
   }
 
   const taxLines = Array.from(aggregatedLines.values())
@@ -362,6 +382,7 @@ export function extractOrderTaxSummary(order: any): ExtractedOrderTaxSummary {
         name: String(l.name || l.label || l.rate_code || 'Pajak'),
         short_code: String(l.short_code || l.rate_code || l.label || l.name || 'TAX'),
         rate: Number(l.rate ?? l.rate_percent ?? 0) || 0,
+        dpp_ratio: l.dpp_ratio !== undefined ? normalizeDppRatio(l.dpp_ratio) : 1,
         tax_type: taxType,
         is_inclusive: Boolean(l.is_inclusive),
         taxable_amount: Math.round(Number(l.taxable_amount || 0) || 0),
@@ -810,6 +831,7 @@ export function extractPurchaseTaxSummary(record: any): ExtractedPurchaseTaxSumm
         name: String(l.name || l.label || l.rate_code || 'Pajak'),
         short_code: String(l.short_code || l.rate_code || l.label || l.name || 'TAX'),
         rate: Number(l.rate ?? l.rate_percent ?? 0) || 0,
+        dpp_ratio: l.dpp_ratio !== undefined ? normalizeDppRatio(l.dpp_ratio) : 1,
         tax_type: taxType,
         is_inclusive: Boolean(l.is_inclusive ?? isInclusive),
         is_creditable: taxType === 'sales_tax' ? (l.is_creditable !== undefined ? Boolean(l.is_creditable) : isCreditable) : false,

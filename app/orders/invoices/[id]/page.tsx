@@ -9,6 +9,7 @@ import { formatDisplayDate } from '@/lib/timeUtils'
 import { resolvePaymentAccountFromCOA } from '@/lib/coa'
 import { extractOrderTaxSummary } from '@/lib/taxEngine'
 import { CreateRmaModal } from '@/components/rma/CreateRmaModal'
+import { findCachedInvoiceById, setCachedInvoiceDetail } from '../lib/invoiceCache'
 
 type Customer = {
   id: string
@@ -338,7 +339,8 @@ export default function InvoiceDetailPage() {
   const fetchInvoiceDetails = useCallback(async (silent = false) => {
     if (!silent) setLoading(true)
     try {
-      const response = await fetch(`/api/orders/invoices/${invoiceId}`)
+      const bizParam = activeBusiness?.id ? `?business_id=${encodeURIComponent(activeBusiness.id)}` : ''
+      const response = await fetch(`/api/orders/invoices/${invoiceId}${bizParam}`)
       const result = await response.json().catch(() => ({}))
 
       if (!response.ok) {
@@ -347,6 +349,9 @@ export default function InvoiceDetailPage() {
 
       const invData = result.invoice as Invoice
       setInvoice(invData)
+      if (activeBusiness?.id && invData?.id) {
+        setCachedInvoiceDetail(activeBusiness.id, invData as any)
+      }
 
       const accList: COAAccount[] = Array.isArray(result.payment_accounts) ? (result.payment_accounts as COAAccount[]) : []
       setPaymentAccounts(accList)
@@ -401,7 +406,7 @@ export default function InvoiceDetailPage() {
     } finally {
       setLoading(false)
     }
-  }, [invoiceId])
+  }, [invoiceId, activeBusiness?.id])
 
   // Fetch Ledger Transactions
   const fetchLedger = useCallback(async () => {
@@ -519,12 +524,19 @@ export default function InvoiceDetailPage() {
     }
   }, [invoiceId, supabase, activeBusiness?.id])
 
-  // Parallel initial fetch on mount (0ms tab switch for Ledger & Stock History)
+  // Parallel initial fetch on mount (0ms cache hydration + SWR)
   useEffect(() => {
-    fetchInvoiceDetails()
+    const cached = activeBusiness?.id ? findCachedInvoiceById(activeBusiness.id, invoiceId) : null
+    if (cached) {
+      setInvoice(cached as any)
+      setLoading(false)
+      fetchInvoiceDetails(true)
+    } else {
+      fetchInvoiceDetails(false)
+    }
     fetchLedger()
     fetchStockMoves()
-  }, [fetchInvoiceDetails, fetchLedger, fetchStockMoves])
+  }, [activeBusiness?.id, invoiceId, fetchInvoiceDetails, fetchLedger, fetchStockMoves])
 
   // Refresh ledger or stock moves when switching tabs if empty
   useEffect(() => {
@@ -1570,26 +1582,37 @@ export default function InvoiceDetailPage() {
                   </div>
                 )}
 
-                {taxSummary.hasTax && (
-                  <>
-                    {taxSummary.isInclusive && taxSummary.salesTaxTotal > 0 && (
-                      <div className="py-2.5 flex justify-between">
-                        <span>DPP (Dasar Pengenaan Pajak)</span>
-                        <span className="text-[#1C1C1A] font-bold">
-                          {formatIDR(
-                            Number(
-                              (invoice.raw_source_data as any)?.net_revenue_subtotal ??
-                                Math.max(
-                                  0,
-                                  Number(invoice.subtotal || 0) -
-                                    Number(invoice.discount_amount || 0) -
-                                    taxSummary.salesTaxTotal
-                                )
-                            )
-                          )}
-                        </span>
-                      </div>
-                    )}
+                {taxSummary.hasTax && (() => {
+                  const customRatioLine = taxSummary.taxLines.find(
+                    l => typeof l.dpp_ratio === 'number' && l.dpp_ratio > 0 && l.dpp_ratio < 0.9999
+                  )
+                  const showDppRow =
+                    (taxSummary.isInclusive && taxSummary.salesTaxTotal > 0) || Boolean(customRatioLine)
+                  const primaryDpp = customRatioLine
+                    ? customRatioLine.taxable_amount
+                    : Number(
+                        (invoice.raw_source_data as any)?.net_revenue_subtotal ??
+                          Math.max(
+                            0,
+                            Number(invoice.subtotal || 0) -
+                              Number(invoice.discount_amount || 0) -
+                              taxSummary.salesTaxTotal
+                          )
+                      )
+                  const dppLabelSuffix = customRatioLine
+                    ? Math.abs((customRatioLine.dpp_ratio ?? 1) - 11 / 12) < 0.001
+                      ? ' (11/12)'
+                      : ` (${Math.round((customRatioLine.dpp_ratio ?? 1) * 1000) / 10}%)`
+                    : ''
+
+                  return (
+                    <>
+                      {showDppRow && primaryDpp > 0 && (
+                        <div className="py-2.5 flex justify-between">
+                          <span>DPP (Dasar Pengenaan Pajak){dppLabelSuffix}</span>
+                          <span className="text-[#1C1C1A] font-bold">{formatIDR(primaryDpp)}</span>
+                        </div>
+                      )}
 
                     {taxSummary.taxLines.length > 0 ? (
                       taxSummary.taxLines.map((line, idx) => {
@@ -1625,8 +1648,9 @@ export default function InvoiceDetailPage() {
                         </div>
                       )
                     )}
-                  </>
-                )}
+                    </>
+                  )
+                })()}
 
                 {Number(invoice.returned_total) > 0 && (() => {
                   const baseBeforeReturn =

@@ -2,205 +2,116 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
-
-// Types matching the schema
-type Invoice = {
-  id: string
-  order_number: string
-  order_date: string
-  grand_total: number
-  status: 'pending' | 'processing' | 'shipped' | 'completed' | 'cancelled'
-  payment_status?: 'unpaid' | 'partial' | 'paid'
-  amount_paid?: number
-  source_platform?: string
-  payment_method: string | null
-  raw_source_data: {
-    due_date: string | null
-    payment_terms: string
-    notes: string
-    custom_title?: string
-    accent_color?: string
-    layout_style?: string
-    source_order?: {
-      channel?: string
-      reference_no?: string
-      utm_source?: string
-      utm_campaign?: string
-    }
-  } | null
-  customers: {
-    id: string
-    name: string
-    phone: string
-    email: string | null
-  } | null
-  user_id?: string | null
-  creator?: {
-    id: string
-    full_name: string
-    email: string
-  } | null
-}
-
-const formatIDR = (value: number) => {
-  return new Intl.NumberFormat('id-ID', {
-    style: 'currency',
-    currency: 'IDR',
-    maximumFractionDigits: 0
-  }).format(value)
-}
+import { PageLayout } from '@/components/ui/PageLayout'
+import { FullScreenModal } from '@/components/ui/FullScreenModal'
+import { useUserContext } from '@/components/UserContext'
+import { formatDisplayDate } from '@/lib/timeUtils'
+import { InvoiceDetailPane } from './components/InvoiceDetailPane'
+import {
+  getCachedInvoiceList,
+  setCachedInvoiceList,
+  subscribeInvoicesSync
+} from './lib/invoiceCache'
+import { formatIDR, InvoiceRecord } from './lib/invoiceTypes'
 
 const getDocStatusBadge = (status: string) => {
   switch (status) {
     case 'pending':
-      return <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-semibold rounded-full bg-amber-50 text-amber-700 border border-amber-200">📝 Draft</span>
+      return <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded bg-amber-50 text-amber-700 border border-amber-200">Draft</span>
     case 'processing':
-      return <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-semibold rounded-full bg-blue-50 text-blue-700 border border-blue-200">🚀 Diterbitkan</span>
+      return <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded bg-blue-50 text-blue-700 border border-blue-200">Terbit</span>
     case 'shipped':
-      return <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-semibold rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">📦 Dikirim</span>
+      return <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded bg-indigo-50 text-indigo-700 border border-indigo-200">Dikirim</span>
     case 'completed':
-      return <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-semibold rounded-full bg-slate-100 text-slate-700 border border-slate-200">✅ Selesai</span>
+      return <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded bg-slate-100 text-slate-700 border border-slate-200">Selesai</span>
     case 'cancelled':
-      return <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-semibold rounded-full bg-rose-50 text-rose-700 border border-rose-200">❌ Batal</span>
+      return <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded bg-rose-50 text-rose-700 border border-rose-200">Batal</span>
     default:
-      return <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-semibold rounded-full bg-gray-50 text-gray-700 border border-gray-200">{status}</span>
+      return <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded bg-slate-50 text-slate-700 border border-slate-200">{status}</span>
   }
 }
 
-const getPaymentStatusBadge = (paymentStatus?: string, amountPaid?: number, grandTotal?: number) => {
-  const status = paymentStatus || 'unpaid'
-  switch (status) {
+const getPaymentStatusBadge = (paymentStatus?: string, status?: string, amountPaid?: number, grandTotal?: number) => {
+  const effective = paymentStatus || (status === 'completed' ? 'paid' : (Number(amountPaid || 0) >= Number(grandTotal || 0) - 0.01 && Number(grandTotal || 0) > 0 ? 'paid' : Number(amountPaid || 0) > 0 ? 'partial' : 'unpaid'))
+  switch (effective) {
     case 'paid':
-      return <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-bold rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">🟢 Lunas</span>
+      return <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded bg-emerald-50 text-emerald-700 border border-emerald-200">Lunas</span>
     case 'partial':
-      return (
-        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-bold rounded-full bg-amber-50 text-amber-700 border border-amber-200" title={`Dibayar: ${formatIDR(Number(amountPaid || 0))}${grandTotal ? ` / ${formatIDR(Number(grandTotal))}` : ''}`}>
-          🟡 Sebagian (DP)
-        </span>
-      )
-    case 'unpaid':
+      return <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded bg-amber-50 text-amber-700 border border-amber-200">Sebagian (DP)</span>
     default:
-      return <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-bold rounded-full bg-rose-50 text-rose-700 border border-rose-200">🔴 Belum Bayar</span>
+      return <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded bg-rose-50 text-rose-700 border border-rose-200">Belum Bayar</span>
   }
-}
-
-const getChannelBadge = (sourcePlatform?: string, sourceOrder?: { channel?: string; reference_no?: string }) => {
-  const channel = sourceOrder?.channel || sourcePlatform || 'Invoice'
-  const refNo = sourceOrder?.reference_no
-
-  let icon = '📄'
-  let color = 'bg-slate-100 text-slate-700 border-slate-200'
-
-  if (channel === 'WhatsApp') {
-    icon = '📱'
-    color = 'bg-emerald-50 text-emerald-700 border-emerald-200'
-  } else if (channel === 'Instagram') {
-    icon = '📸'
-    color = 'bg-pink-50 text-pink-700 border-pink-200'
-  } else if (channel === 'Shopee') {
-    icon = '🛍️'
-    color = 'bg-orange-50 text-orange-700 border-orange-200'
-  } else if (channel === 'Tokopedia') {
-    icon = '🟢'
-    color = 'bg-green-50 text-green-700 border-green-200'
-  } else if (channel === 'TikTok') {
-    icon = '🎵'
-    color = 'bg-purple-50 text-purple-700 border-purple-200'
-  } else if (channel === 'WooCommerce') {
-    icon = '🌐'
-    color = 'bg-indigo-50 text-indigo-700 border-indigo-200'
-  } else if (channel === 'Manual') {
-    icon = '💼'
-    color = 'bg-amber-50 text-amber-700 border-amber-200'
-  } else if (channel !== 'Invoice') {
-    icon = '🏷️'
-    color = 'bg-blue-50 text-blue-700 border-blue-200'
-  }
-
-  return (
-    <div className="flex flex-col gap-0.5">
-      <span className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md border w-fit ${color}`}>
-        <span>{icon}</span> {channel}
-      </span>
-      {refNo && (
-        <span className="text-[10px] text-[#70706E] font-mono truncate max-w-[120px]" title={refNo}>
-          Ref: {refNo}
-        </span>
-      )}
-    </div>
-  )
 }
 
 export default function InvoicesPage() {
-  // Using singleton supabase client from @/lib/supabase
+  const { activeBusiness } = useUserContext()
+  const businessId = activeBusiness?.id || ''
+  const timezone = activeBusiness?.timezone || 'Asia/Jakarta'
 
-  const [invoices, setInvoices] = useState<Invoice[]>([])
+  const [invoices, setInvoices] = useState<InvoiceRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [activeTab, setActiveTab] = useState<string>('all')
   const [searchQuery, setSearchQuery] = useState<string>('')
   const [selectedCreatorId, setSelectedCreatorId] = useState<string>('all')
-  const [displayLimit, setDisplayLimit] = useState<number>(10)
+  const [selectedChannel, setSelectedChannel] = useState<string>('all')
+  const [displayLimit, setDisplayLimit] = useState<number>(20)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [isDesktop, setIsDesktop] = useState<boolean>(true)
 
-  // Load cached invoices on mount (SWR initial load)
   useEffect(() => {
-    const cached = localStorage.getItem('shapeup_invoices_cache')
-    if (cached) {
-      try {
-        const parsed = JSON.parse(cached)
-        if (Array.isArray(parsed)) {
-          setInvoices(parsed)
-          setLoading(false)
-        }
-      } catch (e) {
-        console.error('Failed to parse cached invoices', e)
-      }
-    }
+    if (typeof window === 'undefined') return
+    const mq = window.matchMedia('(min-width: 1024px)')
+    setIsDesktop(mq.matches)
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
   }, [])
 
-  // Load Invoices from server
-  const fetchInvoices = useCallback(async () => {
-    const cached = localStorage.getItem('shapeup_invoices_cache')
-    if (!cached) {
-      setLoading(true)
-    }
-
+  const fetchInvoices = useCallback(async (silent = false) => {
+    if (!businessId) return
+    if (!silent) setLoading(true)
     try {
-      const response = await fetch('/api/orders/invoices')
+      const response = await fetch(`/api/orders/invoices?business_id=${encodeURIComponent(businessId)}`)
       const result = await response.json()
-
-      if (!response.ok) {
-        throw new Error(result.error || 'Gagal memuat invoice')
-      }
-
-      const freshInvoices = (result.invoices || []) as Invoice[]
+      if (!response.ok) throw new Error(result.error || 'Gagal memuat invoice')
+      const freshInvoices = (result.invoices || []) as InvoiceRecord[]
       setInvoices(freshInvoices)
-      localStorage.setItem('shapeup_invoices_cache', JSON.stringify(freshInvoices))
+      setCachedInvoiceList(businessId, freshInvoices, 'all')
     } catch (err) {
       console.error('Failed to load invoices:', err)
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [businessId])
 
   useEffect(() => {
-    fetchInvoices()
-  }, [fetchInvoices])
+    if (!businessId) return
+    const cached = getCachedInvoiceList(businessId, 'all')
+    if (cached && cached.length > 0) {
+      setInvoices(cached)
+      setLoading(false)
+      fetchInvoices(true)
+    } else {
+      fetchInvoices(false)
+    }
+  }, [businessId, fetchInvoices])
 
-  const [selectedChannel, setSelectedChannel] = useState<string>('all')
-
-  // Reset pagination limit on filter changes
   useEffect(() => {
-    setDisplayLimit(10)
+    if (!businessId) return
+    return subscribeInvoicesSync(businessId, () => {
+      fetchInvoices(true)
+    })
+  }, [businessId, fetchInvoices])
+
+  useEffect(() => {
+    setDisplayLimit(20)
   }, [activeTab, searchQuery, selectedCreatorId, selectedChannel])
 
-  // Setup intersection observer ref for load more detector
   const loadMoreRef = useCallback((node: HTMLDivElement | null) => {
     if (!node) return
     const observer = new IntersectionObserver(
       entries => {
-        if (entries[0].isIntersecting) {
-          setDisplayLimit(prev => prev + 10)
-        }
+        if (entries[0].isIntersecting) setDisplayLimit(prev => prev + 20)
       },
       { threshold: 0.1 }
     )
@@ -208,7 +119,7 @@ export default function InvoicesPage() {
     return () => observer.disconnect()
   }, [])
 
-  // Memoized Metrics Calculations (Wave Apps inspired)
+  // Wave Apps Metrics
   const metrics = useMemo(() => {
     let overdue = 0
     let outstanding = 0
@@ -229,19 +140,12 @@ export default function InvoicesPage() {
       } else if (inv.status !== 'cancelled') {
         if (remaining > 0) {
           outstanding += remaining
-
-          // Check if overdue
           const dueDateStr = inv.raw_source_data?.due_date
-          if (dueDateStr) {
-            const dueDate = new Date(dueDateStr)
-            if (dueDate < today) {
-              overdue += remaining
-            }
+          if (dueDateStr && new Date(dueDateStr) < today) {
+            overdue += remaining
           }
         }
-
-        const orderDate = new Date(inv.order_date)
-        if (orderDate >= thirtyDaysAgo) {
+        if (new Date(inv.order_date) >= thirtyDaysAgo) {
           paid30Days += isPaid ? grandTotal : amountPaid
         }
       }
@@ -250,18 +154,14 @@ export default function InvoicesPage() {
     return { overdue, outstanding, draft, paid30Days }
   }, [invoices])
 
-  // Extract unique list of creators from invoices data
   const creatorsList = useMemo(() => {
     const listMap = new Map<string, string>()
     invoices.forEach(inv => {
-      if (inv.creator) {
-        listMap.set(inv.creator.id, inv.creator.full_name)
-      }
+      if (inv.creator) listMap.set(inv.creator.id, inv.creator.full_name)
     })
     return Array.from(listMap.entries()).map(([id, name]) => ({ id, name }))
   }, [invoices])
 
-  // Extract unique list of channels from invoices data
   const channelsList = useMemo(() => {
     const set = new Set<string>()
     invoices.forEach(inv => {
@@ -271,10 +171,8 @@ export default function InvoicesPage() {
     return Array.from(set).sort()
   }, [invoices])
 
-  // Filtered Invoices for Table
   const filteredInvoices = useMemo(() => {
     return invoices.filter(inv => {
-      // 1. Status Filter
       if (activeTab === 'draft' && inv.status !== 'pending') return false
       if (activeTab === 'shipped' && inv.status !== 'shipped') return false
       if (activeTab === 'unpaid') {
@@ -288,103 +186,112 @@ export default function InvoicesPage() {
       }
       if (activeTab === 'cancelled' && inv.status !== 'cancelled') return false
 
-      // 2. Creator Dropdown Filter
       if (selectedCreatorId !== 'all' && inv.creator?.id !== selectedCreatorId) return false
 
-      // 3. Channel Filter
       const invChannel = inv.raw_source_data?.source_order?.channel || inv.source_platform || 'Invoice'
       if (selectedChannel !== 'all' && invChannel !== selectedChannel) return false
 
-      // 4. Search Filter
       if (searchQuery.trim() === '') return true
       const q = searchQuery.toLowerCase()
-      const invNum = (inv.order_number || '').toLowerCase()
-      const custName = (inv.customers?.name || '').toLowerCase()
-      const custPhone = (inv.customers?.phone || '').toLowerCase()
-      const creatorName = (inv.creator?.full_name || '').toLowerCase()
-      const refNo = (inv.raw_source_data?.source_order?.reference_no || '').toLowerCase()
-      const channelStr = invChannel.toLowerCase()
-      return invNum.includes(q) || custName.includes(q) || custPhone.includes(q) || creatorName.includes(q) || refNo.includes(q) || channelStr.includes(q)
+      return (
+        (inv.order_number || '').toLowerCase().includes(q) ||
+        (inv.customers?.name || '').toLowerCase().includes(q) ||
+        (inv.customers?.phone || '').toLowerCase().includes(q) ||
+        (inv.creator?.full_name || '').toLowerCase().includes(q) ||
+        (inv.raw_source_data?.source_order?.reference_no || '').toLowerCase().includes(q) ||
+        invChannel.toLowerCase().includes(q)
+      )
     })
   }, [invoices, activeTab, selectedCreatorId, selectedChannel, searchQuery])
 
-  // Slice list for pagination-on-scroll (lazy load)
-  const displayedInvoices = useMemo(() => {
-    return filteredInvoices.slice(0, displayLimit)
-  }, [filteredInvoices, displayLimit])
+  const displayedInvoices = useMemo(
+    () => filteredInvoices.slice(0, displayLimit),
+    [filteredInvoices, displayLimit]
+  )
+
+  const selectedInvoice = useMemo(
+    () => invoices.find(i => i.id === selectedId) || null,
+    [invoices, selectedId]
+  )
+
+  const splitMode = isDesktop && Boolean(selectedInvoice)
+
+  const handleInvoiceUpdated = useCallback((updated: InvoiceRecord) => {
+    setInvoices(prev => prev.map(item => (item.id === updated.id ? { ...item, ...updated } : item)))
+  }, [])
 
   return (
-    <div className="w-full max-w-full min-w-0 space-y-5 text-[#1C1C1A] su-fade-in">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="text-2xl font-black tracking-tight text-[#1C1C1A]">Tagihan (Invoices)</h1>
-          <p className="text-sm text-[#70706E]">Kelola piutang, penagihan pelanggan, dan pembayaran</p>
-        </div>
+    <PageLayout
+      title="Tagihan (Invoices)"
+      actions={
         <Link
           href="/orders/invoices/new"
-          className="inline-flex items-center justify-center px-4 py-2 text-sm font-bold text-white bg-[#1E40AF] hover:bg-[#1D4ED8] rounded-xl shadow-sm transition-all duration-200 shrink-0"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md shadow-xs transition-colors"
         >
-          ➕ Buat Invoice Baru
+          <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
+            <path d="M5 12h14" /><path d="M12 5v14" />
+          </svg>
+          Buat Invoice Baru
         </Link>
-      </div>
-
-      {/* Metric Cards (Wave Apps Concept) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="p-5 rounded-2xl bg-white border border-[#EBEBEA] shadow-sm hover:border-[#1E40AF]/30 transition-all min-w-0 overflow-hidden">
-          <p className="text-xs font-semibold uppercase tracking-wider text-rose-600 truncate">Jatuh Tempo (Overdue)</p>
-          <p className="text-xl 2xl:text-2xl font-black mt-2 text-rose-700 tabular-nums truncate" title={formatIDR(metrics.overdue)}>
-            {formatIDR(metrics.overdue)}
-          </p>
-          <p className="text-[10px] text-[#70706E] mt-1">Sisa tagihan melewati tenggat waktu</p>
+      }
+    >
+      <div className="space-y-4">
+        {/* Zoho-style segmented KPI bar */}
+        <div className="bg-white border border-slate-200 rounded-lg grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setActiveTab('unpaid')}
+            className="p-4 text-left hover:bg-slate-50 transition-colors cursor-pointer"
+          >
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-rose-600">Jatuh Tempo</div>
+            <div className="text-lg font-bold text-rose-700 tabular-nums mt-1 truncate">{formatIDR(metrics.overdue)}</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('unpaid')}
+            className="p-4 text-left hover:bg-slate-50 transition-colors cursor-pointer"
+          >
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-blue-600">Belum Lunas</div>
+            <div className="text-lg font-bold text-blue-800 tabular-nums mt-1 truncate">{formatIDR(metrics.outstanding)}</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('draft')}
+            className="p-4 text-left hover:bg-slate-50 transition-colors cursor-pointer"
+          >
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-600">Draft</div>
+            <div className="text-lg font-bold text-amber-700 tabular-nums mt-1 truncate">{formatIDR(metrics.draft)}</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('paid')}
+            className="p-4 text-left hover:bg-slate-50 transition-colors cursor-pointer"
+          >
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-600">Terbayar (30 Hari)</div>
+            <div className="text-lg font-bold text-emerald-700 tabular-nums mt-1 truncate">{formatIDR(metrics.paid30Days)}</div>
+          </button>
         </div>
 
-        <div className="p-5 rounded-2xl bg-white border border-[#EBEBEA] shadow-sm hover:border-[#1E40AF]/30 transition-all min-w-0 overflow-hidden">
-          <p className="text-xs font-semibold uppercase tracking-wider text-blue-600 truncate">Belum Lunas (Outstanding)</p>
-          <p className="text-xl 2xl:text-2xl font-black mt-2 text-blue-800 tabular-nums truncate" title={formatIDR(metrics.outstanding)}>
-            {formatIDR(metrics.outstanding)}
-          </p>
-          <p className="text-[10px] text-[#70706E] mt-1">Total piutang tagihan aktif</p>
-        </div>
-
-        <div className="p-5 rounded-2xl bg-white border border-[#EBEBEA] shadow-sm hover:border-[#1E40AF]/30 transition-all min-w-0 overflow-hidden">
-          <p className="text-xs font-semibold uppercase tracking-wider text-amber-600 truncate">Draft</p>
-          <p className="text-xl 2xl:text-2xl font-black mt-2 text-amber-700 tabular-nums truncate" title={formatIDR(metrics.draft)}>
-            {formatIDR(metrics.draft)}
-          </p>
-          <p className="text-[10px] text-[#70706E] mt-1">Faktur belum resmi diterbitkan</p>
-        </div>
-
-        <div className="p-5 rounded-2xl bg-white border border-[#EBEBEA] shadow-sm hover:border-[#1E40AF]/30 transition-all min-w-0 overflow-hidden">
-          <p className="text-xs font-semibold uppercase tracking-wider text-emerald-600 truncate">Terbayar (30 Hari Terakhir)</p>
-          <p className="text-xl 2xl:text-2xl font-black mt-2 text-emerald-800 tabular-nums truncate" title={formatIDR(metrics.paid30Days)}>
-            {formatIDR(metrics.paid30Days)}
-          </p>
-          <p className="text-[10px] text-[#70706E] mt-1">Uang masuk dari penagihan invoice</p>
-        </div>
-      </div>
-
-      {/* Main Container */}
-      <div className="bg-white rounded-2xl border border-[#EBEBEA] shadow-sm overflow-hidden min-w-0">
-        {/* Filters bar */}
-        <div className="flex flex-col 2xl:flex-row 2xl:items-center justify-between gap-3 p-4 border-b border-[#EBEBEA] bg-[#FAFAFA]">
-          <div className="flex flex-wrap gap-1 bg-[#F0F0EF] p-1 rounded-xl w-fit max-w-full">
+        {/* Filter & Search Bar */}
+        <div className="bg-white border border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
             {[
               { id: 'all', label: 'Semua' },
               { id: 'unpaid', label: 'Belum Lunas' },
-              { id: 'partial', label: 'Sebagian / DP' },
+              { id: 'partial', label: 'DP' },
               { id: 'paid', label: 'Lunas' },
-              { id: 'shipped', label: 'Dikirim' },
               { id: 'draft', label: 'Draft' },
+              { id: 'shipped', label: 'Dikirim' },
               { id: 'cancelled', label: 'Batal' }
             ].map(tab => (
               <button
                 key={tab.id}
+                type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all whitespace-nowrap ${
+                className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
                   activeTab === tab.id
-                    ? 'bg-white text-[#1C1C1A] shadow-sm'
-                    : 'text-[#70706E] hover:text-[#1C1C1A]'
+                    ? 'bg-slate-800 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
                 }`}
               >
                 {tab.label}
@@ -392,155 +299,169 @@ export default function InvoicesPage() {
             ))}
           </div>
 
-          <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2 w-full 2xl:w-auto">
-            {/* Filter Kanal Sumber Dropdown */}
-            <select
-              value={selectedChannel}
-              onChange={e => setSelectedChannel(e.target.value)}
-              className="px-3 py-1.5 text-xs font-bold rounded-xl border border-[#EBEBEA] bg-white text-[#1C1C1A] focus:outline-none focus:ring-2 focus:ring-[#1E40AF]/20 focus:border-[#1E40AF] transition-all shrink-0"
-            >
-              <option value="all">Semua Kanal</option>
-              {channelsList.map(ch => (
-                <option key={ch} value={ch}>
-                  {ch}
-                </option>
-              ))}
-            </select>
-
-            {/* Filter Dibuat Oleh Dropdown */}
-            <select
-              value={selectedCreatorId}
-              onChange={e => setSelectedCreatorId(e.target.value)}
-              className="px-3 py-1.5 text-xs font-bold rounded-xl border border-[#EBEBEA] bg-white text-[#1C1C1A] focus:outline-none focus:ring-2 focus:ring-[#1E40AF]/20 focus:border-[#1E40AF] transition-all shrink-0"
-            >
-              <option value="all">Semua Pembuat</option>
-              {creatorsList.map(creator => (
-                <option key={creator.id} value={creator.id}>
-                  {creator.name}
-                </option>
-              ))}
-            </select>
-
-            <div className="relative flex-1 sm:min-w-[220px] 2xl:w-72 2xl:flex-initial">
-              <input
-                type="text"
-                placeholder="Cari nomor, pelanggan, ref..."
-                value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
-                className="w-full pl-9 pr-4 py-1.5 text-xs font-medium rounded-xl border border-[#EBEBEA] bg-white focus:outline-none focus:ring-2 focus:ring-[#1E40AF]/20 focus:border-[#1E40AF] transition-all placeholder:text-gray-400 placeholder:text-xs text-[#1C1C1A]"
-              />
-              <span className="absolute left-3 top-2.5 text-gray-400 text-xs">🔍</span>
-            </div>
+          <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-initial justify-end">
+            <input
+              type="text"
+              placeholder="Cari no. faktur, customer, ref..."
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+              className="w-full sm:w-56 px-3 py-1.5 text-xs border border-slate-200 rounded-md focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 outline-none"
+            />
+            {channelsList.length > 1 && (
+              <select
+                value={selectedChannel}
+                onChange={e => setSelectedChannel(e.target.value)}
+                className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-md bg-white text-slate-700 outline-none"
+              >
+                <option value="all">Semua Kanal</option>
+                {channelsList.map(ch => <option key={ch} value={ch}>{ch}</option>)}
+              </select>
+            )}
+            {creatorsList.length > 1 && (
+              <select
+                value={selectedCreatorId}
+                onChange={e => setSelectedCreatorId(e.target.value)}
+                className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-md bg-white text-slate-700 outline-none"
+              >
+                <option value="all">Semua Pembuat</option>
+                {creatorsList.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            )}
           </div>
         </div>
 
-        {/* Table Content */}
-        <div className="overflow-x-auto">
-          {loading && displayedInvoices.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-20 gap-3">
-              <div className="w-10 h-10 border-4 border-blue-600/20 border-t-blue-600 rounded-full animate-spin"></div>
-              <p className="text-sm font-bold text-[#70706E]">Memuat data invoice...</p>
-            </div>
-          ) : displayedInvoices.length === 0 ? (
-            <div className="text-center py-20">
-              <p className="text-5xl mb-4">📄</p>
-              <p className="text-base font-bold text-[#1C1C1A]">Tidak Ada Invoice Ditemukan</p>
-              <p className="text-xs text-[#70706E] mt-1">Silakan buat invoice baru atau ubah filter pencarian Anda</p>
-            </div>
-          ) : (
-            <>
-              <table className="w-full text-left border-collapse min-w-[820px]">
-                <thead>
-                  <tr className="border-b border-[#EBEBEA] text-xs font-bold uppercase tracking-wider text-[#70706E] bg-[#FAFAFA]">
-                    <th className="py-3.5 px-4 whitespace-nowrap">No. Invoice</th>
-                    <th className="py-3.5 px-4 whitespace-nowrap">Pelanggan</th>
-                    <th className="py-3.5 px-4 whitespace-nowrap">Sumber Pesanan</th>
-                    <th className="py-3.5 px-4 whitespace-nowrap">Pembuat</th>
-                    <th className="py-3.5 px-4 whitespace-nowrap">Tgl &amp; Jatuh Tempo</th>
-                    <th className="py-3.5 px-4 text-right whitespace-nowrap">Total &amp; Sisa</th>
-                    <th className="py-3.5 px-4 whitespace-nowrap">Status Dokumen</th>
-                    <th className="py-3.5 px-4 whitespace-nowrap">Pembayaran</th>
-                    <th className="py-3.5 px-4 text-center whitespace-nowrap">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#EBEBEA] text-sm text-[#1C1C1A]">
-                  {displayedInvoices.map(inv => {
-                    const invDate = new Date(inv.order_date).toLocaleDateString('id-ID', {
-                      day: 'numeric',
-                      month: 'short',
-                      year: 'numeric'
-                    })
-                    const dueDate = inv.raw_source_data?.due_date
-                      ? new Date(inv.raw_source_data.due_date).toLocaleDateString('id-ID', {
-                          day: 'numeric',
-                          month: 'short',
-                          year: 'numeric'
-                        })
-                      : '-'
+        {/* Master-Detail Split View */}
+        <div className={splitMode ? 'grid grid-cols-[360px_minmax(0,1fr)] gap-4 items-start' : ''}>
+          {/* Left / Full List */}
+          <div className="min-w-0 bg-white border border-slate-200 rounded-lg overflow-hidden">
+            {loading ? (
+              <div className="p-10 text-center text-[13px] text-slate-400">Memuat daftar invoice...</div>
+            ) : displayedInvoices.length === 0 ? (
+              <div className="p-10 text-center space-y-2">
+                <div className="text-sm font-medium text-slate-600">Tidak ada invoice ditemukan</div>
+                <div className="text-xs text-slate-400">Ubah filter atau buat faktur invoice baru.</div>
+              </div>
+            ) : splitMode ? (
+              <div className="divide-y divide-slate-100">
+                {displayedInvoices.map(inv => {
+                  const active = inv.id === selectedId
+                  return (
+                    <button
+                      key={inv.id}
+                      type="button"
+                      onClick={() => setSelectedId(inv.id)}
+                      className={`w-full text-left px-4 py-3 transition-colors cursor-pointer ${
+                        active ? 'bg-blue-50/70 border-l-2 border-l-blue-600' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[13px] font-semibold text-slate-900 truncate">
+                          {inv.customers?.name || 'Pelanggan Umum'}
+                        </span>
+                        <span className="text-[13px] font-bold text-slate-900 tabular-nums shrink-0">
+                          {formatIDR(inv.grand_total)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 mt-1">
+                        <span className="text-[11.5px] text-slate-500 font-mono truncate">
+                          {inv.order_number} · {formatDisplayDate(inv.order_date, 'short', timezone)}
+                        </span>
+                        {getPaymentStatusBadge(inv.payment_status, inv.status, inv.amount_paid, inv.grand_total)}
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                      <th className="py-2.5 px-4">Faktur</th>
+                      <th className="py-2.5 px-3">Pelanggan</th>
+                      <th className="py-2.5 px-3">Tanggal</th>
+                      <th className="py-2.5 px-3">Kanal</th>
+                      <th className="py-2.5 px-3">Status</th>
+                      <th className="py-2.5 px-3">Pembayaran</th>
+                      <th className="py-2.5 px-4 text-right">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-[13px]">
+                    {displayedInvoices.map(inv => {
+                      const ch = inv.raw_source_data?.source_order?.channel || inv.source_platform || 'Invoice'
+                      return (
+                        <tr
+                          key={inv.id}
+                          onClick={() => setSelectedId(inv.id)}
+                          className="hover:bg-slate-50/80 cursor-pointer transition-colors"
+                        >
+                          <td className="py-3 px-4 font-semibold text-blue-700 font-mono text-xs">{inv.order_number}</td>
+                          <td className="py-3 px-3">
+                            <div className="font-medium text-slate-800">{inv.customers?.name || 'Pelanggan Umum'}</div>
+                            {inv.customers?.phone && (
+                              <div className="text-[11px] text-slate-400 tabular-nums">{inv.customers.phone}</div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 text-xs text-slate-600 tabular-nums">
+                            {formatDisplayDate(inv.order_date, 'medium', timezone)}
+                          </td>
+                          <td className="py-3 px-3 text-xs text-slate-600">{ch}</td>
+                          <td className="py-3 px-3">{getDocStatusBadge(inv.status)}</td>
+                          <td className="py-3 px-3">
+                            {getPaymentStatusBadge(inv.payment_status, inv.status, inv.amount_paid, inv.grand_total)}
+                          </td>
+                          <td className="py-3 px-4 text-right font-semibold text-slate-900 tabular-nums">
+                            {formatIDR(inv.grand_total)}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
 
-                    const grandTotal = Number(inv.grand_total || 0)
-                    const amountPaid = Number(inv.amount_paid || 0)
-                    const isPaid = inv.payment_status ? inv.payment_status === 'paid' : inv.status === 'completed'
-                    const remaining = isPaid ? 0 : Math.max(0, grandTotal - amountPaid)
+            {displayedInvoices.length < filteredInvoices.length && (
+              <div ref={loadMoreRef} className="p-3 text-center text-xs text-slate-400 border-t border-slate-100">
+                Memuat lebih banyak...
+              </div>
+            )}
+          </div>
 
-                    return (
-                      <tr key={inv.id} className="hover:bg-[#F9F9F9] transition-all">
-                        <td className="p-4 font-bold text-[#1E40AF]">
-                          <Link href={`/orders/invoices/${inv.id}`} className="hover:underline">
-                            {inv.order_number}
-                          </Link>
-                        </td>
-                        <td className="p-4">
-                          <div className="font-semibold">{inv.customers?.name || 'Customer Umum'}</div>
-                          <div className="text-xs text-[#70706E]">{inv.customers?.phone || ''}</div>
-                        </td>
-                        <td className="p-4">
-                          {getChannelBadge(inv.source_platform, inv.raw_source_data?.source_order)}
-                        </td>
-                        <td className="p-4 text-slate-700">
-                          {inv.creator ? (
-                            <span className="font-bold text-xs">{inv.creator.full_name}</span>
-                          ) : (
-                            <span className="text-xs text-slate-400 italic">Sistem</span>
-                          )}
-                        </td>
-                        <td className="p-4 text-xs">
-                          <div className="text-[#1C1C1A] font-semibold">{invDate}</div>
-                          <div className="text-[#70706E] text-[11px]">Due: {dueDate}</div>
-                        </td>
-                        <td className="p-4 text-right">
-                          <div className="font-bold text-slate-800">{formatIDR(grandTotal)}</div>
-                          {remaining > 0 && inv.status !== 'pending' && inv.status !== 'cancelled' && (
-                            <div className={`text-[11px] font-bold ${amountPaid > 0 ? 'text-amber-700' : 'text-rose-600'}`}>
-                              Sisa: {formatIDR(remaining)}
-                            </div>
-                          )}
-                        </td>
-                        <td className="p-4">{getDocStatusBadge(inv.status)}</td>
-                        <td className="p-4">{getPaymentStatusBadge(inv.payment_status, inv.amount_paid, inv.grand_total)}</td>
-                        <td className="p-4 text-center">
-                          <Link
-                            href={`/orders/invoices/${inv.id}`}
-                            className="inline-flex items-center justify-center px-3 py-1 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg transition-all"
-                          >
-                            Lihat Detail 🔎
-                          </Link>
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-
-              {filteredInvoices.length > displayLimit && (
-                <div ref={loadMoreRef} className="py-4 text-center text-xs font-bold text-[#70706E] border-t border-[#EBEBEA] bg-[#FAFAFA]">
-                  Memuat lebih banyak invoice...
-                </div>
-              )}
-            </>
+          {/* Right Split View Pane (Desktop) */}
+          {splitMode && selectedInvoice && (
+            <InvoiceDetailPane
+              invoice={selectedInvoice}
+              businessId={businessId}
+              businessName={activeBusiness?.name || 'Bisnis Saya'}
+              timezone={timezone}
+              onClose={() => setSelectedId(null)}
+              onInvoiceUpdated={handleInvoiceUpdated}
+            />
           )}
         </div>
       </div>
-    </div>
+
+      {/* Mobile & Tablet Detail View */}
+      {!isDesktop && selectedInvoice && (
+        <FullScreenModal
+          isOpen={Boolean(selectedInvoice)}
+          onClose={() => setSelectedId(null)}
+          title={selectedInvoice.order_number}
+          description={`${selectedInvoice.customers?.name || 'Pelanggan Umum'} • ${formatDisplayDate(selectedInvoice.order_date, 'medium', timezone)}`}
+          desktopSize="lg"
+        >
+          <InvoiceDetailPane
+            invoice={selectedInvoice}
+            businessId={businessId}
+            businessName={activeBusiness?.name || 'Bisnis Saya'}
+            timezone={timezone}
+            inModal
+            onClose={() => setSelectedId(null)}
+            onInvoiceUpdated={handleInvoiceUpdated}
+          />
+        </FullScreenModal>
+      )}
+    </PageLayout>
   )
 }

@@ -171,26 +171,34 @@ function formatDDMMYYYY(date: Date, timezone: string): string {
 
 export async function GET(req: Request) {
   try {
-    const ctx = await getApiContext()
+    const { searchParams } = new URL(req.url)
+    const reqBizId = searchParams.get('business_id') || undefined
+    const ctx = await getApiContext({ req, requestedBusinessId: reqBizId })
     if (ctx.error) return ctx.error
     const { businessId, supabaseAdmin } = ctx
 
-    const { searchParams } = new URL(req.url)
     const status = searchParams.get('status')
     const paymentStatus = searchParams.get('payment_status')
     const onlyAccounts = searchParams.get('only_accounts') === 'true'
 
     if (onlyAccounts) {
-      const [paymentAccounts, customOptions, businessTaxes] = await Promise.all([
+      const [paymentAccounts, customOptions, businessTaxes, bizRes] = await Promise.all([
         getActivePaymentAccounts(businessId, supabaseAdmin),
         getBusinessCustomInvoiceOptions(businessId, supabaseAdmin),
-        getOrSeedBusinessTaxes(businessId, supabaseAdmin)
+        getOrSeedBusinessTaxes(businessId, supabaseAdmin),
+        supabaseAdmin
+          .from('businesses')
+          .select('default_tax_inclusive, is_pkp')
+          .eq('id', businessId)
+          .maybeSingle()
       ])
       return NextResponse.json({
         success: true,
         payment_accounts: paymentAccounts,
         custom_options: customOptions,
-        business_taxes: businessTaxes
+        business_taxes: businessTaxes,
+        default_tax_inclusive: Boolean(bizRes?.data?.default_tax_inclusive),
+        is_pkp: Boolean(bizRes?.data?.is_pkp)
       })
     }
 

@@ -251,16 +251,29 @@ export function InvoiceTaxControls({
       )}
 
       {/* Live Tax Breakdown Rows */}
-      {taxCalc.taxLines.length > 0 && (
-        <div className="space-y-1.5 pt-1 text-xs">
-          {taxCalc.isInclusive && taxCalc.salesTaxTotal > 0 && (
-            <div className="flex justify-between text-[#6B6B63]">
-              <span>DPP (Dasar Pengenaan Pajak)</span>
-              <span className="font-semibold text-[#1C1C1A]">
-                {formatIDR(taxCalc.netRevenueSubtotal)}
-              </span>
-            </div>
-          )}
+      {taxCalc.taxLines.length > 0 && (() => {
+        const customRatioLine = taxCalc.taxLines.find(
+          l => typeof l.dpp_ratio === 'number' && l.dpp_ratio > 0 && l.dpp_ratio < 0.9999
+        )
+        const showDppRow =
+          (taxCalc.isInclusive && taxCalc.salesTaxTotal > 0) || Boolean(customRatioLine)
+        const primaryDpp = customRatioLine ? customRatioLine.taxable_amount : taxCalc.netRevenueSubtotal
+        const dppLabelSuffix = customRatioLine
+          ? Math.abs((customRatioLine.dpp_ratio ?? 1) - 11 / 12) < 0.001
+            ? ' (11/12)'
+            : ` (${Math.round((customRatioLine.dpp_ratio ?? 1) * 1000) / 10}%)`
+          : ''
+
+        return (
+          <div className="space-y-1.5 pt-1 text-xs">
+            {showDppRow && primaryDpp > 0 && (
+              <div className="flex justify-between text-[#6B6B63]">
+                <span>DPP (Dasar Pengenaan Pajak){dppLabelSuffix}</span>
+                <span className="font-semibold text-[#1C1C1A]">
+                  {formatIDR(primaryDpp)}
+                </span>
+              </div>
+            )}
 
           {taxCalc.taxLines.map((line, idx) => {
             const isWithholding = line.tax_type === 'withholding_tax'
@@ -289,8 +302,9 @@ export function InvoiceTaxControls({
               </div>
             )
           })}
-        </div>
-      )}
+          </div>
+        )
+      })()}
     </div>
   )
 }

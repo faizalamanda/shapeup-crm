@@ -26,7 +26,11 @@ export async function GET(
       return NextResponse.json({ error: 'ID invoice tidak valid' }, { status: 400 })
     }
 
-    const ctx = await getApiContext()
+    const { searchParams } = new URL(req.url)
+    const reqBizId = searchParams.get('business_id') || undefined
+    const isSlim = searchParams.get('slim') === '1' || searchParams.get('slim') === 'true'
+
+    const ctx = await getApiContext({ req, requestedBusinessId: reqBizId })
     if (ctx.error) return ctx.error
     const { businessId, supabaseAdmin } = ctx
 
@@ -42,8 +46,30 @@ export async function GET(
       return NextResponse.json({ error: 'Invoice tidak ditemukan' }, { status: 404 })
     }
 
+    if (isSlim) {
+      const [paymentAccounts, customOptions, businessTaxes, bizRes] = await Promise.all([
+        getActivePaymentAccounts(businessId, supabaseAdmin),
+        getBusinessCustomInvoiceOptions(businessId, supabaseAdmin),
+        getOrSeedBusinessTaxes(businessId, supabaseAdmin),
+        supabaseAdmin
+          .from('businesses')
+          .select('default_tax_inclusive, is_pkp')
+          .eq('id', businessId)
+          .maybeSingle()
+      ])
+      return NextResponse.json({
+        success: true,
+        payment_accounts: paymentAccounts,
+        custom_options: customOptions,
+        business_taxes: businessTaxes,
+        default_tax_inclusive: Boolean(bizRes?.data?.default_tax_inclusive),
+        is_pkp: Boolean(bizRes?.data?.is_pkp),
+        invoice
+      })
+    }
+
     // Fetch active Cash/Bank COA accounts of this business, order_payments, custom options, Business Taxes, and Customer Store Credit in parallel (0ms extra latency)
-    const [{ data: allOrderPays }, paymentAccounts, customOptions, scRes, accountMap, businessTaxes] = await Promise.all([
+    const [{ data: allOrderPays }, paymentAccounts, customOptions, scRes, accountMap, businessTaxes, bizRes] = await Promise.all([
       supabaseAdmin
         .from('order_payments')
         .select('*')
@@ -62,7 +88,12 @@ export async function GET(
           ).catch(() => ({ data: null }))
         : Promise.resolve({ data: null }),
       getOrCreateDefaultAccounts(businessId, supabaseAdmin),
-      getOrSeedBusinessTaxes(businessId, supabaseAdmin)
+      getOrSeedBusinessTaxes(businessId, supabaseAdmin),
+      supabaseAdmin
+        .from('businesses')
+        .select('default_tax_inclusive, is_pkp')
+        .eq('id', businessId)
+        .maybeSingle()
     ])
 
     const storeCreditAccId = accountMap['202000'] || null
@@ -138,6 +169,8 @@ export async function GET(
       payment_accounts: paymentAccounts,
       custom_options: customOptions,
       business_taxes: businessTaxes,
+      default_tax_inclusive: Boolean(bizRes?.data?.default_tax_inclusive),
+      is_pkp: Boolean(bizRes?.data?.is_pkp),
       invoice: {
         ...invoice,
         payment_status: normalizedPaymentStatus,

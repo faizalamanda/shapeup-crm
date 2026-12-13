@@ -1,6 +1,8 @@
 "use client"
 
-import { useState, useEffect, useRef, useMemo } from 'react'
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
+import { createPortal } from 'react-dom'
+import { useComboboxNavigation } from '@/hooks/useComboboxNavigation'
 import {
   useCustomerDirectory,
   matchesCustomerQuery,
@@ -34,10 +36,9 @@ export function CustomerSelectCombobox({
   label = 'Customer',
   placeholder = 'Cari & pilih customer (ketik nama / no HP 08... atau 628...)...'
 }: CustomerSelectComboboxProps) {
-  const [isOpen, setIsOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchingServer, setSearchingServer] = useState(false)
-  const containerRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
 
   const {
     customers: storeCustomers,
@@ -73,23 +74,11 @@ export function CustomerSelectCombobox({
     [allCustomers, selectedCustomerId]
   )
 
-  // Sync input value when customer selection changes from outside
   useEffect(() => {
     if (selectedCustomer) {
       setSearchQuery('')
     }
   }, [selectedCustomer])
-
-  // Close dropdown on outside click
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [])
 
   // Symmetric local filtering (supports 08... <-> 628... phone matching & null-safety)
   const filteredCustomers = useMemo(() => {
@@ -97,6 +86,48 @@ export function CustomerSelectCombobox({
     if (!q) return allCustomers
     return allCustomers.filter(c => matchesCustomerQuery(c, q))
   }, [allCustomers, searchQuery])
+
+  // Slice rendered items to MAX_VISIBLE_ITEMS for 0ms DOM performance
+  const visibleCustomers = useMemo(
+    () => filteredCustomers.slice(0, MAX_VISIBLE_ITEMS),
+    [filteredCustomers]
+  )
+
+  const handleOutsideClose = useCallback(() => {
+    setSearchQuery('')
+  }, [])
+
+  const {
+    isOpen,
+    setIsOpen,
+    activeIndex,
+    setActiveIndex,
+    dropdownStyle,
+    containerRef,
+    dropdownRef,
+    itemRefs,
+    handleKeyDown
+  } = useComboboxNavigation({
+    itemCount: visibleCustomers.length,
+    searchQuery,
+    minWidth: 300,
+    disabled,
+    onOutsideClose: handleOutsideClose,
+    onSelectIndex: idx => {
+      const target = visibleCustomers[idx]
+      if (target) {
+        onSelectCustomer(target.id)
+        onSelectCustomerObject?.(target)
+        setSearchQuery('')
+        setIsOpen(false)
+        inputRef.current?.blur()
+      }
+    },
+    onEscape: () => {
+      setSearchQuery('')
+      inputRef.current?.blur()
+    }
+  })
 
   // Hybrid Server Search Fallback: if user types >= 2 chars and local matches are < 5,
   // query server in background to guarantee 100% recall
@@ -122,19 +153,13 @@ export function CustomerSelectCombobox({
     }
   }, [searchQuery, isOpen, filteredCustomers.length, searchServer])
 
-  // Slice rendered items to MAX_VISIBLE_ITEMS for 0ms DOM performance
-  const visibleCustomers = useMemo(
-    () => filteredCustomers.slice(0, MAX_VISIBLE_ITEMS),
-    [filteredCustomers]
-  )
-
   return (
-    <div className="relative w-full" ref={containerRef}>
+    <div className="relative w-full" ref={containerRef} onKeyDown={handleKeyDown}>
       {label && (
-        <div className="flex items-center justify-between mb-1">
-          <label className="text-xs font-bold text-[#70706E] block">{label}</label>
+        <div className="flex items-center justify-between mb-1.5">
+          <label className="text-xs font-medium text-slate-600 block">{label}</label>
           {allCustomers.length > 0 && (
-            <span className="text-[10px] font-semibold text-slate-400">
+            <span className="text-[11px] font-medium text-slate-400 tabular-nums">
               {allCustomers.length.toLocaleString('id-ID')} terdaftar
             </span>
           )}
@@ -144,6 +169,7 @@ export function CustomerSelectCombobox({
       {/* Input box */}
       <div className="relative flex items-center">
         <input
+          ref={inputRef}
           type="text"
           disabled={disabled}
           placeholder={storeLoading && allCustomers.length === 0 ? 'Memuat daftar pelanggan...' : placeholder}
@@ -164,120 +190,159 @@ export function CustomerSelectCombobox({
             setSearchQuery(e.target.value)
             if (!isOpen) setIsOpen(true)
           }}
-          className="w-full p-2.5 pr-16 text-sm rounded-xl border border-[#EBEBEA] bg-white disabled:bg-gray-50 focus:ring-2 focus:ring-blue-100 focus:outline-none transition-all"
+          className="w-full min-h-[38px] px-3 py-2 pr-14 text-[13px] font-normal leading-snug rounded-md border border-slate-200 bg-white text-slate-800 disabled:bg-slate-50 disabled:text-slate-400 focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 outline-none transition-all placeholder:text-slate-400"
         />
 
-        <div className="absolute right-2 flex items-center gap-1">
+        <div className="absolute right-2 flex items-center gap-0.5">
           {selectedCustomerId && !disabled && (
             <button
               type="button"
+              tabIndex={-1}
               onClick={e => {
                 e.stopPropagation()
                 onSelectCustomer('')
                 onSelectCustomerObject?.(null)
                 setSearchQuery('')
                 setIsOpen(false)
+                inputRef.current?.focus()
               }}
-              className="p-1 text-xs text-gray-400 hover:text-rose-600 font-bold transition-colors"
+              className="p-1 text-slate-400 hover:text-rose-600 rounded transition-colors cursor-pointer"
               title="Hapus pilihan customer"
+              aria-label="Hapus pilihan customer"
             >
-              ✕
+              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M18 6 6 18" />
+                <path d="m6 6 12 12" />
+              </svg>
             </button>
           )}
 
           <button
             type="button"
+            tabIndex={-1}
             disabled={disabled}
-            onClick={() => !disabled && setIsOpen(!isOpen)}
-            className="p-1 text-xs text-gray-400 hover:text-gray-600"
+            onClick={() => {
+              if (disabled) return
+              if (isOpen) {
+                setIsOpen(false)
+              } else {
+                setIsOpen(true)
+                inputRef.current?.focus()
+              }
+            }}
+            className="p-1 text-slate-400 hover:text-slate-600 rounded transition-colors cursor-pointer"
+            aria-label="Toggle daftar customer"
           >
-            {isOpen ? '▲' : '▼'}
+            <svg className={`w-3.5 h-3.5 transition-transform duration-150 ${isOpen ? 'rotate-180' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
           </button>
         </div>
       </div>
 
-      {/* Dropdown list */}
-      {isOpen && !disabled && (
-        <div className="absolute left-0 right-0 mt-1 max-h-64 overflow-y-auto bg-white border border-[#EBEBEA] rounded-xl shadow-lg z-50 divide-y divide-gray-50 animate-in fade-in zoom-in-95 duration-100">
+      {/* Portal Dropdown list */}
+      {isOpen && !disabled && dropdownStyle && typeof document !== 'undefined' && createPortal(
+        <div
+          ref={dropdownRef}
+          style={{
+            position: 'fixed',
+            top: dropdownStyle.top,
+            left: dropdownStyle.left,
+            width: dropdownStyle.width,
+            zIndex: 9999
+          }}
+          className="max-h-72 overflow-y-auto bg-white border border-slate-200 rounded-lg shadow-xl divide-y divide-slate-100"
+        >
           {visibleCustomers.length > 0 ? (
             <>
-              {visibleCustomers.map(c => {
+              {visibleCustomers.map((c, idx) => {
                 const isSelected = c.id === selectedCustomerId
+                const isActive = idx === activeIndex
+                const mk = c.metadata?.marketplace_profiles
+                const mkList = mk
+                  ? Object.entries(mk)
+                      .filter(([k, v]) => Boolean(v) && k !== 'other_platform')
+                      .map(([k, v]) => {
+                        const mkLabel =
+                          k === 'other_handle'
+                            ? (mk.other_platform ? String(mk.other_platform).trim() : 'Marketplace')
+                            : k.charAt(0).toUpperCase() + k.slice(1)
+                        return `${mkLabel}: ${String(v).replace(/^@/, '')}`
+                      })
+                  : []
+
                 return (
                   <button
                     key={c.id}
+                    ref={el => { itemRefs.current[idx] = el }}
                     type="button"
-                    onMouseDown={() => {
+                    onMouseEnter={() => setActiveIndex(idx)}
+                    onMouseDown={e => {
+                      e.preventDefault()
                       onSelectCustomer(c.id)
                       onSelectCustomerObject?.(c)
                       setSearchQuery('')
                       setIsOpen(false)
+                      inputRef.current?.blur()
                     }}
-                    className={`w-full text-left p-3 text-xs transition-colors flex items-center justify-between ${
-                      isSelected
-                        ? 'bg-blue-50/70 font-bold text-blue-900'
-                        : 'hover:bg-gray-50 text-slate-800 font-medium'
+                    className={`w-full text-left px-3 py-2 text-[13px] transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+                      isActive
+                        ? 'bg-blue-50/80 text-blue-900'
+                        : isSelected
+                          ? 'bg-slate-50 text-slate-900'
+                          : 'hover:bg-slate-50 text-slate-800'
                     }`}
                   >
                     <div className="flex flex-col min-w-0 pr-2">
-                      <span className="font-bold text-slate-900 text-xs truncate">👤 {c.name}</span>
-                      {(() => {
-                        const mk = c.metadata?.marketplace_profiles
-                        const mkList = mk
-                          ? Object.entries(mk)
-                              .filter(([k, v]) => Boolean(v) && k !== 'other_platform')
-                              .map(([k, v]) => {
-                                const label =
-                                  k === 'other_handle'
-                                    ? (mk.other_platform ? String(mk.other_platform).trim() : 'Marketplace')
-                                    : k.charAt(0).toUpperCase() + k.slice(1)
-                                return `${label}: ${String(v).replace(/^@/, '')}`
-                              })
-                          : []
-                        return (
-                          <span className="text-[11px] text-slate-500 font-mono truncate">
-                            {c.phone ? `📱 ${c.phone}` : (mkList.length > 0 ? `🛍️ ${mkList.slice(0, 2).join(' • ')}` : '📱 (Tanpa No HP)')}
-                            {c.phone && mkList.length > 0 ? ` • 🛍️ ${mkList.slice(0, 2).join(' • ')}` : ''}
-                            {c.email ? ` • ✉️ ${c.email}` : ''}
-                          </span>
-                        )
-                      })()}
+                      <span className="text-[13px] font-medium text-slate-800 truncate">{c.name}</span>
+                      <span className="text-[11.5px] text-slate-500 tabular-nums truncate">
+                        {c.phone || (mkList.length > 0 ? mkList.slice(0, 2).join(' · ') : 'Tanpa No. HP')}
+                        {c.phone && mkList.length > 0 ? ` · ${mkList.slice(0, 2).join(' · ')}` : ''}
+                        {c.email ? ` · ${c.email}` : ''}
+                      </span>
                     </div>
                     {isSelected && (
-                      <span className="text-blue-600 font-bold text-xs shrink-0">✓ Selected</span>
+                      <svg className="w-3.5 h-3.5 text-blue-600 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M20 6 9 17l-5-5" />
+                      </svg>
                     )}
                   </button>
                 )
               })}
 
               {filteredCustomers.length > MAX_VISIBLE_ITEMS && (
-                <div className="px-3 py-2 bg-slate-50 text-[11px] text-slate-500 font-semibold text-center">
-                  Menampilkan {MAX_VISIBLE_ITEMS} dari {filteredCustomers.length.toLocaleString('id-ID')} pelanggan — ketik nama / No. HP untuk mempersempit pencarian
+                <div className="px-3 py-2 bg-slate-50 text-[11px] text-slate-500 font-medium text-center">
+                  Menampilkan {MAX_VISIBLE_ITEMS} dari {filteredCustomers.length.toLocaleString('id-ID')} pelanggan — ketik nama / No. HP untuk memfilter
                 </div>
               )}
             </>
           ) : (
-            <div className="p-3 text-xs text-slate-500 font-medium text-center">
+            <div className="p-3 text-xs text-slate-500 text-center">
               {searchingServer || storeLoading
                 ? `Mencari "${searchQuery}" di database...`
                 : `Customer "${searchQuery}" tidak ditemukan.`}
             </div>
           )}
 
-          {/* Add New Customer button inside dropdown */}
           {onAddNewCustomer && (
             <button
               type="button"
-              onMouseDown={() => {
+              onMouseDown={e => {
+                e.preventDefault()
                 setIsOpen(false)
                 onAddNewCustomer(searchQuery.trim())
               }}
-              className="w-full text-left p-3 text-xs text-[#1E40AF] hover:bg-[#1E40AF]/5 font-black border-t border-gray-100 flex items-center gap-1.5 transition-colors sticky bottom-0 bg-white"
+              className="w-full text-left px-3 py-2.5 text-xs text-blue-600 hover:bg-blue-50 font-semibold border-t border-slate-100 flex items-center gap-1.5 transition-colors sticky bottom-0 bg-white cursor-pointer"
             >
-              ➕ {searchQuery.trim() ? `Tambah "${searchQuery.trim()}" sebagai Customer Baru` : 'Tambah Customer Baru'}
+              <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M5 12h14" />
+                <path d="M12 5v14" />
+              </svg>
+              <span>{searchQuery.trim() ? `Tambah "${searchQuery.trim()}" sebagai Customer Baru` : 'Tambah Customer Baru'}</span>
             </button>
           )}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   )
