@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { rankProductsByQuery } from '@/lib/productSearchHelper'
+import { useComboboxNavigation } from '@/hooks/useComboboxNavigation'
 
 export type ProductComboboxItem = {
   id: string
@@ -38,6 +39,8 @@ interface ProductSelectComboboxProps {
   showCostPrice?: boolean
 }
 
+const MAX_VISIBLE_ITEMS = 50
+
 export function ProductSelectCombobox({
   products,
   selectedProductId,
@@ -51,135 +54,69 @@ export function ProductSelectCombobox({
   placeholder = 'Nama Produk',
   showCostPrice = false
 }: ProductSelectComboboxProps) {
-  const [isOpen, setIsOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
-  const [activeIndex, setActiveIndex] = useState(0)
-  const [dropdownStyle, setDropdownStyle] = useState<{ top: number; left: number; width: number } | null>(null)
-  const containerRef = useRef<HTMLDivElement>(null)
-  const dropdownRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const itemRefs = useRef<(HTMLButtonElement | null)[]>([])
 
-  const updatePosition = useCallback(() => {
-    if (!containerRef.current) return
-    const rect = containerRef.current.getBoundingClientRect()
-    const vw = window.innerWidth
-    const desiredWidth = Math.min(Math.max(rect.width, 300), vw - 24)
-    const left = Math.max(12, Math.min(rect.left, vw - desiredWidth - 12))
-    const spaceBelow = window.innerHeight - rect.bottom
-    const openUpward = spaceBelow < 240 && rect.top > 240
-    setDropdownStyle({
-      top: openUpward ? Math.max(8, rect.top - 244) : rect.bottom + 4,
-      left,
-      width: desiredWidth
-    })
-  }, [])
-
-  useEffect(() => {
-    if (!isOpen) return
-    updatePosition()
-    window.addEventListener('scroll', updatePosition, true)
-    window.addEventListener('resize', updatePosition)
-    return () => {
-      window.removeEventListener('scroll', updatePosition, true)
-      window.removeEventListener('resize', updatePosition)
-    }
-  }, [isOpen, updatePosition])
-
-  // Find stored product match (variant-aware)
-  const selectedProduct = products.find(p => {
-    if (selectedProductId && p.id === selectedProductId) {
-      if (selectedVariantId) {
-        return p.variant_id === selectedVariantId
-      }
-      if (!p.variant_id) {
-        return true
-      }
-    }
-    if (selectedProductName && p.name.toLowerCase() === selectedProductName.toLowerCase()) {
-      return true
-    }
-    return false
-  })
-
-  // Close dropdown on outside click & reset search query if no product selected
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      const target = e.target as Node
-      if (
-        containerRef.current &&
-        !containerRef.current.contains(target) &&
-        (!dropdownRef.current || !dropdownRef.current.contains(target))
-      ) {
-        setIsOpen(false)
-        setSearchQuery('')
-        // Strict-select mode: if no valid product is linked (no ID) and custom names
-        // are not allowed, clear the dangling text so invalid data can't be saved.
-        if (!onChangeCustomName && !selectedProductId) {
-          onClearProduct()
+  const selectedProduct = useMemo(
+    () =>
+      products.find(p => {
+        if (selectedProductId && p.id === selectedProductId) {
+          if (selectedVariantId) return p.variant_id === selectedVariantId
+          if (!p.variant_id) return true
         }
-      }
-    }
-    document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [selectedProductId, onChangeCustomName, onClearProduct])
+        if (selectedProductName && (p.name || '').toLowerCase() === selectedProductName.toLowerCase()) {
+          return true
+        }
+        return false
+      }),
+    [products, selectedProductId, selectedVariantId, selectedProductName]
+  )
 
-  // Filter & rank products using Universal BM25F Product Search Engine:
-  // - Prioritizes Product Name matches over partial SKU matches
-  // - Automatically deactivates SKU matching/weighting when query contains space (including trailing space "SRJ ")
-  const sortedProducts = useMemo(() => {
-    return rankProductsByQuery(products, searchQuery)
-  }, [products, searchQuery])
-  const filteredProducts = sortedProducts
+  const sortedProducts = useMemo(
+    () => rankProductsByQuery(products, searchQuery),
+    [products, searchQuery]
+  )
 
   // DOM Windowing: Limit rendered nodes to 50 items for 0ms dropdown open latency on > 1,000 products
-  const MAX_VISIBLE_ITEMS = 50
-  const visibleProducts = sortedProducts.slice(0, MAX_VISIBLE_ITEMS)
+  const visibleProducts = useMemo(
+    () => sortedProducts.slice(0, MAX_VISIBLE_ITEMS),
+    [sortedProducts]
+  )
 
-  useEffect(() => {
-    setActiveIndex(0)
-  }, [searchQuery, isOpen])
-
-  useEffect(() => {
-    if (!isOpen) return
-    const el = itemRefs.current[activeIndex]
-    if (el) el.scrollIntoView({ block: 'nearest' })
-  }, [activeIndex, isOpen])
-
-  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (disabled) return
-    if (e.key === 'ArrowDown') {
-      e.preventDefault()
-      if (!isOpen) {
-        setIsOpen(true)
-        setActiveIndex(0)
-      } else if (visibleProducts.length > 0) {
-        setActiveIndex(prev => (prev + 1) % visibleProducts.length)
-      }
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault()
-      if (!isOpen) {
-        setIsOpen(true)
-        setActiveIndex(Math.max(0, visibleProducts.length - 1))
-      } else if (visibleProducts.length > 0) {
-        setActiveIndex(prev => (prev - 1 + visibleProducts.length) % visibleProducts.length)
-      }
-    } else if (e.key === 'Enter') {
-      e.preventDefault()
-      if (isOpen && visibleProducts.length > 0) {
-        const target = visibleProducts[activeIndex] || visibleProducts[0]
-        if (target) {
-          onSelectProduct(target)
-          setSearchQuery('')
-          setIsOpen(false)
-        }
-      }
-    } else if (e.key === 'Escape' && isOpen) {
-      e.preventDefault()
-      setIsOpen(false)
-      setSearchQuery('')
+  const handleOutsideClose = useCallback(() => {
+    setSearchQuery('')
+    if (!onChangeCustomName && !selectedProductId) {
+      onClearProduct()
     }
-  }
+  }, [onChangeCustomName, selectedProductId, onClearProduct])
+
+  const {
+    isOpen,
+    setIsOpen,
+    activeIndex,
+    setActiveIndex,
+    dropdownStyle,
+    updatePosition,
+    containerRef,
+    dropdownRef,
+    itemRefs,
+    handleKeyDown
+  } = useComboboxNavigation({
+    itemCount: visibleProducts.length,
+    searchQuery,
+    minWidth: 320,
+    disabled,
+    onOutsideClose: handleOutsideClose,
+    onSelectIndex: idx => {
+      const target = visibleProducts[idx]
+      if (target) {
+        onSelectProduct(target)
+        setSearchQuery('')
+        setIsOpen(false)
+      }
+    },
+    onEscape: () => setSearchQuery('')
+  })
 
   const hasSelection = Boolean(selectedProduct || selectedProductName)
   const displayValue = isOpen
@@ -195,7 +132,7 @@ export function ProductSelectCombobox({
   }, [displayValue, isOpen, updatePosition])
 
   return (
-    <div className="relative w-full" ref={containerRef}>
+    <div className="relative w-full" ref={containerRef} onKeyDown={handleKeyDown}>
       <div className="relative flex items-center">
         <textarea
           ref={textareaRef}
@@ -217,34 +154,59 @@ export function ProductSelectCombobox({
               onChangeCustomName(val)
             }
           }}
-          onKeyDown={handleInputKeyDown}
-          className="w-full min-h-[38px] px-3 py-2 pr-12 text-[13px] font-medium leading-snug rounded-md border border-slate-200 bg-white text-slate-800 disabled:bg-slate-50 disabled:text-slate-400 focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 outline-none transition-all resize-none overflow-hidden placeholder:text-slate-400"
+          className="w-full min-h-[38px] px-3 py-2 pr-14 text-[13px] font-normal leading-snug rounded-md border border-slate-200 bg-white text-slate-800 disabled:bg-slate-50 disabled:text-slate-400 focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 outline-none transition-all resize-none overflow-hidden placeholder:text-slate-400"
         />
 
-        <div className="absolute right-2 flex items-center gap-1">
+        <div className="absolute right-2 flex items-center gap-0.5">
           {hasSelection && !disabled && (
             <button
               type="button"
+              tabIndex={-1}
               onClick={e => {
                 e.stopPropagation()
                 onClearProduct()
                 setSearchQuery('')
                 setIsOpen(false)
+                textareaRef.current?.focus()
               }}
-              className="p-1 text-xs text-gray-400 hover:text-red-600 font-bold transition-colors cursor-pointer"
+              className="p-1 text-slate-400 hover:text-rose-600 rounded transition-colors cursor-pointer"
               title="Hapus pilihan produk"
+              aria-label="Hapus pilihan produk"
             >
-              ✕
+              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M18 6 6 18" />
+                <path d="m6 6 12 12" />
+              </svg>
             </button>
           )}
 
           <button
             type="button"
+            tabIndex={-1}
             disabled={disabled}
-            onClick={() => !disabled && setIsOpen(!isOpen)}
-            className="p-1 text-xs text-gray-400 hover:text-gray-600 cursor-pointer"
+            onClick={() => {
+              if (disabled) return
+              const next = !isOpen
+              setIsOpen(next)
+              if (next) {
+                setSearchQuery('')
+                textareaRef.current?.focus()
+              }
+            }}
+            className="p-1 text-slate-400 hover:text-slate-600 rounded transition-colors cursor-pointer disabled:cursor-not-allowed"
+            aria-label="Buka daftar produk"
           >
-            {isOpen ? '▲' : '▼'}
+            <svg
+              className={`w-3.5 h-3.5 transition-transform duration-150 ${isOpen ? 'rotate-180' : ''}`}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="m6 9 6 6 6-6" />
+            </svg>
           </button>
         </div>
       </div>
@@ -254,7 +216,7 @@ export function ProductSelectCombobox({
         <div
           ref={dropdownRef}
           style={{ position: 'fixed', top: dropdownStyle.top, left: dropdownStyle.left, width: dropdownStyle.width, zIndex: 9999 }}
-          className="max-h-60 overflow-y-auto bg-white border border-gray-200 rounded-lg shadow-xl divide-y divide-gray-100 animate-in fade-in zoom-in-95 duration-100"
+          className="max-h-60 overflow-y-auto bg-white border border-slate-200 rounded-md shadow-lg py-1"
         >
           {visibleProducts.length > 0 ? (
             <>
@@ -276,72 +238,101 @@ export function ProductSelectCombobox({
                     }}
                     type="button"
                     onMouseEnter={() => setActiveIndex(idx)}
-                    onMouseDown={() => {
+                    onMouseDown={e => {
+                      e.preventDefault()
                       onSelectProduct(p)
                       setSearchQuery('')
                       setIsOpen(false)
                     }}
-                    className={`w-full text-left p-2.5 text-xs transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+                    className={`w-full text-left px-3 py-2 text-[13px] transition-colors flex items-center justify-between gap-2.5 cursor-pointer ${
                       isHighlighted
-                        ? 'bg-blue-50 font-semibold text-blue-900'
+                        ? 'bg-blue-50/80 text-blue-900'
                         : isSelected
-                        ? 'bg-blue-50/50 font-bold text-blue-900'
-                        : 'hover:bg-gray-50 text-gray-800 font-medium'
+                        ? 'bg-slate-50 text-slate-900'
+                        : 'hover:bg-slate-50 text-slate-700'
                     }`}
                   >
                     <div className="min-w-0 flex-1">
-                      <span className="font-bold text-gray-900">📦 {p.name}</span>
-                      {p.sku && <span className="ml-1.5 text-[10px] font-mono text-gray-500">(SKU: {p.sku})</span>}
-                      {hasStockInfo && (
-                        <span className={`ml-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded-md ${
-                          Number(p.stock_quantity) > 0
-                            ? 'bg-emerald-50 text-emerald-700'
-                            : 'bg-rose-50 text-rose-700'
-                        }`}>
-                          Stok: {p.stock_quantity}
-                        </span>
+                      <div className="font-medium text-slate-800 leading-snug">{p.name}</div>
+                      {(p.sku || hasStockInfo) && (
+                        <div className="flex items-center flex-wrap gap-1.5 mt-0.5">
+                          {p.sku && (
+                            <span className="text-[11px] font-mono text-slate-500">
+                              SKU: {p.sku}
+                            </span>
+                          )}
+                          {hasStockInfo && (
+                            <span
+                              className={`text-[11px] font-medium px-1.5 py-0.2 rounded tabular-nums ${
+                                Number(p.stock_quantity) > 0
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-rose-50 text-rose-700'
+                              }`}
+                            >
+                              Stok: {p.stock_quantity}
+                            </span>
+                          )}
+                        </div>
                       )}
                     </div>
-                    <span className="text-blue-700 font-bold shrink-0">{formatIDR(displayPrice)}</span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[12.5px] font-medium text-slate-700 tabular-nums">
+                        {formatIDR(displayPrice)}
+                      </span>
+                      {isSelected && (
+                        <svg className="w-4 h-4 text-blue-600 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M20 6 9 17l-5-5" />
+                        </svg>
+                      )}
+                    </div>
                   </button>
                 )
               })}
-              {filteredProducts.length > MAX_VISIBLE_ITEMS && (
-                <div className="px-3 py-2 bg-slate-50 text-[11px] text-gray-500 font-semibold text-center">
-                  Menampilkan {MAX_VISIBLE_ITEMS} dari {filteredProducts.length.toLocaleString('id-ID')} item — ketik nama atau SKU untuk memfilter
+              {sortedProducts.length > MAX_VISIBLE_ITEMS && (
+                <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-100 text-[11px] text-slate-500 text-center">
+                  Menampilkan {MAX_VISIBLE_ITEMS} dari {sortedProducts.length.toLocaleString('id-ID')} item — ketik nama atau SKU untuk memfilter
                 </div>
               )}
             </>
           ) : (
-            <div className="p-3 text-xs text-gray-500 font-medium text-center">
+            <div className="px-3 py-3 text-[12.5px] text-slate-500 text-center">
               Produk &quot;{searchQuery}&quot; tidak ditemukan.
             </div>
           )}
 
-          {/* Quick Add Product action or Custom Name option */}
           {searchQuery.trim() && onChangeCustomName && (
             <button
               type="button"
-              onMouseDown={() => {
+              onMouseDown={e => {
+                e.preventDefault()
                 setIsOpen(false)
                 onChangeCustomName(searchQuery.trim())
               }}
-              className="w-full text-left p-2.5 text-xs text-blue-700 hover:bg-blue-50 font-bold border-t border-gray-100 flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="w-full text-left px-3 py-2 text-[12.5px] text-slate-700 hover:bg-slate-50 font-medium border-t border-slate-100 flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              ✏️ Gunakan &quot;{searchQuery.trim()}&quot; sebagai nama manual
+              <svg className="w-3.5 h-3.5 text-slate-500 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 20h9" />
+                <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+              </svg>
+              <span>Gunakan &quot;{searchQuery.trim()}&quot; sebagai nama manual</span>
             </button>
           )}
 
           {onAddNewProduct && (
             <button
               type="button"
-              onMouseDown={() => {
+              onMouseDown={e => {
+                e.preventDefault()
                 setIsOpen(false)
                 onAddNewProduct(searchQuery.trim())
               }}
-              className="w-full text-left p-2.5 text-xs text-blue-700 hover:bg-blue-50 font-black border-t border-gray-100 flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="w-full text-left px-3 py-2 text-[12.5px] text-blue-600 hover:bg-blue-50/70 font-medium border-t border-slate-100 flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              ➕ {searchQuery.trim() ? `Tambah "${searchQuery.trim()}" sebagai Produk Baru` : 'Tambah Produk Baru'}
+              <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M5 12h14" />
+                <path d="M12 5v14" />
+              </svg>
+              <span>{searchQuery.trim() ? `Tambah "${searchQuery.trim()}" sebagai Produk Baru` : 'Tambah Produk Baru'}</span>
             </button>
           )}
         </div>,

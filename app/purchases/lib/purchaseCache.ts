@@ -13,15 +13,28 @@ export type PurchasePaymentCacheRow = {
   status?: string | null
 }
 
+export type PurchaseLookupCacheData = {
+  suppliers: Supplier[]
+  accounts: Account[]
+  taxes: BusinessTaxRate[]
+  countryCode?: string
+  isPkp?: boolean
+  defaultTaxInclusive?: boolean
+}
+
 const listMemCache = new Map<string, CacheEntry<{ data: Purchase[]; totalCount: number }>>()
+const detailMemCache = new Map<string, CacheEntry<Purchase>>()
 const summaryMemCache = new Map<string, CacheEntry<PurchaseSummary>>()
-const lookupMemCache = new Map<string, CacheEntry<{ suppliers: Supplier[]; accounts: Account[]; taxes: BusinessTaxRate[] }>>()
+const lookupMemCache = new Map<string, CacheEntry<PurchaseLookupCacheData>>()
+const productsMemCache = new Map<string, CacheEntry<unknown[]>>()
 const paymentsMemCache = new Map<string, CacheEntry<PurchasePaymentCacheRow[]>>()
 
 const STORAGE_NS = 'su_purchases_v2_'
 const LIST_PREFIX = `${STORAGE_NS}list_`
+const DETAIL_PREFIX = `${STORAGE_NS}detail_`
 const SUMMARY_PREFIX = `${STORAGE_NS}summary_`
 const LOOKUP_PREFIX = `${STORAGE_NS}lookup_`
+const PRODUCTS_PREFIX = `${STORAGE_NS}products_`
 const PAYMENTS_PREFIX = `${STORAGE_NS}payments_`
 
 const BROADCAST_CHANNEL = 'su_purchases_sync_v1'
@@ -173,12 +186,12 @@ export function setCachedPurchaseSummary(businessId: string, summary: PurchaseSu
   writeStorage(key, entry)
 }
 
-export function getCachedPurchaseLookups(businessId: string): { suppliers: Supplier[]; accounts: Account[]; taxes: BusinessTaxRate[] } | null {
+export function getCachedPurchaseLookups(businessId: string): PurchaseLookupCacheData | null {
   if (!businessId) return null
   const key = `${LOOKUP_PREFIX}${businessId}`
   const mem = lookupMemCache.get(key)
   if (mem) return mem.data
-  const stored = readStorage<{ suppliers: Supplier[]; accounts: Account[]; taxes: BusinessTaxRate[] }>(key)
+  const stored = readStorage<PurchaseLookupCacheData>(key)
   if (stored) {
     lookupMemCache.set(key, stored)
     return stored.data
@@ -186,15 +199,112 @@ export function getCachedPurchaseLookups(businessId: string): { suppliers: Suppl
   return null
 }
 
-export function setCachedPurchaseLookups(
-  businessId: string,
-  data: { suppliers: Supplier[]; accounts: Account[]; taxes: BusinessTaxRate[] }
-): void {
+export function setCachedPurchaseLookups(businessId: string, data: PurchaseLookupCacheData): void {
   if (!businessId) return
   const key = `${LOOKUP_PREFIX}${businessId}`
   const entry = { data, ts: Date.now() }
   lookupMemCache.set(key, entry)
   writeStorage(key, entry)
+}
+
+/** 0ms purchase detail lookup: checks detailMemCache -> listMemCache -> localStorage detail -> localStorage lists. */
+export function findCachedPurchaseById(businessId: string, purchaseId: string): Purchase | null {
+  if (!businessId || !purchaseId) return null
+  const detailKey = `${DETAIL_PREFIX}${businessId}_${purchaseId}`
+  const memDetail = detailMemCache.get(detailKey)
+  if (memDetail) return memDetail.data
+
+  const listPrefix = `${LIST_PREFIX}${businessId}_`
+  for (const [k, entry] of listMemCache.entries()) {
+    if (!k.startsWith(listPrefix)) continue
+    const found = entry.data.data.find(p => p.id === purchaseId)
+    if (found) {
+      detailMemCache.set(detailKey, { data: found, ts: entry.ts })
+      return found
+    }
+  }
+
+  const storedDetail = readStorage<Purchase>(detailKey)
+  if (storedDetail) {
+    detailMemCache.set(detailKey, storedDetail)
+    return storedDetail.data
+  }
+
+  if (typeof window !== 'undefined') {
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i)
+        if (!k || !k.startsWith(listPrefix)) continue
+        const storedList = readStorage<{ data: Purchase[]; totalCount: number }>(k)
+        if (storedList) {
+          listMemCache.set(k, storedList)
+          const found = storedList.data.data.find(p => p.id === purchaseId)
+          if (found) {
+            detailMemCache.set(detailKey, { data: found, ts: storedList.ts })
+            return found
+          }
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return null
+}
+
+export function setCachedPurchaseDetail(businessId: string, purchase: Purchase): void {
+  if (!businessId || !purchase?.id) return
+  const key = `${DETAIL_PREFIX}${businessId}_${purchase.id}`
+  const entry = { data: purchase, ts: Date.now() }
+  detailMemCache.set(key, entry)
+  writeStorage(key, entry)
+}
+
+/** 0ms product catalog cache (L1 RAM -> L2 sessionStorage -> warm POS catalog fallback). */
+export function getCachedPurchaseProducts<T>(businessId: string): T[] | null {
+  if (!businessId) return null
+  const key = `${PRODUCTS_PREFIX}${businessId}`
+  const mem = productsMemCache.get(key)
+  if (mem) return mem.data as T[]
+
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = sessionStorage.getItem(key)
+      if (raw) {
+        const parsed = JSON.parse(raw) as CacheEntry<T[]>
+        if (Array.isArray(parsed?.data)) {
+          productsMemCache.set(key, parsed)
+          return parsed.data
+        }
+      }
+      // Fallback: if POS catalog is already warm in sessionStorage, reuse it at 0ms!
+      const posRaw = sessionStorage.getItem(`su_pos_cat_v2_${businessId}`)
+      if (posRaw) {
+        const posParsed = JSON.parse(posRaw) as { products?: T[] }
+        if (Array.isArray(posParsed?.products) && posParsed.products.length > 0) {
+          productsMemCache.set(key, { data: posParsed.products, ts: Date.now() })
+          return posParsed.products
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return null
+}
+
+export function setCachedPurchaseProducts<T>(businessId: string, products: T[]): void {
+  if (!businessId || !Array.isArray(products)) return
+  const key = `${PRODUCTS_PREFIX}${businessId}`
+  const entry: CacheEntry<T[]> = { data: products, ts: Date.now() }
+  productsMemCache.set(key, entry)
+  if (typeof window !== 'undefined') {
+    try {
+      sessionStorage.setItem(key, JSON.stringify(entry))
+    } catch {
+      /* ignore sessionStorage quota exceeded; L1 RAM cache remains active */
+    }
+  }
 }
 
 export function getCachedPurchasePayments(businessId: string, purchaseId: string): PurchasePaymentCacheRow[] | null {
@@ -243,6 +353,7 @@ function extractViewFromSuffix(suffix: string): string {
 /** Optimistically prepend, update, or remove a saved/voided purchase across all cached list views for 0ms navigation. */
 export function upsertPurchaseInCache(businessId: string, saved: Purchase, isEdit: boolean): void {
   if (!businessId || !saved?.id) return
+  setCachedPurchaseDetail(businessId, saved)
   const prefix = `${LIST_PREFIX}${businessId}_`
 
   const matchesView = (cacheKey: string): boolean => {
@@ -312,6 +423,15 @@ export function upsertPurchaseInCache(businessId: string, saved: Purchase, isEdi
 /** Remove a deleted draft purchase from all cached list views. */
 export function removePurchaseFromCache(businessId: string, purchaseId: string): void {
   if (!businessId || !purchaseId) return
+  const detailKey = `${DETAIL_PREFIX}${businessId}_${purchaseId}`
+  detailMemCache.delete(detailKey)
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.removeItem(detailKey)
+    } catch {
+      /* ignore */
+    }
+  }
   const prefix = `${LIST_PREFIX}${businessId}_`
 
   const removeFromEntry = (entry: CacheEntry<{ data: Purchase[]; totalCount: number }>) => {

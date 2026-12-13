@@ -5,7 +5,9 @@ import { isUuid } from '@/lib/utils'
 import { NextResponse } from 'next/server'
 
 export async function GET(req: Request) {
-  const ctx = await getApiContext()
+  const url = new URL(req.url)
+  const reqBizId = url.searchParams.get('business_id') || undefined
+  const ctx = await getApiContext({ req, requestedBusinessId: reqBizId })
   if (ctx.error) return ctx.error
   const { businessId, supabase } = ctx
 

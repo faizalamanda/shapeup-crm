@@ -103,6 +103,21 @@ export async function GET(req: Request) {
       if (!isUuid(id)) {
         return NextResponse.json({ error: 'Invalid purchase ID' }, { status: 400 })
       }
+      const isSlim = url.searchParams.get('slim') === '1' || url.searchParams.get('slim') === 'true'
+      if (isSlim) {
+        const { data: purchase, error: fetchErr } = await supabase
+          .from('purchases')
+          .select('*, suppliers(id, name)')
+          .eq('business_id', businessId)
+          .eq('id', id)
+          .single()
+
+        if (fetchErr) {
+          return NextResponse.json({ error: fetchErr.message }, { status: 500 })
+        }
+        return NextResponse.json(purchase)
+      }
+
       const [{ data: purchase, error: fetchErr }, { data: glRow, error: glErr }] = await Promise.all([
         supabase
           .from('purchases')

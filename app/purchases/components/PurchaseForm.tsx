@@ -15,7 +15,15 @@ import { useUserContext } from '@/components/UserContext'
 import { BusinessTaxRate, calculatePurchaseTaxes, extractPurchaseTaxSummary, TaxMode } from '@/lib/taxEngine'
 import { getLocalDateString } from '@/lib/timeUtils'
 import { invalidateAccountingReportCache } from '../../accounting/utils'
-import { getCachedPurchaseLookups, setCachedPurchaseLookups, upsertPurchaseInCache } from '../lib/purchaseCache'
+import {
+  findCachedPurchaseById,
+  getCachedPurchaseLookups,
+  getCachedPurchaseProducts,
+  setCachedPurchaseDetail,
+  setCachedPurchaseLookups,
+  setCachedPurchaseProducts,
+  upsertPurchaseInCache
+} from '../lib/purchaseCache'
 import {
   Account,
   addDaysToDateString,
@@ -175,6 +183,8 @@ export function PurchaseForm({ purchaseId }: Props) {
   const [compressing, setCompressing] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const numberInputRef = useRef<HTMLInputElement>(null)
+  const hydratedPurchaseIdRef = useRef<string | null>(null)
+  const hasUserEditedRef = useRef(false)
   const isSubmittingRef = useRef(false)
 
   const [isQuickAddSupplierOpen, setIsQuickAddSupplierOpen] = useState(false)
@@ -259,50 +269,71 @@ export function PurchaseForm({ purchaseId }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isEdit])
 
+  const applyPurchaseToForm = useCallback((p: Purchase) => {
+    const taxSum = extractPurchaseTaxSummary(p)
+    setSupplierId(p.supplier_id || '')
+    setPurchaseNumber(p.purchase_number)
+    setSupplierReference(p.supplier_reference || '')
+    setNotes(p.notes || '')
+    setDate(p.date)
+    setDueDate(p.due_date || '')
+    setPaymentTerm((p.payment_terms as PaymentTerm) || 'custom')
+    setExistingDocStatus(p.document_status || 'ordered')
+    setExistingReceiptStatus(p.receipt_status || 'full')
+    const loadedTaxIds = taxSum.taxLines.map(l => l.tax_id).filter((id): id is string => Boolean(id))
+    setItems(
+      Array.isArray(p.items_json) && p.items_json.length > 0
+        ? p.items_json.map(it => ({
+            ...it,
+            discount: Math.max(0, Number(it.discount) || 0),
+            tax_ids: Array.isArray(it.tax_ids) ? it.tax_ids : loadedTaxIds
+          }))
+        : [emptyItem()]
+    )
+    setDiscount(String(p.discount_amount || 0))
+    setFees(String(p.other_fees || 0))
+    setShowDiscountInput((p.discount_amount || 0) > 0)
+    setShowFeesInput((p.other_fees || 0) > 0)
+    setAmountPaid(String(p.amount_paid || 0))
+    setAttachmentUrl(p.attachment_url || '')
+    setTaxIds(loadedTaxIds)
+    setTaxMode(taxSum.isInclusive ? 'inclusive' : 'exclusive')
+    setTaxCreditable(taxSum.isCreditable)
+    if (p.document_status === 'void') {
+      setLockedReason('Pembelian ini sudah di-void dan tidak dapat diubah.')
+    }
+  }, [])
+
   useEffect(() => {
     if (!purchaseId) return
     let cancelled = false
+
+    // 0ms Instant Hydration from L1/L2 purchase cache (zero spinner when navigating from list)
+    const cached = activeBizId ? findCachedPurchaseById(activeBizId, purchaseId) : null
+    if (cached && hydratedPurchaseIdRef.current !== purchaseId) {
+      hydratedPurchaseIdRef.current = purchaseId
+      applyPurchaseToForm(cached)
+      setLoadingPurchase(false)
+    }
+
     ;(async () => {
       try {
-        const res = await fetch(`/api/purchases?id=${encodeURIComponent(purchaseId)}`)
+        const bizParam = activeBizId ? `&business_id=${encodeURIComponent(activeBizId)}` : ''
+        const res = await fetch(`/api/purchases?id=${encodeURIComponent(purchaseId)}&slim=1${bizParam}`)
         const data = await res.json().catch(() => null)
         if (!res.ok || !data) throw new Error(data?.error || 'Pembelian tidak ditemukan')
         if (cancelled) return
         const p = data as Purchase
-        const taxSum = extractPurchaseTaxSummary(p)
-        setSupplierId(p.supplier_id || '')
-        setPurchaseNumber(p.purchase_number)
-        setSupplierReference(p.supplier_reference || '')
-        setNotes(p.notes || '')
-        setDate(p.date)
-        setDueDate(p.due_date || '')
-        setPaymentTerm((p.payment_terms as PaymentTerm) || 'custom')
-        setExistingDocStatus(p.document_status || 'ordered')
-        setExistingReceiptStatus(p.receipt_status || 'full')
-        const loadedTaxIds = taxSum.taxLines.map(l => l.tax_id).filter((id): id is string => Boolean(id))
-        setItems(
-          Array.isArray(p.items_json) && p.items_json.length > 0
-            ? p.items_json.map(it => ({
-                ...it,
-                discount: Math.max(0, Number(it.discount) || 0),
-                tax_ids: Array.isArray(it.tax_ids) ? it.tax_ids : loadedTaxIds
-              }))
-            : [emptyItem()]
-        )
-        setDiscount(String(p.discount_amount || 0))
-        setFees(String(p.other_fees || 0))
-        setShowDiscountInput((p.discount_amount || 0) > 0)
-        setShowFeesInput((p.other_fees || 0) > 0)
-        setAmountPaid(String(p.amount_paid || 0))
-        setAttachmentUrl(p.attachment_url || '')
-        setTaxIds(loadedTaxIds)
-        setTaxMode(taxSum.isInclusive ? 'inclusive' : 'exclusive')
-        setTaxCreditable(taxSum.isCreditable)
-        if (p.document_status === 'void') {
-          setLockedReason('Pembelian ini sudah di-void dan tidak dapat diubah.')
+        const targetBizId = p.business_id || activeBizId
+        if (targetBizId) setCachedPurchaseDetail(targetBizId, p)
+        if (!hasUserEditedRef.current || hydratedPurchaseIdRef.current !== purchaseId) {
+          hydratedPurchaseIdRef.current = purchaseId
+          applyPurchaseToForm(p)
         }
       } catch (err: unknown) {
-        if (!cancelled) setLoadError(err instanceof Error ? err.message : 'Gagal memuat pembelian')
+        if (!cancelled && !cached) {
+          setLoadError(err instanceof Error ? err.message : 'Gagal memuat pembelian')
+        }
       } finally {
         if (!cancelled) setLoadingPurchase(false)
       }
@@ -310,7 +341,7 @@ export function PurchaseForm({ purchaseId }: Props) {
     return () => {
       cancelled = true
     }
-  }, [purchaseId])
+  }, [purchaseId, activeBizId, applyPurchaseToForm])
 
   useEffect(() => {
     if (bizLoading || !activeBizId) return
@@ -319,12 +350,23 @@ export function PurchaseForm({ purchaseId }: Props) {
       setSuppliers(cached.suppliers)
       setAccounts(cached.accounts)
       setAvailableTaxes(cached.taxes)
+      if (cached.countryCode) setCountryCode(cached.countryCode)
+      if (!isEdit) {
+        if (typeof cached.isPkp === 'boolean') setTaxCreditable(cached.isPkp)
+        if (typeof cached.defaultTaxInclusive === 'boolean') {
+          setTaxMode(cached.defaultTaxInclusive ? 'inclusive' : 'exclusive')
+        }
+      }
+    }
+    const cachedProducts = getCachedPurchaseProducts<Product>(activeBizId)
+    if (cachedProducts && cachedProducts.length > 0) {
+      setProducts(cachedProducts)
     }
     let cancelled = false
     ;(async () => {
       try {
         const [supRes, prodData, accRes, taxRes] = await Promise.all([
-          fetch('/api/suppliers'),
+          fetch(`/api/suppliers?business_id=${encodeURIComponent(activeBizId)}`),
           fetchAllBusinessProducts<Product>(supabase, activeBizId, {
             selectWithVariants:
               'id, name, sku, price, cost_price, type, stock_quantity, stock_type, product_variants(id, name, sku, price, cost_price, stock_quantity)',
@@ -341,20 +383,33 @@ export function PurchaseForm({ purchaseId }: Props) {
         const nextSuppliers = supRes.ok ? await supRes.json() : cached?.suppliers || []
         const nextAccounts = accRes.data || cached?.accounts || []
         const nextTaxes = taxRes?.taxes && Array.isArray(taxRes.taxes) ? taxRes.taxes : cached?.taxes || []
+        const nextCountryCode = typeof taxRes?.country_code === 'string' && taxRes.country_code ? taxRes.country_code : cached?.countryCode
+        const nextIsPkp = typeof taxRes?.is_pkp === 'boolean' ? taxRes.is_pkp : cached?.isPkp
+        const nextDefaultTaxInclusive =
+          typeof taxRes?.default_tax_inclusive === 'boolean' ? taxRes.default_tax_inclusive : cached?.defaultTaxInclusive
+
         if (supRes.ok) setSuppliers(nextSuppliers)
-        if (prodData) setProducts(prodData)
+        if (prodData) {
+          setProducts(prodData)
+          setCachedPurchaseProducts(activeBizId, prodData)
+        }
         if (accRes.data) setAccounts(nextAccounts)
         if (taxRes?.taxes && Array.isArray(taxRes.taxes)) setAvailableTaxes(nextTaxes)
-        if (typeof taxRes?.country_code === 'string' && taxRes.country_code) {
-          setCountryCode(taxRes.country_code)
-        }
+        if (nextCountryCode) setCountryCode(nextCountryCode)
         if (!isEdit && taxRes) {
-          if (typeof taxRes.is_pkp === 'boolean') setTaxCreditable(taxRes.is_pkp)
-          if (typeof taxRes.default_tax_inclusive === 'boolean') {
-            setTaxMode(taxRes.default_tax_inclusive ? 'inclusive' : 'exclusive')
+          if (typeof nextIsPkp === 'boolean') setTaxCreditable(nextIsPkp)
+          if (typeof nextDefaultTaxInclusive === 'boolean') {
+            setTaxMode(nextDefaultTaxInclusive ? 'inclusive' : 'exclusive')
           }
         }
-        setCachedPurchaseLookups(activeBizId, { suppliers: nextSuppliers, accounts: nextAccounts, taxes: nextTaxes })
+        setCachedPurchaseLookups(activeBizId, {
+          suppliers: nextSuppliers,
+          accounts: nextAccounts,
+          taxes: nextTaxes,
+          countryCode: nextCountryCode,
+          isPkp: nextIsPkp,
+          defaultTaxInclusive: nextDefaultTaxInclusive
+        })
       } catch (err) {
         console.error('Error fetching purchase lookups:', err)
       }
@@ -362,7 +417,7 @@ export function PurchaseForm({ purchaseId }: Props) {
     return () => {
       cancelled = true
     }
-  }, [activeBizId, bizLoading])
+  }, [activeBizId, bizLoading, isEdit])
 
   const comboboxProducts = useMemo<ComboProduct[]>(() => {
     const list: ComboProduct[] = []
@@ -659,7 +714,9 @@ export function PurchaseForm({ purchaseId }: Props) {
 
     setProducts(prev => {
       const next = prev.filter(p => p.id !== normalizedProduct.id)
-      return [...next, normalizedProduct].sort((a, b) => a.name.localeCompare(b.name))
+      const sorted = [...next, normalizedProduct].sort((a, b) => a.name.localeCompare(b.name))
+      if (activeBizId) setCachedPurchaseProducts(activeBizId, sorted)
+      return sorted
     })
 
     if (savedVariants.length > 0) {
@@ -926,7 +983,13 @@ export function PurchaseForm({ purchaseId }: Props) {
       width="lg"
       mobileBackFallback="/purchases"
     >
-      <form onSubmit={handleSubmit} className="space-y-5 pb-24">
+      <form
+        onSubmit={handleSubmit}
+        onChangeCapture={() => {
+          hasUserEditedRef.current = true
+        }}
+        className="space-y-5 pb-24"
+      >
         {lockedReason && (
           <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-xs font-medium text-amber-800">{lockedReason}</div>
         )}
@@ -1589,7 +1652,16 @@ export function PurchaseForm({ purchaseId }: Props) {
         onClose={() => setIsQuickAddSupplierOpen(false)}
         initialName={quickAddSupplierQuery}
         onSuccess={s => {
-          setSuppliers(prev => [...prev, s])
+          setSuppliers(prev => {
+            const next = [...prev, s]
+            if (activeBizId) {
+              const prevLookups = getCachedPurchaseLookups(activeBizId)
+              if (prevLookups) {
+                setCachedPurchaseLookups(activeBizId, { ...prevLookups, suppliers: next })
+              }
+            }
+            return next
+          })
           setSupplierId(s.id)
         }}
       />

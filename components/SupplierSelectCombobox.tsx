@@ -1,6 +1,8 @@
 "use client"
 
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
+import { createPortal } from 'react-dom'
+import { useComboboxNavigation } from '@/hooks/useComboboxNavigation'
 
 export type SupplierComboboxItem = {
   id: string
@@ -18,53 +20,82 @@ interface SupplierSelectComboboxProps {
   placeholder?: string
 }
 
+const MAX_VISIBLE_ITEMS = 50
+
 export function SupplierSelectCombobox({
   suppliers,
   selectedSupplierId,
   onSelectSupplier,
   onAddNewSupplier,
   disabled = false,
-  placeholder = 'Cari & pilih pemasok (ketik nama)...'
+  placeholder = 'Cari & pilih pemasok...'
 }: SupplierSelectComboboxProps) {
-  const [isOpen, setIsOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
-  const containerRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
 
-  const selectedSupplier = suppliers.find(s => s.id === selectedSupplierId)
+  const selectedSupplier = useMemo(
+    () => suppliers.find(s => s.id === selectedSupplierId),
+    [suppliers, selectedSupplierId]
+  )
 
-  // Sync input value when supplier selection changes from outside
   useEffect(() => {
     if (selectedSupplier) {
       setSearchQuery('')
     }
   }, [selectedSupplier])
 
-  // Close dropdown on outside click
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
+  const filteredSuppliers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return suppliers
+    return suppliers.filter(s => {
+      const name = (s.name || '').toLowerCase()
+      const phone = (s.phone || '').toLowerCase()
+      const email = (s.email || '').toLowerCase()
+      return name.includes(q) || phone.includes(q) || email.includes(q)
+    })
+  }, [suppliers, searchQuery])
+
+  const visibleSuppliers = useMemo(
+    () => filteredSuppliers.slice(0, MAX_VISIBLE_ITEMS),
+    [filteredSuppliers]
+  )
+
+  const handleOutsideClose = useCallback(() => {
+    setSearchQuery('')
   }, [])
 
-  const filteredSuppliers = suppliers.filter(s => {
-    const q = searchQuery.trim().toLowerCase()
-    if (!q) return true
-    return (
-      s.name.toLowerCase().includes(q) ||
-      (s.phone && s.phone.toLowerCase().includes(q)) ||
-      (s.email && s.email.toLowerCase().includes(q))
-    )
+  const {
+    isOpen,
+    setIsOpen,
+    activeIndex,
+    setActiveIndex,
+    dropdownStyle,
+    containerRef,
+    dropdownRef,
+    itemRefs,
+    handleKeyDown
+  } = useComboboxNavigation({
+    itemCount: visibleSuppliers.length,
+    searchQuery,
+    minWidth: 280,
+    disabled,
+    onOutsideClose: handleOutsideClose,
+    onSelectIndex: idx => {
+      const target = visibleSuppliers[idx]
+      if (target) {
+        onSelectSupplier(target.id)
+        setSearchQuery('')
+        setIsOpen(false)
+      }
+    },
+    onEscape: () => setSearchQuery('')
   })
 
   return (
-    <div className="relative w-full" ref={containerRef}>
-      {/* Input box */}
+    <div className="relative w-full" ref={containerRef} onKeyDown={handleKeyDown}>
       <div className="relative flex items-center">
         <input
+          ref={inputRef}
           type="text"
           disabled={disabled}
           placeholder={placeholder}
@@ -79,70 +110,120 @@ export function SupplierSelectCombobox({
             setSearchQuery(e.target.value)
             if (!isOpen) setIsOpen(true)
           }}
-          className="w-full p-2.5 pr-14 text-xs font-semibold rounded-lg border border-gray-300 bg-white text-gray-800 disabled:bg-gray-50 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all"
+          className="w-full min-h-[38px] px-3 py-2 pr-14 text-[13px] font-normal leading-snug rounded-md border border-slate-200 bg-white text-slate-800 disabled:bg-slate-50 disabled:text-slate-400 focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 outline-none transition-all placeholder:text-slate-400"
         />
 
-        <div className="absolute right-2 flex items-center gap-1">
+        <div className="absolute right-2 flex items-center gap-0.5">
           {selectedSupplierId && !disabled && (
             <button
               type="button"
+              tabIndex={-1}
               onClick={e => {
                 e.stopPropagation()
                 onSelectSupplier('')
                 setSearchQuery('')
                 setIsOpen(false)
+                inputRef.current?.focus()
               }}
-              className="p-1 text-xs text-gray-400 hover:text-red-600 font-bold transition-colors cursor-pointer"
+              className="p-1 text-slate-400 hover:text-rose-600 rounded transition-colors cursor-pointer"
               title="Hapus pilihan pemasok"
+              aria-label="Hapus pilihan pemasok"
             >
-              ✕
+              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M18 6 6 18" />
+                <path d="m6 6 12 12" />
+              </svg>
             </button>
           )}
 
           <button
             type="button"
+            tabIndex={-1}
             disabled={disabled}
-            onClick={() => !disabled && setIsOpen(!isOpen)}
-            className="p-1 text-xs text-gray-400 hover:text-gray-600 cursor-pointer"
+            onClick={() => {
+              if (disabled) return
+              const next = !isOpen
+              setIsOpen(next)
+              if (next) {
+                setSearchQuery('')
+                inputRef.current?.focus()
+              }
+            }}
+            className="p-1 text-slate-400 hover:text-slate-600 rounded transition-colors cursor-pointer disabled:cursor-not-allowed"
+            aria-label="Buka daftar pemasok"
           >
-            {isOpen ? '▲' : '▼'}
+            <svg
+              className={`w-3.5 h-3.5 transition-transform duration-150 ${isOpen ? 'rotate-180' : ''}`}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="m6 9 6 6 6-6" />
+            </svg>
           </button>
         </div>
       </div>
 
-      {/* Dropdown list */}
-      {isOpen && !disabled && (
-        <div className="absolute left-0 right-0 mt-1 max-h-60 overflow-y-auto bg-white border border-gray-200 rounded-lg shadow-lg z-50 divide-y divide-gray-100 animate-in fade-in zoom-in-95 duration-100">
-          {filteredSuppliers.length > 0 ? (
-            filteredSuppliers.map(s => {
-              const isSelected = s.id === selectedSupplierId
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  onMouseDown={() => {
-                    onSelectSupplier(s.id)
-                    setSearchQuery('')
-                    setIsOpen(false)
-                  }}
-                  className={`w-full text-left p-2.5 text-xs transition-colors flex items-center justify-between cursor-pointer ${
-                    isSelected ? 'bg-blue-50/70 font-bold text-blue-900' : 'hover:bg-gray-50 text-gray-800 font-medium'
-                  }`}
-                >
-                  <div className="flex flex-col">
-                    <span className="font-bold text-gray-900 text-xs">🏢 {s.name}</span>
-                    {(s.phone || s.email) && (
-                      <span className="text-[10px] text-gray-500 font-mono">
-                        {s.phone ? `📱 ${s.phone}` : ''} {s.email ? `• ✉️ ${s.email}` : ''}
-                      </span>
+      {isOpen && !disabled && dropdownStyle && typeof document !== 'undefined' && createPortal(
+        <div
+          ref={dropdownRef}
+          style={{ position: 'fixed', top: dropdownStyle.top, left: dropdownStyle.left, width: dropdownStyle.width, zIndex: 9999 }}
+          className="max-h-60 overflow-y-auto bg-white border border-slate-200 rounded-md shadow-lg py-1"
+        >
+          {visibleSuppliers.length > 0 ? (
+            <>
+              {visibleSuppliers.map((s, idx) => {
+                const isSelected = s.id === selectedSupplierId
+                const isHighlighted = idx === activeIndex
+                return (
+                  <button
+                    key={s.id}
+                    ref={el => {
+                      itemRefs.current[idx] = el
+                    }}
+                    type="button"
+                    onMouseEnter={() => setActiveIndex(idx)}
+                    onMouseDown={e => {
+                      e.preventDefault()
+                      onSelectSupplier(s.id)
+                      setSearchQuery('')
+                      setIsOpen(false)
+                    }}
+                    className={`w-full text-left px-3 py-2 text-[13px] transition-colors flex items-center justify-between gap-2.5 cursor-pointer ${
+                      isHighlighted
+                        ? 'bg-blue-50/80 text-blue-900'
+                        : isSelected
+                        ? 'bg-slate-50 text-slate-900'
+                        : 'hover:bg-slate-50 text-slate-700'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="font-medium text-slate-800 truncate">{s.name}</div>
+                      {(s.phone || s.email) && (
+                        <div className="text-[11.5px] text-slate-500 tabular-nums truncate mt-0.5">
+                          {[s.phone, s.email].filter(Boolean).join(' · ')}
+                        </div>
+                      )}
+                    </div>
+                    {isSelected && (
+                      <svg className="w-4 h-4 text-blue-600 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M20 6 9 17l-5-5" />
+                      </svg>
                     )}
-                  </div>
-                  {isSelected && <span className="text-blue-600 font-bold text-xs">✓ Terpilih</span>}
-                </button>
-              )
-            })
+                  </button>
+                )
+              })}
+              {filteredSuppliers.length > MAX_VISIBLE_ITEMS && (
+                <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-100 text-[11px] text-slate-500 text-center">
+                  Menampilkan {MAX_VISIBLE_ITEMS} dari {filteredSuppliers.length.toLocaleString('id-ID')} pemasok — ketik nama / No. HP untuk memfilter
+                </div>
+              )}
+            </>
           ) : (
-            <div className="p-3 text-xs text-gray-500 font-medium text-center">
+            <div className="px-3 py-3 text-[12.5px] text-slate-500 text-center">
               Pemasok &quot;{searchQuery}&quot; tidak ditemukan.
             </div>
           )}
@@ -150,16 +231,22 @@ export function SupplierSelectCombobox({
           {onAddNewSupplier && (
             <button
               type="button"
-              onMouseDown={() => {
+              onMouseDown={e => {
+                e.preventDefault()
                 setIsOpen(false)
                 onAddNewSupplier(searchQuery.trim())
               }}
-              className="w-full text-left p-2.5 text-xs text-blue-700 hover:bg-blue-50 font-black border-t border-gray-100 flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="w-full text-left px-3 py-2 text-[12.5px] text-blue-600 hover:bg-blue-50/70 font-medium border-t border-slate-100 flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              ➕ {searchQuery.trim() ? `Tambah "${searchQuery.trim()}" sebagai Pemasok Baru` : 'Tambah Pemasok Baru'}
+              <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M5 12h14" />
+                <path d="M12 5v14" />
+              </svg>
+              <span>{searchQuery.trim() ? `Tambah "${searchQuery.trim()}" sebagai Pemasok Baru` : 'Tambah Pemasok Baru'}</span>
             </button>
           )}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   )
