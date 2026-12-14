@@ -1,6 +1,7 @@
 "use client"
 
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
@@ -221,6 +222,8 @@ export function InvoiceForm({ mode, invoiceId }: InvoiceFormProps) {
   const [defaultRowTaxIds, setDefaultRowTaxIds] = useState<string[]>([])
   const [openTaxPickerRow, setOpenTaxPickerRow] = useState<number | null>(null)
   const [taxHighlightIdx, setTaxHighlightIdx] = useState<number>(0)
+  const [taxPickerPos, setTaxPickerPos] = useState<{ top: number; left: number; width: number } | null>(null)
+  const taxPickerTriggerRefs = useRef<Record<number, HTMLButtonElement | null>>({})
 
   // Decoupled Statuses & Payment
   const [invoiceDocStatus, setInvoiceDocStatus] = useState<InvoiceDocStatus>('processing')
@@ -260,16 +263,48 @@ export function InvoiceForm({ mode, invoiceId }: InvoiceFormProps) {
   const [variantCreatedPrompt, setVariantCreatedPrompt] = useState<{ productName: string; variantCount: number } | null>(null)
   useModalBackHandler(Boolean(variantCreatedPrompt), () => setVariantCreatedPrompt(null))
 
-  // Close per-row tax picker on outside click
+  const openTaxPickerAtRow = useCallback((idx: number, initialHighlight = 0) => {
+    const btn = taxPickerTriggerRefs.current[idx]
+    if (btn && typeof window !== 'undefined') {
+      const rect = btn.getBoundingClientRect()
+      const menuW = 260
+      const estH = 220
+      const spaceBelow = window.innerHeight - rect.bottom
+      const top = spaceBelow < estH && rect.top > estH ? rect.top - estH - 4 : rect.bottom + 4
+      const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.right - menuW))
+      setTaxPickerPos({ top, left, width: menuW })
+    }
+    setTaxHighlightIdx(initialHighlight)
+    setOpenTaxPickerRow(idx)
+  }, [])
+
+  // Close per-row tax picker on outside click or scroll
   useEffect(() => {
     if (openTaxPickerRow === null) return
     const onDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null
-      if (target?.closest('[data-tax-picker-open="true"]')) return
+      if (target?.closest('[data-tax-picker-open="true"]') || target?.closest('[data-tax-picker-portal="true"]')) return
       setOpenTaxPickerRow(null)
     }
+    const onScrollOrResize = () => {
+      const btn = taxPickerTriggerRefs.current[openTaxPickerRow]
+      if (!btn) {
+        setOpenTaxPickerRow(null)
+        return
+      }
+      const rect = btn.getBoundingClientRect()
+      const menuW = 260
+      const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.right - menuW))
+      setTaxPickerPos({ top: rect.bottom + 4, left, width: menuW })
+    }
     document.addEventListener('mousedown', onDown, true)
-    return () => document.removeEventListener('mousedown', onDown, true)
+    window.addEventListener('scroll', onScrollOrResize, true)
+    window.addEventListener('resize', onScrollOrResize)
+    return () => {
+      document.removeEventListener('mousedown', onDown, true)
+      window.removeEventListener('scroll', onScrollOrResize, true)
+      window.removeEventListener('resize', onScrollOrResize)
+    }
   }, [openTaxPickerRow])
 
   // Sync due date when terms or invoiceDate change
@@ -1072,9 +1107,13 @@ export function InvoiceForm({ mode, invoiceId }: InvoiceFormProps) {
                     <div>
                       <label className={labelCls}>Pajak</label>
                       <button
+                        ref={el => { taxPickerTriggerRefs.current[idx] = el }}
                         type="button"
                         disabled={isFinancialsLocked}
-                        onClick={() => setOpenTaxPickerRow(openTaxPickerRow === idx ? null : idx)}
+                        onClick={() => {
+                          if (openTaxPickerRow === idx) setOpenTaxPickerRow(null)
+                          else openTaxPickerAtRow(idx, 0)
+                        }}
                         className={`${inputCls} text-left flex items-center justify-between cursor-pointer`}
                       >
                         <span className="truncate text-xs">
@@ -1185,30 +1224,26 @@ export function InvoiceForm({ mode, invoiceId }: InvoiceFormProps) {
                         <div className="relative" data-tax-picker-open={openTaxPickerRow === idx ? 'true' : undefined}>
                           <div className="relative flex items-center">
                             <button
+                              ref={el => { taxPickerTriggerRefs.current[idx] = el }}
                               type="button"
                               disabled={isFinancialsLocked}
                               onClick={() => {
                                 if (openTaxPickerRow === idx) setOpenTaxPickerRow(null)
-                                else {
-                                  setTaxHighlightIdx(0)
-                                  setOpenTaxPickerRow(idx)
-                                }
+                                else openTaxPickerAtRow(idx, 0)
                               }}
                               onKeyDown={e => {
                                 if (isFinancialsLocked) return
                                 if (e.key === 'ArrowDown') {
                                   e.preventDefault()
                                   if (openTaxPickerRow !== idx) {
-                                    setTaxHighlightIdx(0)
-                                    setOpenTaxPickerRow(idx)
+                                    openTaxPickerAtRow(idx, 0)
                                   } else if (salesTaxOptions.length > 0) {
                                     setTaxHighlightIdx(p => (p + 1) % salesTaxOptions.length)
                                   }
                                 } else if (e.key === 'ArrowUp') {
                                   e.preventDefault()
                                   if (openTaxPickerRow !== idx) {
-                                    setTaxHighlightIdx(Math.max(0, salesTaxOptions.length - 1))
-                                    setOpenTaxPickerRow(idx)
+                                    openTaxPickerAtRow(idx, Math.max(0, salesTaxOptions.length - 1))
                                   } else if (salesTaxOptions.length > 0) {
                                     setTaxHighlightIdx(p => (p - 1 + salesTaxOptions.length) % salesTaxOptions.length)
                                   }
@@ -1253,44 +1288,6 @@ export function InvoiceForm({ mode, invoiceId }: InvoiceFormProps) {
                               </button>
                             )}
                           </div>
-
-                          {openTaxPickerRow === idx && !isFinancialsLocked && (
-                            <div className="absolute right-0 top-full mt-1 z-30 w-64 bg-white border border-slate-200 rounded-lg shadow-lg p-2 space-y-1">
-                              <div className="flex items-center justify-between pb-1 border-b border-slate-100 px-1">
-                                <span className="text-[11px] font-semibold text-slate-600">Pajak Baris #{idx + 1}</span>
-                                <Link href="/settings/taxes" className="text-[11px] text-blue-600 hover:underline">
-                                  Atur Pajak
-                                </Link>
-                              </div>
-                              {salesTaxOptions.length === 0 ? (
-                                <div className="text-[11px] text-slate-400 px-2 py-2">Belum ada pajak aktif.</div>
-                              ) : (
-                                salesTaxOptions.map((tax, tIdx) => {
-                                  const checked = rowTaxIds.includes(tax.id)
-                                  return (
-                                    <button
-                                      key={tax.id}
-                                      type="button"
-                                      onMouseEnter={() => setTaxHighlightIdx(tIdx)}
-                                      onClick={() => {
-                                        toggleItemTax(idx, tax.id)
-                                        setOpenTaxPickerRow(null)
-                                      }}
-                                      className={`w-full flex items-center justify-between px-2 py-1.5 rounded text-xs cursor-pointer ${
-                                        tIdx === taxHighlightIdx ? 'bg-blue-50 text-blue-900' : 'hover:bg-slate-50 text-slate-700'
-                                      }`}
-                                    >
-                                      <span className="truncate font-medium">{tax.name}</span>
-                                      <span className="text-[11px] text-slate-500 tabular-nums shrink-0 ml-2">
-                                        {tax.tax_type === 'withholding_tax' ? `-${tax.rate}%` : `+${tax.rate}%`}
-                                        {checked ? ' ✓' : ''}
-                                      </span>
-                                    </button>
-                                  )
-                                })
-                              )}
-                            </div>
-                          )}
                         </div>
                       </td>
                       <td className="py-2.5 px-3 text-right text-[13px] font-semibold text-slate-800 tabular-nums pt-4">
@@ -1690,6 +1687,57 @@ export function InvoiceForm({ mode, invoiceId }: InvoiceFormProps) {
           </div>
         </div>
       </form>
+
+      {openTaxPickerRow !== null && !isFinancialsLocked && taxPickerPos && typeof document !== 'undefined' && createPortal(
+        <div
+          data-tax-picker-portal="true"
+          style={{
+            position: 'fixed',
+            top: taxPickerPos.top,
+            left: taxPickerPos.left,
+            width: taxPickerPos.width,
+            zIndex: 9999
+          }}
+          className="bg-white border border-slate-200 rounded-lg shadow-xl p-2 space-y-1 max-h-64 overflow-y-auto"
+        >
+          <div className="flex items-center justify-between pb-1 border-b border-slate-100 px-1">
+            <span className="text-[11px] font-semibold text-slate-600">Pajak Baris #{openTaxPickerRow + 1}</span>
+            <Link href="/settings/taxes" className="text-[11px] text-blue-600 hover:underline">
+              Atur Pajak
+            </Link>
+          </div>
+          {salesTaxOptions.length === 0 ? (
+            <div className="text-[11px] text-slate-400 px-2 py-2">Belum ada pajak aktif.</div>
+          ) : (
+            salesTaxOptions.map((tax, tIdx) => {
+              const rowTaxIds = Array.isArray(items[openTaxPickerRow]?.tax_ids) ? items[openTaxPickerRow].tax_ids! : []
+              const checked = rowTaxIds.includes(tax.id)
+              return (
+                <button
+                  key={tax.id}
+                  type="button"
+                  onMouseEnter={() => setTaxHighlightIdx(tIdx)}
+                  onMouseDown={e => {
+                    e.preventDefault()
+                    toggleItemTax(openTaxPickerRow, tax.id)
+                    setOpenTaxPickerRow(null)
+                  }}
+                  className={`w-full flex items-center justify-between px-2 py-1.5 rounded text-xs cursor-pointer ${
+                    tIdx === taxHighlightIdx ? 'bg-blue-50 text-blue-900' : 'hover:bg-slate-50 text-slate-700'
+                  }`}
+                >
+                  <span className="truncate font-medium">{tax.name}</span>
+                  <span className="text-[11px] text-slate-500 tabular-nums shrink-0 ml-2">
+                    {tax.tax_type === 'withholding_tax' ? `-${tax.rate}%` : `+${tax.rate}%`}
+                    {checked ? ' ✓' : ''}
+                  </span>
+                </button>
+              )
+            })
+          )}
+        </div>,
+        document.body
+      )}
 
       <ProductModal
         isOpen={isQuickAddModalOpen}

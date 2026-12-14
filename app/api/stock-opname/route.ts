@@ -615,6 +615,70 @@ export async function POST(req: Request) {
       }
     }
 
+    // Self-heal cached stock_quantity if diff === 0 against ledger (trigger did not fire)
+    // but product_variants.stock_quantity or products.stock_quantity had drifted from v_stock_moves_ledger.
+    const driftedParentIds = new Set<string>()
+    const variantSyncPromises: Promise<unknown>[] = []
+    const productSyncPromises: Promise<unknown>[] = []
+
+    for (const item of items as RequestOpnameItem[]) {
+      const itemKey = item.variant_id ? `${item.product_id}_${item.variant_id}` : item.product_id
+      const recQty = balanceMap.get(itemKey) ?? 0
+      const actQty = parseFloat(String(item.actual_quantity)) || 0
+      if (actQty - recQty !== 0) continue
+
+      if (item.variant_id) {
+        const cachedVarStock = variantStockMap.get(item.variant_id) ?? 0
+        if (cachedVarStock !== recQty) {
+          driftedParentIds.add(item.product_id)
+          variantSyncPromises.push(
+            Promise.resolve(
+              supabaseAdmin
+                .from('product_variants')
+                .update({ stock_quantity: recQty })
+                .eq('id', item.variant_id)
+            )
+          )
+        }
+      } else {
+        const cachedProdStock = productStockMap.get(item.product_id) ?? 0
+        if (cachedProdStock !== recQty) {
+          productSyncPromises.push(
+            Promise.resolve(
+              supabaseAdmin
+                .from('products')
+                .update({ stock_quantity: recQty, updated_at: new Date().toISOString() })
+                .eq('id', item.product_id)
+                .eq('business_id', businessId)
+            )
+          )
+        }
+      }
+    }
+
+    if (variantSyncPromises.length > 0 || productSyncPromises.length > 0) {
+      await Promise.all([...variantSyncPromises, ...productSyncPromises])
+    }
+
+    if (driftedParentIds.size > 0) {
+      await Promise.all(
+        Array.from(driftedParentIds).map(async (parentId) => {
+          const { data: allVars } = await supabaseAdmin
+            .from('product_variants')
+            .select('stock_quantity')
+            .eq('product_id', parentId)
+          if (allVars && allVars.length > 0) {
+            const totalVarStock = allVars.reduce((sum, v) => sum + Number(v.stock_quantity || 0), 0)
+            await supabaseAdmin
+              .from('products')
+              .update({ stock_quantity: totalVarStock, updated_at: new Date().toISOString() })
+              .eq('id', parentId)
+              .eq('business_id', businessId)
+          }
+        })
+      )
+    }
+
     return NextResponse.json(stockOpname)
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Internal Server Error'
