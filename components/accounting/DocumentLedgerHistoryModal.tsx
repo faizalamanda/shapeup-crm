@@ -72,6 +72,7 @@ export function DocumentLedgerHistoryModal({
         system_stock,
         reference,
         variant_id,
+        origin_location_id,
         products (
           name,
           sku,
@@ -270,7 +271,9 @@ export function DocumentLedgerHistoryModal({
                           ? m.products.product_variants.find((v: any) => v.id === m.variant_id)
                           : null
                         const varName = matchedVar?.name ? ` - ${matchedVar.name}` : ''
-                        const qty = Number(m.qty || 0)
+                        const rawQty = Math.abs(Number(m.qty || 0))
+                        const isPositive = m.type === 'receipt' || m.type === 'refund' || (m.type === 'adjustment' && !m.origin_location_id)
+                        const signedQty = isPositive ? rawQty : -rawQty
                         return (
                           <tr key={m.id}>
                             <td className="py-2.5 px-4 text-slate-500 tabular-nums whitespace-nowrap">
@@ -282,8 +285,8 @@ export function DocumentLedgerHistoryModal({
                             </td>
                             <td className="py-2.5 px-3 text-slate-600 capitalize">{m.type || '-'}</td>
                             <td className="py-2.5 px-3 text-slate-500">{m.bucket || 'main'}</td>
-                            <td className={`py-2.5 px-3 text-right font-semibold tabular-nums ${qty < 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
-                              {qty > 0 ? `+${qty}` : qty}
+                            <td className={`py-2.5 px-3 text-right font-semibold tabular-nums ${signedQty < 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
+                              {signedQty > 0 ? `+${signedQty}` : signedQty}
                             </td>
                             <td className="py-2.5 px-4 text-right text-slate-600 tabular-nums">
                               {m.system_stock !== undefined && m.system_stock !== null ? m.system_stock : '—'}

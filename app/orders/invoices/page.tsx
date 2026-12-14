@@ -368,14 +368,18 @@ export default function InvoicesPage() {
                           {formatIDR(inv.grand_total)}
                         </span>
                       </div>
-                      <div className="flex items-center justify-between gap-2 mt-1.5">
+                      <div className="flex items-center justify-between gap-2 mt-1">
                         <span className="text-[11px] text-slate-500 font-mono truncate">
                           {inv.order_number} · {formatDisplayDate(inv.order_date, 'short', timezone)}
+                          {(inv.status === 'processing' || inv.status === 'shipped') && (
+                            <span className="font-sans text-slate-400 ml-1">
+                              · {inv.status === 'shipped' ? 'Dikirim' : 'Terbit'}
+                            </span>
+                          )}
                         </span>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {getDocStatusBadge(inv.status)}
-                          {getPaymentStatusBadge(inv.payment_status, inv.status, inv.amount_paid, inv.grand_total)}
-                        </div>
+                        {inv.status === 'pending' || inv.status === 'cancelled'
+                          ? getDocStatusBadge(inv.status)
+                          : getPaymentStatusBadge(inv.payment_status, inv.status, inv.amount_paid, inv.grand_total)}
                       </div>
                     </button>
                   )

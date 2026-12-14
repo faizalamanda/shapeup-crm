@@ -74,8 +74,8 @@ export function InvoiceDetailPane({
   const [pendingStatusAction, setPendingStatusAction] = useState<InvoiceDocStatus | null>(null)
   useModalBackHandler(Boolean(pendingStatusAction), () => setPendingStatusAction(null))
 
-  // Zoho Toolbar Dropdowns (PDF/Print & More)
-  const [openMenu, setOpenMenu] = useState<'print' | 'more' | null>(null)
+  // Zoho Toolbar Dropdowns (Status, PDF/Print, More)
+  const [openMenu, setOpenMenu] = useState<'status' | 'print' | 'more' | null>(null)
   useEffect(() => {
     if (!openMenu) return
     const onDown = (e: MouseEvent) => {
@@ -113,6 +113,17 @@ export function InvoiceDetailPane({
 
   const handlePrintInvoiceDirect = () => {
     const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const showSku = raw.show_sku !== false
+    const showDescription = raw.show_description !== false
+    const showNotes = raw.show_notes !== false
+    const showAddress = raw.show_address !== false
+    const addrObj = inv.customers?.address_data
+    const formattedAddr = addrObj
+      ? [addrObj.address_line1, addrObj.address_line2, addrObj.subdistrict, addrObj.city, addrObj.state, addrObj.postcode, addrObj.country]
+          .filter(Boolean)
+          .join(', ')
+      : ''
+
     const itemRows = (items.length > 0 ? items : [{ name: 'Item Faktur (Data Historis)', quantity: 1, price: Number(inv.subtotal || grandTotal), discount: 0 }])
       .map((it: any) => {
         const q = Number(it.quantity || 1)
@@ -120,14 +131,14 @@ export function InvoiceDetailPane({
         const d = Number(it.discount || 0) * q
         const net = Math.max(0, Math.round(p * q) - Math.round(d))
         return `<tr>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">
-            <div style="font-weight:600;color:#0f172a;">${esc(it.name || 'Item')}</div>
-            ${it.sku ? `<div style="font-size:11px;color:#64748b;font-family:monospace;">${esc(it.sku)}</div>` : ''}
+          <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;vertical-align:top;">
+            <div style="font-weight:700;color:#0f172a;font-size:12px;">${esc(it.name || 'Item')}</div>
+            ${showDescription && it.description ? `<div style="font-size:11px;color:#64748b;margin-top:2px;">${esc(it.description)}</div>` : ''}
           </td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${q}</td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${esc(formatIDR(p))}</td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${d > 0 ? '-' + esc(formatIDR(d)) : '—'}</td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:600;">${esc(formatIDR(net))}</td>
+          ${showSku ? `<td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-family:monospace;font-size:11px;color:#475569;vertical-align:top;">${esc(it.sku || '-')}</td>` : ''}
+          <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:center;font-weight:600;vertical-align:top;">${q}</td>
+          <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:right;vertical-align:top;">${esc(formatIDR(p))}${d > 0 ? `<div style="font-size:10px;color:#e11d48;">Disc: -${esc(formatIDR(d))}</div>` : ''}</td>
+          <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;color:#0f172a;vertical-align:top;">${esc(formatIDR(net))}</td>
         </tr>`
       })
       .join('')
@@ -136,87 +147,194 @@ export function InvoiceDetailPane({
       .map(tl => {
         const isWht = tl.tax_type === 'withholding_tax'
         const val = isWht ? `-${formatIDR(tl.tax_amount)}` : tl.is_inclusive ? formatIDR(tl.tax_amount) : `+${formatIDR(tl.tax_amount)}`
-        return `<tr><td style="padding:3px 0;color:#475569;">${esc(tl.name)} (${tl.rate}%)${!isWht && tl.is_inclusive ? ' · Inkl.' : ''}</td><td style="padding:3px 0;text-align:right;font-weight:600;">${esc(val)}</td></tr>`
+        return `<tr><td style="padding:4px 0;color:#475569;">${esc(tl.name)} (${tl.rate}%)${!isWht && tl.is_inclusive ? ' · Inkl.' : ''}</td><td style="padding:4px 0;text-align:right;font-weight:700;">${esc(val)}</td></tr>`
       })
       .join('')
 
-    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>${esc(inv.order_number)}</title>
-      <style>@page{size:A4;margin:16mm;}body{font-family:Inter,system-ui,sans-serif;color:#1e293b;font-size:12px;margin:0;}</style>
+    const payStatusText = isCancelled ? 'BATAL' : normalizedPayStatus === 'paid' ? 'LUNAS' : normalizedPayStatus === 'partial' ? 'SEBAGIAN (DP)' : 'BELUM BAYAR'
+
+    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>Invoice - ${esc(inv.order_number)}</title>
+      <style>@page{size:A4;margin:14mm;}*{box-sizing:border-box;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#1C1C1A;font-size:12px;margin:0;background:white;}</style>
       </head><body>
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:14px;margin-bottom:18px;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;padding-bottom:18px;border-bottom:1px solid #e2e8f0;margin-bottom:20px;">
         <div>
-          <div style="font-size:20px;font-weight:800;color:#0f172a;">${esc(businessName)}</div>
-          <div style="font-size:11px;color:#64748b;margin-top:2px;">Status: ${esc(ribbonInfo.label)}</div>
+          <div style="font-size:20px;font-weight:900;color:#0f172a;letter-spacing:-0.02em;">${esc(businessName)}</div>
+          <div style="font-size:11px;color:#64748b;margin-top:2px;">Penerbit Faktur Resmi</div>
+          ${inv.creator?.full_name ? `<div style="font-size:11px;color:#64748b;margin-top:2px;">Dibuat oleh: <strong>${esc(inv.creator.full_name)}</strong></div>` : ''}
         </div>
         <div style="text-align:right;">
-          <div style="font-size:22px;font-weight:800;letter-spacing:0.05em;color:#0f172a;">${esc(raw.custom_title || 'INVOICE')}</div>
-          <div style="font-family:monospace;font-size:13px;font-weight:700;color:#1d4ed8;"># ${esc(inv.order_number)}</div>
+          <div style="font-size:24px;font-weight:900;letter-spacing:0.04em;color:#0f172a;">${esc(raw.custom_title || 'INVOICE')}</div>
+          ${raw.custom_subtitle ? `<div style="font-size:11px;color:#64748b;">${esc(raw.custom_subtitle)}</div>` : ''}
+          <div style="font-family:monospace;font-size:12px;font-weight:700;color:#64748b;margin-top:2px;"># ${esc(inv.order_number)}</div>
         </div>
       </div>
-      <div style="display:flex;justify-content:space-between;margin-bottom:18px;">
+
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:22px;gap:16px;">
         <div>
-          <div style="font-size:10px;text-transform:uppercase;color:#64748b;font-weight:700;">Tagihan Kepada</div>
-          <div style="font-size:14px;font-weight:700;margin-top:2px;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
-          <div style="font-size:11px;color:#475569;">${esc([inv.customers?.phone, inv.customers?.email].filter(Boolean).join(' · '))}</div>
+          <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:#64748b;margin-bottom:4px;">PENERIMA TAGIHAN (BILL TO)</div>
+          <div style="font-size:14px;font-weight:800;color:#0f172a;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
+          ${inv.customers?.phone ? `<div style="font-size:11px;color:#475569;margin-top:2px;">${esc(inv.customers.phone)}</div>` : ''}
+          ${inv.customers?.email ? `<div style="font-size:11px;color:#475569;">${esc(inv.customers.email)}</div>` : ''}
+          ${showAddress && formattedAddr ? `<div style="font-size:11px;color:#64748b;margin-top:3px;max-width:280px;">${esc(formattedAddr)}</div>` : ''}
         </div>
-        <div style="text-align:right;font-size:11px;line-height:1.6;">
-          <div>Tanggal: <strong>${esc(formatDisplayDate(inv.order_date, 'medium', timezone))}</strong></div>
-          ${raw.due_date ? `<div>Jatuh Tempo: <strong>${esc(formatDisplayDate(raw.due_date, 'medium', timezone))}</strong></div>` : ''}
-          <div>Kanal: <strong>${esc(channel)}</strong></div>
+        <div style="text-align:right;font-size:11.5px;line-height:1.7;">
+          <div><span style="color:#64748b;">Tanggal Faktur:</span> <strong style="color:#0f172a;">${esc(formatDisplayDate(inv.order_date, 'medium', timezone))}</strong></div>
+          ${raw.due_date ? `<div><span style="color:#64748b;">Tanggal Jatuh Tempo:</span> <strong style="color:#0f172a;">${esc(formatDisplayDate(raw.due_date, 'medium', timezone))}</strong></div>` : ''}
+          <div><span style="color:#64748b;">Status Dokumen:</span> <strong style="color:#0f172a;">${esc(docStatusLabel.toUpperCase())}</strong></div>
+          <div><span style="color:#64748b;">Status Bayar:</span> <strong style="color:${normalizedPayStatus === 'paid' ? '#059669' : '#dc2626'};">${esc(payStatusText)}</strong></div>
         </div>
       </div>
-      <table style="width:100%;border-collapse:collapse;margin-bottom:18px;">
-        <thead><tr style="background:#f8fafc;border-top:1px solid #cbd5e1;border-bottom:1px solid #cbd5e1;font-size:10px;text-transform:uppercase;color:#475569;">
-          <th style="padding:8px 10px;text-align:left;">Item</th>
-          <th style="padding:8px 10px;text-align:right;">Qty</th>
-          <th style="padding:8px 10px;text-align:right;">Harga</th>
-          <th style="padding:8px 10px;text-align:right;">Diskon</th>
-          <th style="padding:8px 10px;text-align:right;">Jumlah</th>
-        </tr></thead>
+
+      <table style="width:100%;border-collapse:collapse;margin-bottom:22px;">
+        <thead>
+          <tr style="background:#1E293B;color:#ffffff;font-size:10px;text-transform:uppercase;letter-spacing:0.05em;">
+            <th style="padding:10px 12px;text-align:left;">ITEM / DESKRIPSI</th>
+            ${showSku ? `<th style="padding:10px 12px;text-align:left;width:100px;">SKU</th>` : ''}
+            <th style="padding:10px 12px;text-align:center;width:80px;">KUANTITAS</th>
+            <th style="padding:10px 12px;text-align:right;width:120px;">HARGA SATUAN</th>
+            <th style="padding:10px 12px;text-align:right;width:120px;">TOTAL</th>
+          </tr>
+        </thead>
         <tbody>${itemRows}</tbody>
       </table>
+
       <div style="display:flex;justify-content:flex-end;">
         <table style="width:280px;border-collapse:collapse;font-size:12px;">
-          <tr><td style="padding:3px 0;color:#475569;">Subtotal</td><td style="padding:3px 0;text-align:right;font-weight:600;">${esc(formatIDR(Number(inv.subtotal ?? grandTotal)))}</td></tr>
-          ${Number(inv.discount_amount || 0) > 0 ? `<tr><td style="padding:3px 0;color:#e11d48;">Diskon</td><td style="padding:3px 0;text-align:right;color:#e11d48;">-${esc(formatIDR(Number(inv.discount_amount || 0)))}</td></tr>` : ''}
-          ${Number(inv.shipping_cost || 0) > 0 ? `<tr><td style="padding:3px 0;color:#475569;">Ongkos Kirim</td><td style="padding:3px 0;text-align:right;">+${esc(formatIDR(Number(inv.shipping_cost || 0)))}</td></tr>` : ''}
-          ${Number(inv.other_fees || 0) > 0 ? `<tr><td style="padding:3px 0;color:#475569;">Biaya Lainnya</td><td style="padding:3px 0;text-align:right;">+${esc(formatIDR(Number(inv.other_fees || 0)))}</td></tr>` : ''}
-          ${taxSummary.hasTax && showDppRow && primaryDpp > 0 ? `<tr><td style="padding:3px 0;color:#64748b;">DPP${esc(dppLabelSuffix)}</td><td style="padding:3px 0;text-align:right;">${esc(formatIDR(primaryDpp))}</td></tr>` : ''}
+          <tr><td style="padding:5px 0;color:#475569;">Subtotal</td><td style="padding:5px 0;text-align:right;font-weight:700;">${esc(formatIDR(Number(inv.subtotal ?? grandTotal)))}</td></tr>
+          ${Number(inv.discount_amount || 0) > 0 ? `<tr><td style="padding:5px 0;color:#e11d48;">Diskon</td><td style="padding:5px 0;text-align:right;color:#e11d48;font-weight:700;">-${esc(formatIDR(Number(inv.discount_amount || 0)))}</td></tr>` : ''}
+          ${Number(inv.shipping_cost || 0) > 0 ? `<tr><td style="padding:5px 0;color:#475569;">Ongkos Kirim</td><td style="padding:5px 0;text-align:right;font-weight:700;">+${esc(formatIDR(Number(inv.shipping_cost || 0)))}</td></tr>` : ''}
+          ${Number(inv.other_fees || 0) > 0 ? `<tr><td style="padding:5px 0;color:#475569;">Biaya Lainnya</td><td style="padding:5px 0;text-align:right;font-weight:700;">+${esc(formatIDR(Number(inv.other_fees || 0)))}</td></tr>` : ''}
+          ${taxSummary.hasTax && showDppRow && primaryDpp > 0 ? `<tr><td style="padding:5px 0;color:#64748b;">DPP${esc(dppLabelSuffix)}</td><td style="padding:5px 0;text-align:right;font-weight:600;">${esc(formatIDR(primaryDpp))}</td></tr>` : ''}
           ${taxRowsHtml}
-          <tr style="border-top:2px solid #0f172a;font-size:14px;font-weight:800;"><td style="padding:8px 0;">Total</td><td style="padding:8px 0;text-align:right;">${esc(formatIDR(grandTotal))}</td></tr>
-          <tr><td style="padding:3px 0;color:#059669;">Terbayar</td><td style="padding:3px 0;text-align:right;color:#059669;">-${esc(formatIDR(normalizedAmountPaid))}</td></tr>
-          <tr style="border-top:1px solid #cbd5e1;font-weight:700;"><td style="padding:6px 0;">Sisa Tagihan</td><td style="padding:6px 0;text-align:right;">${esc(formatIDR(remainingBalance))}</td></tr>
+          <tr style="border-top:2px solid #0f172a;font-size:15px;font-weight:900;"><td style="padding:10px 0;">Total Tagihan</td><td style="padding:10px 0;text-align:right;">${esc(formatIDR(grandTotal))}</td></tr>
+          ${normalizedAmountPaid > 0 ? `<tr><td style="padding:4px 0;color:#059669;font-weight:600;">Telah Dibayar</td><td style="padding:4px 0;text-align:right;color:#059669;font-weight:700;">-${esc(formatIDR(normalizedAmountPaid))}</td></tr>` : ''}
+          <tr style="border-top:1px solid #cbd5e1;font-weight:800;color:${remainingBalance > 0 ? '#be123c' : '#059669'};"><td style="padding:8px 0;">Sisa Tagihan</td><td style="padding:8px 0;text-align:right;">${esc(formatIDR(remainingBalance))}</td></tr>
         </table>
       </div>
-      ${raw.notes ? `<div style="margin-top:20px;padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:11px;"><strong>Catatan:</strong><br/>${esc(raw.notes)}</div>` : ''}
+
+      ${showNotes && raw.notes ? `<div style="margin-top:24px;padding:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:11px;line-height:1.5;"><strong>Catatan:</strong><br/>${esc(raw.notes).replace(/\n/g, '<br/>')}</div>` : ''}
     </body></html>`)
   }
 
   const handlePrintLabelDirect = () => {
     const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const showSku = raw.show_sku !== false
+    const showDescription = raw.show_description !== false
+    const showNotes = raw.show_notes !== false
+    const customNotes = String(raw.notes || '')
+
+    const labelShopName = (typeof window !== 'undefined' ? localStorage.getItem('shapeup_label_shop_name') : null) || businessName || 'TOKO KAMI'
+    const labelSenderCity = (typeof window !== 'undefined' ? localStorage.getItem('shapeup_label_sender_city') : null) || 'Indonesia'
+    const labelSenderPhone = (typeof window !== 'undefined' ? localStorage.getItem('shapeup_label_sender_phone') : null) || ''
+    const labelFooterBody = (typeof window !== 'undefined' ? localStorage.getItem('shapeup_label_footer_body') : null) || 'Terima kasih telah berbelanja!'
+
     const metaArr = Array.isArray(raw.meta_data) ? raw.meta_data : []
-    const kurir = metaArr.find((m: any) => m?.key === 'shapeup_kurir_awb')?.value || 'Reguler'
-    const resi = metaArr.find((m: any) => m?.key === 'shapeup_resi_awb')?.value || '-'
-    const itemList = items.map((it: any) => `<li>${esc(it.quantity || 1)}x ${esc(it.name || 'Item')}</li>`).join('')
-    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>Label ${esc(inv.order_number)}</title>
-      <style>@page{size:105mm 148mm;margin:6mm;}body{font-family:Inter,system-ui,sans-serif;color:#0f172a;font-size:11px;margin:0;border:2px solid #0f172a;padding:10px;}</style>
-      </head><body>
-      <div style="display:flex;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:6px;margin-bottom:8px;">
-        <strong>${esc(businessName)}</strong>
-        <span style="font-family:monospace;font-weight:700;">${esc(inv.order_number)}</span>
+    const kurir = metaArr.find((m: any) => m?.key === 'shapeup_kurir_awb')?.value || ''
+    const resi = metaArr.find((m: any) => m?.key === 'shapeup_resi_awb')?.value || ''
+    const courierResiInfo = [kurir ? `KURIR: ${kurir}` : '', resi ? `RESI: ${resi}` : ''].filter(Boolean).join(' • ')
+
+    const addrObj = inv.customers?.address_data
+    const formattedAddr = addrObj
+      ? [addrObj.address_line1, addrObj.address_line2, addrObj.subdistrict, addrObj.city, addrObj.state, addrObj.postcode, addrObj.country]
+          .filter(Boolean)
+          .join(', ')
+      : ''
+
+    const recipientName = inv.customers?.name || 'Pelanggan Umum'
+    const recipientAddressDetails = [inv.customers?.phone || '', formattedAddr].filter(Boolean).join('\n')
+
+    const itemsHtml = (items.length > 0 ? items : [{ name: 'Item Faktur', quantity: 1, sku: '-' }])
+      .map((item: any) => `
+        <tr style="border-top: 0.2mm dashed rgba(0,0,0,0.3);">
+          <td style="padding: 1mm 1mm 1mm 0; text-align: left; vertical-align: top;">
+            <div style="font-weight: bold; font-size: 8pt; color: black; font-family: monospace;">${esc(item.name || '-')}</div>
+            ${showDescription && item.description ? `<div style="font-size: 6.5pt; color: #4b5563; margin-top: 0.5mm; line-height: 1.2; font-family: monospace; text-transform: none;">${esc(item.description)}</div>` : ''}
+          </td>
+          ${showSku ? `<td style="padding: 1mm 0; font-family: monospace; font-size: 7pt; color: #374151; vertical-align: top;">${esc(item.sku || '-')}</td>` : ''}
+          <td style="padding: 1mm 0; text-align: center; font-weight: bold; font-family: monospace; font-size: 8pt; vertical-align: top; width: 18mm;">${esc(item.quantity || 1)}</td>
+        </tr>
+      `).join('')
+
+    const notesHtml = showNotes && customNotes ? `
+      <div style="margin: 2mm 0; font-size: 6.5pt; font-family: monospace; color: black; line-height: 1.2; text-align: left;">
+        <div style="font-weight: bold; text-transform: uppercase; margin-bottom: 0.5mm;">Catatan Pembayaran & Informasi Tambahan:</div>
+        <div style="white-space: pre-wrap; padding: 1mm; border: 0.2mm dashed rgba(0,0,0,0.3); border-radius: 2px; text-transform: none;">${esc(customNotes)}</div>
       </div>
-      <div style="margin-bottom:8px;">
-        <div style="font-size:9px;text-transform:uppercase;color:#64748b;">Penerima</div>
-        <div style="font-size:13px;font-weight:700;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
-        <div>${esc(inv.customers?.phone || '')}</div>
+    ` : ''
+
+    const courierHtml = courierResiInfo ? `
+      <div style="font-size: 11pt; font-weight: 900; font-family: monospace; margin-top: 3mm; border-top: 0.3mm dashed rgba(0,0,0,0.4); padding-top: 2mm; text-transform: uppercase; text-align: left;">
+        ${esc(courierResiInfo)}
       </div>
-      <div style="border-top:1px dashed #94a3b8;border-bottom:1px dashed #94a3b8;padding:6px 0;margin-bottom:8px;">
-        <div>Kurir: <strong>${esc(kurir)}</strong> · Resi: <strong style="font-family:monospace;">${esc(resi)}</strong></div>
-      </div>
-      <div><div style="font-size:9px;text-transform:uppercase;color:#64748b;margin-bottom:4px;">Isi Paket</div>
-        <ul style="margin:0;padding-left:16px;">${itemList || '<li>Item Faktur</li>'}</ul>
-      </div>
-    </body></html>`)
+    ` : ''
+
+    printHtmlViaIframe(`
+      <html>
+        <head>
+          <title>Cetak Label Pengiriman - ${esc(inv.order_number)}</title>
+          <style>
+            @page { size: 100mm 150mm; margin: 0 !important; }
+            html, body { background-color: white !important; color: black !important; margin: 0 !important; padding: 0 !important; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; width: 100mm; height: 150mm; box-sizing: border-box; }
+            * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+            .wrapper { width: 100%; padding-top: 20pt; padding-left: 4mm; padding-right: 4mm; }
+            .text-center { text-align: center; }
+            .font-bold { font-weight: bold; }
+            .font-mono { font-family: monospace; }
+            .w-full { width: 100%; }
+            .flex { display: flex; }
+            .justify-between { justify-content: space-between; }
+            .items-center { align-items: center; }
+          </style>
+        </head>
+        <body>
+          <div class="wrapper">
+            <div class="text-center">
+              <div style="font-size: 18pt; font-weight: 900; text-transform: uppercase; margin: 0; padding: 0; line-height: 1;">
+                ${esc(labelShopName)}
+              </div>
+              <div style="border-top: 0.6mm solid black; width: 100%; margin-top: 1mm; margin-bottom: 1.5mm;"></div>
+              <div style="font-size: 8.5pt; font-weight: bold; font-family: monospace; text-transform: uppercase; letter-spacing: -0.2px;">
+                PENGIRIM: ${esc(labelShopName)}, ${esc(labelSenderCity)}${labelSenderPhone ? ` • ${esc(labelSenderPhone)}` : ''}
+              </div>
+              <div style="border-bottom: 0.4mm solid black; width: 100%; margin-top: 1.5mm; margin-bottom: 2mm;"></div>
+            </div>
+
+            <div class="flex justify-between items-center" style="font-size: 8pt; font-family: monospace; border-bottom: 0.2mm dashed rgba(0,0,0,0.4); padding-bottom: 1.5mm; margin-bottom: 2mm;">
+              <div>${esc(formatDisplayDate(inv.order_date, 'medium', timezone))}</div>
+              <div class="font-bold">#${esc(inv.order_number)}</div>
+            </div>
+
+            <div class="font-mono" style="line-height: 1.4; margin: 1.5mm 0; text-align: left;">
+              <div style="font-weight: bold; font-size: 7.5pt; letter-spacing: 1px; color: #70706e; margin-bottom: 1mm; text-transform: uppercase;">KEPADA:</div>
+              <div>
+                <div style="font-weight: 900; font-size: 8pt; color: black;">${esc(recipientName)}</div>
+                <div style="white-space: pre-wrap; font-weight: normal; font-size: 6.5pt; color: black; margin-top: 0.5mm;">${esc(recipientAddressDetails)}</div>
+              </div>
+              ${courierHtml}
+            </div>
+
+            <div style="margin: 2mm 0; font-size: 8pt; font-family: monospace;">
+              <div style="border-top: 0.3mm solid black; margin-bottom: 1mm;"></div>
+              <table class="w-full" style="text-align: left; border-collapse: collapse; text-transform: uppercase;">
+                <thead>
+                  <tr style="font-weight: bold; font-size: 7.5pt; border-bottom: 0.3mm solid black;">
+                    <th style="padding-bottom: 1mm; padding-top: 0.5mm; text-align: left;">Item / Deskripsi</th>
+                    ${showSku ? `<th style="padding-bottom: 1mm; padding-top: 0.5mm; width: 25mm; text-align: left;">SKU</th>` : ''}
+                    <th style="padding-bottom: 1mm; padding-top: 0.5mm; width: 18mm; text-align: center;">Kuantitas</th>
+                  </tr>
+                </thead>
+                <tbody>${itemsHtml}</tbody>
+              </table>
+              <div style="border-bottom: 0.3mm solid black; margin-top: 1mm;"></div>
+            </div>
+
+            ${notesHtml}
+
+            <div style="margin-top: 8mm; font-size: 8pt; font-family: monospace; line-height: 1.4; white-space: pre-wrap; text-align: center;">${esc(labelFooterBody).replace(/\n/g, '<br>')}</div>
+          </div>
+        </body>
+      </html>
+    `)
   }
 
   return () => document.removeEventListener('mousedown', onDown, true)
@@ -460,6 +578,17 @@ export function InvoiceDetailPane({
 
   const handlePrintInvoiceDirect = () => {
     const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const showSku = raw.show_sku !== false
+    const showDescription = raw.show_description !== false
+    const showNotes = raw.show_notes !== false
+    const showAddress = raw.show_address !== false
+    const addrObj = inv.customers?.address_data
+    const formattedAddr = addrObj
+      ? [addrObj.address_line1, addrObj.address_line2, addrObj.subdistrict, addrObj.city, addrObj.state, addrObj.postcode, addrObj.country]
+          .filter(Boolean)
+          .join(', ')
+      : ''
+
     const itemRows = (items.length > 0 ? items : [{ name: 'Item Faktur (Data Historis)', quantity: 1, price: Number(inv.subtotal || grandTotal), discount: 0 }])
       .map((it: any) => {
         const q = Number(it.quantity || 1)
@@ -467,14 +596,14 @@ export function InvoiceDetailPane({
         const d = Number(it.discount || 0) * q
         const net = Math.max(0, Math.round(p * q) - Math.round(d))
         return `<tr>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">
-            <div style="font-weight:600;color:#0f172a;">${esc(it.name || 'Item')}</div>
-            ${it.sku ? `<div style="font-size:11px;color:#64748b;font-family:monospace;">${esc(it.sku)}</div>` : ''}
+          <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;vertical-align:top;">
+            <div style="font-weight:700;color:#0f172a;font-size:12px;">${esc(it.name || 'Item')}</div>
+            ${showDescription && it.description ? `<div style="font-size:11px;color:#64748b;margin-top:2px;">${esc(it.description)}</div>` : ''}
           </td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${q}</td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${esc(formatIDR(p))}</td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${d > 0 ? '-' + esc(formatIDR(d)) : '—'}</td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:600;">${esc(formatIDR(net))}</td>
+          ${showSku ? `<td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-family:monospace;font-size:11px;color:#475569;vertical-align:top;">${esc(it.sku || '-')}</td>` : ''}
+          <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:center;font-weight:600;vertical-align:top;">${q}</td>
+          <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:right;vertical-align:top;">${esc(formatIDR(p))}${d > 0 ? `<div style="font-size:10px;color:#e11d48;">Disc: -${esc(formatIDR(d))}</div>` : ''}</td>
+          <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;color:#0f172a;vertical-align:top;">${esc(formatIDR(net))}</td>
         </tr>`
       })
       .join('')
@@ -483,87 +612,194 @@ export function InvoiceDetailPane({
       .map(tl => {
         const isWht = tl.tax_type === 'withholding_tax'
         const val = isWht ? `-${formatIDR(tl.tax_amount)}` : tl.is_inclusive ? formatIDR(tl.tax_amount) : `+${formatIDR(tl.tax_amount)}`
-        return `<tr><td style="padding:3px 0;color:#475569;">${esc(tl.name)} (${tl.rate}%)${!isWht && tl.is_inclusive ? ' · Inkl.' : ''}</td><td style="padding:3px 0;text-align:right;font-weight:600;">${esc(val)}</td></tr>`
+        return `<tr><td style="padding:4px 0;color:#475569;">${esc(tl.name)} (${tl.rate}%)${!isWht && tl.is_inclusive ? ' · Inkl.' : ''}</td><td style="padding:4px 0;text-align:right;font-weight:700;">${esc(val)}</td></tr>`
       })
       .join('')
 
-    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>${esc(inv.order_number)}</title>
-      <style>@page{size:A4;margin:16mm;}body{font-family:Inter,system-ui,sans-serif;color:#1e293b;font-size:12px;margin:0;}</style>
+    const payStatusText = isCancelled ? 'BATAL' : normalizedPayStatus === 'paid' ? 'LUNAS' : normalizedPayStatus === 'partial' ? 'SEBAGIAN (DP)' : 'BELUM BAYAR'
+
+    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>Invoice - ${esc(inv.order_number)}</title>
+      <style>@page{size:A4;margin:14mm;}*{box-sizing:border-box;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#1C1C1A;font-size:12px;margin:0;background:white;}</style>
       </head><body>
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:14px;margin-bottom:18px;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;padding-bottom:18px;border-bottom:1px solid #e2e8f0;margin-bottom:20px;">
         <div>
-          <div style="font-size:20px;font-weight:800;color:#0f172a;">${esc(businessName)}</div>
-          <div style="font-size:11px;color:#64748b;margin-top:2px;">Status: ${esc(ribbonInfo.label)}</div>
+          <div style="font-size:20px;font-weight:900;color:#0f172a;letter-spacing:-0.02em;">${esc(businessName)}</div>
+          <div style="font-size:11px;color:#64748b;margin-top:2px;">Penerbit Faktur Resmi</div>
+          ${inv.creator?.full_name ? `<div style="font-size:11px;color:#64748b;margin-top:2px;">Dibuat oleh: <strong>${esc(inv.creator.full_name)}</strong></div>` : ''}
         </div>
         <div style="text-align:right;">
-          <div style="font-size:22px;font-weight:800;letter-spacing:0.05em;color:#0f172a;">${esc(raw.custom_title || 'INVOICE')}</div>
-          <div style="font-family:monospace;font-size:13px;font-weight:700;color:#1d4ed8;"># ${esc(inv.order_number)}</div>
+          <div style="font-size:24px;font-weight:900;letter-spacing:0.04em;color:#0f172a;">${esc(raw.custom_title || 'INVOICE')}</div>
+          ${raw.custom_subtitle ? `<div style="font-size:11px;color:#64748b;">${esc(raw.custom_subtitle)}</div>` : ''}
+          <div style="font-family:monospace;font-size:12px;font-weight:700;color:#64748b;margin-top:2px;"># ${esc(inv.order_number)}</div>
         </div>
       </div>
-      <div style="display:flex;justify-content:space-between;margin-bottom:18px;">
+
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:22px;gap:16px;">
         <div>
-          <div style="font-size:10px;text-transform:uppercase;color:#64748b;font-weight:700;">Tagihan Kepada</div>
-          <div style="font-size:14px;font-weight:700;margin-top:2px;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
-          <div style="font-size:11px;color:#475569;">${esc([inv.customers?.phone, inv.customers?.email].filter(Boolean).join(' · '))}</div>
+          <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:#64748b;margin-bottom:4px;">PENERIMA TAGIHAN (BILL TO)</div>
+          <div style="font-size:14px;font-weight:800;color:#0f172a;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
+          ${inv.customers?.phone ? `<div style="font-size:11px;color:#475569;margin-top:2px;">${esc(inv.customers.phone)}</div>` : ''}
+          ${inv.customers?.email ? `<div style="font-size:11px;color:#475569;">${esc(inv.customers.email)}</div>` : ''}
+          ${showAddress && formattedAddr ? `<div style="font-size:11px;color:#64748b;margin-top:3px;max-width:280px;">${esc(formattedAddr)}</div>` : ''}
         </div>
-        <div style="text-align:right;font-size:11px;line-height:1.6;">
-          <div>Tanggal: <strong>${esc(formatDisplayDate(inv.order_date, 'medium', timezone))}</strong></div>
-          ${raw.due_date ? `<div>Jatuh Tempo: <strong>${esc(formatDisplayDate(raw.due_date, 'medium', timezone))}</strong></div>` : ''}
-          <div>Kanal: <strong>${esc(channel)}</strong></div>
+        <div style="text-align:right;font-size:11.5px;line-height:1.7;">
+          <div><span style="color:#64748b;">Tanggal Faktur:</span> <strong style="color:#0f172a;">${esc(formatDisplayDate(inv.order_date, 'medium', timezone))}</strong></div>
+          ${raw.due_date ? `<div><span style="color:#64748b;">Tanggal Jatuh Tempo:</span> <strong style="color:#0f172a;">${esc(formatDisplayDate(raw.due_date, 'medium', timezone))}</strong></div>` : ''}
+          <div><span style="color:#64748b;">Status Dokumen:</span> <strong style="color:#0f172a;">${esc(docStatusLabel.toUpperCase())}</strong></div>
+          <div><span style="color:#64748b;">Status Bayar:</span> <strong style="color:${normalizedPayStatus === 'paid' ? '#059669' : '#dc2626'};">${esc(payStatusText)}</strong></div>
         </div>
       </div>
-      <table style="width:100%;border-collapse:collapse;margin-bottom:18px;">
-        <thead><tr style="background:#f8fafc;border-top:1px solid #cbd5e1;border-bottom:1px solid #cbd5e1;font-size:10px;text-transform:uppercase;color:#475569;">
-          <th style="padding:8px 10px;text-align:left;">Item</th>
-          <th style="padding:8px 10px;text-align:right;">Qty</th>
-          <th style="padding:8px 10px;text-align:right;">Harga</th>
-          <th style="padding:8px 10px;text-align:right;">Diskon</th>
-          <th style="padding:8px 10px;text-align:right;">Jumlah</th>
-        </tr></thead>
+
+      <table style="width:100%;border-collapse:collapse;margin-bottom:22px;">
+        <thead>
+          <tr style="background:#1E293B;color:#ffffff;font-size:10px;text-transform:uppercase;letter-spacing:0.05em;">
+            <th style="padding:10px 12px;text-align:left;">ITEM / DESKRIPSI</th>
+            ${showSku ? `<th style="padding:10px 12px;text-align:left;width:100px;">SKU</th>` : ''}
+            <th style="padding:10px 12px;text-align:center;width:80px;">KUANTITAS</th>
+            <th style="padding:10px 12px;text-align:right;width:120px;">HARGA SATUAN</th>
+            <th style="padding:10px 12px;text-align:right;width:120px;">TOTAL</th>
+          </tr>
+        </thead>
         <tbody>${itemRows}</tbody>
       </table>
+
       <div style="display:flex;justify-content:flex-end;">
         <table style="width:280px;border-collapse:collapse;font-size:12px;">
-          <tr><td style="padding:3px 0;color:#475569;">Subtotal</td><td style="padding:3px 0;text-align:right;font-weight:600;">${esc(formatIDR(Number(inv.subtotal ?? grandTotal)))}</td></tr>
-          ${Number(inv.discount_amount || 0) > 0 ? `<tr><td style="padding:3px 0;color:#e11d48;">Diskon</td><td style="padding:3px 0;text-align:right;color:#e11d48;">-${esc(formatIDR(Number(inv.discount_amount || 0)))}</td></tr>` : ''}
-          ${Number(inv.shipping_cost || 0) > 0 ? `<tr><td style="padding:3px 0;color:#475569;">Ongkos Kirim</td><td style="padding:3px 0;text-align:right;">+${esc(formatIDR(Number(inv.shipping_cost || 0)))}</td></tr>` : ''}
-          ${Number(inv.other_fees || 0) > 0 ? `<tr><td style="padding:3px 0;color:#475569;">Biaya Lainnya</td><td style="padding:3px 0;text-align:right;">+${esc(formatIDR(Number(inv.other_fees || 0)))}</td></tr>` : ''}
-          ${taxSummary.hasTax && showDppRow && primaryDpp > 0 ? `<tr><td style="padding:3px 0;color:#64748b;">DPP${esc(dppLabelSuffix)}</td><td style="padding:3px 0;text-align:right;">${esc(formatIDR(primaryDpp))}</td></tr>` : ''}
+          <tr><td style="padding:5px 0;color:#475569;">Subtotal</td><td style="padding:5px 0;text-align:right;font-weight:700;">${esc(formatIDR(Number(inv.subtotal ?? grandTotal)))}</td></tr>
+          ${Number(inv.discount_amount || 0) > 0 ? `<tr><td style="padding:5px 0;color:#e11d48;">Diskon</td><td style="padding:5px 0;text-align:right;color:#e11d48;font-weight:700;">-${esc(formatIDR(Number(inv.discount_amount || 0)))}</td></tr>` : ''}
+          ${Number(inv.shipping_cost || 0) > 0 ? `<tr><td style="padding:5px 0;color:#475569;">Ongkos Kirim</td><td style="padding:5px 0;text-align:right;font-weight:700;">+${esc(formatIDR(Number(inv.shipping_cost || 0)))}</td></tr>` : ''}
+          ${Number(inv.other_fees || 0) > 0 ? `<tr><td style="padding:5px 0;color:#475569;">Biaya Lainnya</td><td style="padding:5px 0;text-align:right;font-weight:700;">+${esc(formatIDR(Number(inv.other_fees || 0)))}</td></tr>` : ''}
+          ${taxSummary.hasTax && showDppRow && primaryDpp > 0 ? `<tr><td style="padding:5px 0;color:#64748b;">DPP${esc(dppLabelSuffix)}</td><td style="padding:5px 0;text-align:right;font-weight:600;">${esc(formatIDR(primaryDpp))}</td></tr>` : ''}
           ${taxRowsHtml}
-          <tr style="border-top:2px solid #0f172a;font-size:14px;font-weight:800;"><td style="padding:8px 0;">Total</td><td style="padding:8px 0;text-align:right;">${esc(formatIDR(grandTotal))}</td></tr>
-          <tr><td style="padding:3px 0;color:#059669;">Terbayar</td><td style="padding:3px 0;text-align:right;color:#059669;">-${esc(formatIDR(normalizedAmountPaid))}</td></tr>
-          <tr style="border-top:1px solid #cbd5e1;font-weight:700;"><td style="padding:6px 0;">Sisa Tagihan</td><td style="padding:6px 0;text-align:right;">${esc(formatIDR(remainingBalance))}</td></tr>
+          <tr style="border-top:2px solid #0f172a;font-size:15px;font-weight:900;"><td style="padding:10px 0;">Total Tagihan</td><td style="padding:10px 0;text-align:right;">${esc(formatIDR(grandTotal))}</td></tr>
+          ${normalizedAmountPaid > 0 ? `<tr><td style="padding:4px 0;color:#059669;font-weight:600;">Telah Dibayar</td><td style="padding:4px 0;text-align:right;color:#059669;font-weight:700;">-${esc(formatIDR(normalizedAmountPaid))}</td></tr>` : ''}
+          <tr style="border-top:1px solid #cbd5e1;font-weight:800;color:${remainingBalance > 0 ? '#be123c' : '#059669'};"><td style="padding:8px 0;">Sisa Tagihan</td><td style="padding:8px 0;text-align:right;">${esc(formatIDR(remainingBalance))}</td></tr>
         </table>
       </div>
-      ${raw.notes ? `<div style="margin-top:20px;padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:11px;"><strong>Catatan:</strong><br/>${esc(raw.notes)}</div>` : ''}
+
+      ${showNotes && raw.notes ? `<div style="margin-top:24px;padding:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:11px;line-height:1.5;"><strong>Catatan:</strong><br/>${esc(raw.notes).replace(/\n/g, '<br/>')}</div>` : ''}
     </body></html>`)
   }
 
   const handlePrintLabelDirect = () => {
     const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const showSku = raw.show_sku !== false
+    const showDescription = raw.show_description !== false
+    const showNotes = raw.show_notes !== false
+    const customNotes = String(raw.notes || '')
+
+    const labelShopName = (typeof window !== 'undefined' ? localStorage.getItem('shapeup_label_shop_name') : null) || businessName || 'TOKO KAMI'
+    const labelSenderCity = (typeof window !== 'undefined' ? localStorage.getItem('shapeup_label_sender_city') : null) || 'Indonesia'
+    const labelSenderPhone = (typeof window !== 'undefined' ? localStorage.getItem('shapeup_label_sender_phone') : null) || ''
+    const labelFooterBody = (typeof window !== 'undefined' ? localStorage.getItem('shapeup_label_footer_body') : null) || 'Terima kasih telah berbelanja!'
+
     const metaArr = Array.isArray(raw.meta_data) ? raw.meta_data : []
-    const kurir = metaArr.find((m: any) => m?.key === 'shapeup_kurir_awb')?.value || 'Reguler'
-    const resi = metaArr.find((m: any) => m?.key === 'shapeup_resi_awb')?.value || '-'
-    const itemList = items.map((it: any) => `<li>${esc(it.quantity || 1)}x ${esc(it.name || 'Item')}</li>`).join('')
-    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>Label ${esc(inv.order_number)}</title>
-      <style>@page{size:105mm 148mm;margin:6mm;}body{font-family:Inter,system-ui,sans-serif;color:#0f172a;font-size:11px;margin:0;border:2px solid #0f172a;padding:10px;}</style>
-      </head><body>
-      <div style="display:flex;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:6px;margin-bottom:8px;">
-        <strong>${esc(businessName)}</strong>
-        <span style="font-family:monospace;font-weight:700;">${esc(inv.order_number)}</span>
+    const kurir = metaArr.find((m: any) => m?.key === 'shapeup_kurir_awb')?.value || ''
+    const resi = metaArr.find((m: any) => m?.key === 'shapeup_resi_awb')?.value || ''
+    const courierResiInfo = [kurir ? `KURIR: ${kurir}` : '', resi ? `RESI: ${resi}` : ''].filter(Boolean).join(' • ')
+
+    const addrObj = inv.customers?.address_data
+    const formattedAddr = addrObj
+      ? [addrObj.address_line1, addrObj.address_line2, addrObj.subdistrict, addrObj.city, addrObj.state, addrObj.postcode, addrObj.country]
+          .filter(Boolean)
+          .join(', ')
+      : ''
+
+    const recipientName = inv.customers?.name || 'Pelanggan Umum'
+    const recipientAddressDetails = [inv.customers?.phone || '', formattedAddr].filter(Boolean).join('\n')
+
+    const itemsHtml = (items.length > 0 ? items : [{ name: 'Item Faktur', quantity: 1, sku: '-' }])
+      .map((item: any) => `
+        <tr style="border-top: 0.2mm dashed rgba(0,0,0,0.3);">
+          <td style="padding: 1mm 1mm 1mm 0; text-align: left; vertical-align: top;">
+            <div style="font-weight: bold; font-size: 8pt; color: black; font-family: monospace;">${esc(item.name || '-')}</div>
+            ${showDescription && item.description ? `<div style="font-size: 6.5pt; color: #4b5563; margin-top: 0.5mm; line-height: 1.2; font-family: monospace; text-transform: none;">${esc(item.description)}</div>` : ''}
+          </td>
+          ${showSku ? `<td style="padding: 1mm 0; font-family: monospace; font-size: 7pt; color: #374151; vertical-align: top;">${esc(item.sku || '-')}</td>` : ''}
+          <td style="padding: 1mm 0; text-align: center; font-weight: bold; font-family: monospace; font-size: 8pt; vertical-align: top; width: 18mm;">${esc(item.quantity || 1)}</td>
+        </tr>
+      `).join('')
+
+    const notesHtml = showNotes && customNotes ? `
+      <div style="margin: 2mm 0; font-size: 6.5pt; font-family: monospace; color: black; line-height: 1.2; text-align: left;">
+        <div style="font-weight: bold; text-transform: uppercase; margin-bottom: 0.5mm;">Catatan Pembayaran & Informasi Tambahan:</div>
+        <div style="white-space: pre-wrap; padding: 1mm; border: 0.2mm dashed rgba(0,0,0,0.3); border-radius: 2px; text-transform: none;">${esc(customNotes)}</div>
       </div>
-      <div style="margin-bottom:8px;">
-        <div style="font-size:9px;text-transform:uppercase;color:#64748b;">Penerima</div>
-        <div style="font-size:13px;font-weight:700;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
-        <div>${esc(inv.customers?.phone || '')}</div>
+    ` : ''
+
+    const courierHtml = courierResiInfo ? `
+      <div style="font-size: 11pt; font-weight: 900; font-family: monospace; margin-top: 3mm; border-top: 0.3mm dashed rgba(0,0,0,0.4); padding-top: 2mm; text-transform: uppercase; text-align: left;">
+        ${esc(courierResiInfo)}
       </div>
-      <div style="border-top:1px dashed #94a3b8;border-bottom:1px dashed #94a3b8;padding:6px 0;margin-bottom:8px;">
-        <div>Kurir: <strong>${esc(kurir)}</strong> · Resi: <strong style="font-family:monospace;">${esc(resi)}</strong></div>
-      </div>
-      <div><div style="font-size:9px;text-transform:uppercase;color:#64748b;margin-bottom:4px;">Isi Paket</div>
-        <ul style="margin:0;padding-left:16px;">${itemList || '<li>Item Faktur</li>'}</ul>
-      </div>
-    </body></html>`)
+    ` : ''
+
+    printHtmlViaIframe(`
+      <html>
+        <head>
+          <title>Cetak Label Pengiriman - ${esc(inv.order_number)}</title>
+          <style>
+            @page { size: 100mm 150mm; margin: 0 !important; }
+            html, body { background-color: white !important; color: black !important; margin: 0 !important; padding: 0 !important; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; width: 100mm; height: 150mm; box-sizing: border-box; }
+            * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+            .wrapper { width: 100%; padding-top: 20pt; padding-left: 4mm; padding-right: 4mm; }
+            .text-center { text-align: center; }
+            .font-bold { font-weight: bold; }
+            .font-mono { font-family: monospace; }
+            .w-full { width: 100%; }
+            .flex { display: flex; }
+            .justify-between { justify-content: space-between; }
+            .items-center { align-items: center; }
+          </style>
+        </head>
+        <body>
+          <div class="wrapper">
+            <div class="text-center">
+              <div style="font-size: 18pt; font-weight: 900; text-transform: uppercase; margin: 0; padding: 0; line-height: 1;">
+                ${esc(labelShopName)}
+              </div>
+              <div style="border-top: 0.6mm solid black; width: 100%; margin-top: 1mm; margin-bottom: 1.5mm;"></div>
+              <div style="font-size: 8.5pt; font-weight: bold; font-family: monospace; text-transform: uppercase; letter-spacing: -0.2px;">
+                PENGIRIM: ${esc(labelShopName)}, ${esc(labelSenderCity)}${labelSenderPhone ? ` • ${esc(labelSenderPhone)}` : ''}
+              </div>
+              <div style="border-bottom: 0.4mm solid black; width: 100%; margin-top: 1.5mm; margin-bottom: 2mm;"></div>
+            </div>
+
+            <div class="flex justify-between items-center" style="font-size: 8pt; font-family: monospace; border-bottom: 0.2mm dashed rgba(0,0,0,0.4); padding-bottom: 1.5mm; margin-bottom: 2mm;">
+              <div>${esc(formatDisplayDate(inv.order_date, 'medium', timezone))}</div>
+              <div class="font-bold">#${esc(inv.order_number)}</div>
+            </div>
+
+            <div class="font-mono" style="line-height: 1.4; margin: 1.5mm 0; text-align: left;">
+              <div style="font-weight: bold; font-size: 7.5pt; letter-spacing: 1px; color: #70706e; margin-bottom: 1mm; text-transform: uppercase;">KEPADA:</div>
+              <div>
+                <div style="font-weight: 900; font-size: 8pt; color: black;">${esc(recipientName)}</div>
+                <div style="white-space: pre-wrap; font-weight: normal; font-size: 6.5pt; color: black; margin-top: 0.5mm;">${esc(recipientAddressDetails)}</div>
+              </div>
+              ${courierHtml}
+            </div>
+
+            <div style="margin: 2mm 0; font-size: 8pt; font-family: monospace;">
+              <div style="border-top: 0.3mm solid black; margin-bottom: 1mm;"></div>
+              <table class="w-full" style="text-align: left; border-collapse: collapse; text-transform: uppercase;">
+                <thead>
+                  <tr style="font-weight: bold; font-size: 7.5pt; border-bottom: 0.3mm solid black;">
+                    <th style="padding-bottom: 1mm; padding-top: 0.5mm; text-align: left;">Item / Deskripsi</th>
+                    ${showSku ? `<th style="padding-bottom: 1mm; padding-top: 0.5mm; width: 25mm; text-align: left;">SKU</th>` : ''}
+                    <th style="padding-bottom: 1mm; padding-top: 0.5mm; width: 18mm; text-align: center;">Kuantitas</th>
+                  </tr>
+                </thead>
+                <tbody>${itemsHtml}</tbody>
+              </table>
+              <div style="border-bottom: 0.3mm solid black; margin-top: 1mm;"></div>
+            </div>
+
+            ${notesHtml}
+
+            <div style="margin-top: 8mm; font-size: 8pt; font-family: monospace; line-height: 1.4; white-space: pre-wrap; text-align: center;">${esc(labelFooterBody).replace(/\n/g, '<br>')}</div>
+          </div>
+        </body>
+      </html>
+    `)
   }
 
   return (
@@ -581,12 +817,11 @@ export function InvoiceDetailPane({
             <div className="text-[11px] font-medium text-slate-400 truncate">
               Unit: {businessName}
             </div>
-            <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+            <div className="flex flex-wrap items-center gap-2 mt-0.5">
               {!inModal && (
-                <h2 className="text-base font-bold text-slate-900 truncate mr-1">{inv.order_number}</h2>
+                <h2 className="text-base font-bold text-slate-900 truncate">{inv.order_number}</h2>
               )}
-              {docBadge()}
-              {payBadge()}
+              {inModal && payBadge()}
             </div>
           </div>
 
@@ -634,38 +869,65 @@ export function InvoiceDetailPane({
             </Link>
           )}
 
-          {isDraft && (
+          {/* Zoho-style Unified Status Dropdown */}
+          <div className="relative" data-zoho-menu="true">
             <button
               type="button"
               disabled={actionBusy}
-              onClick={() => setPendingStatusAction('processing')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 font-semibold text-blue-700 hover:bg-white transition-colors cursor-pointer disabled:opacity-50"
+              onClick={() => setOpenMenu(prev => (prev === 'status' ? null : 'status'))}
+              className="inline-flex items-center gap-1.5 px-3 py-2 font-medium text-slate-700 hover:bg-white hover:text-blue-600 transition-colors cursor-pointer disabled:opacity-50"
             >
-              Terbitkan
+              <span className="text-slate-400 font-normal">Status:</span>
+              <span className="font-semibold text-slate-900">{docStatusLabel}</span>
+              <svg className="w-3 h-3 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
             </button>
-          )}
 
-          {inv.status === 'processing' && (
-            <button
-              type="button"
-              disabled={actionBusy}
-              onClick={() => setPendingStatusAction('shipped')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 font-semibold text-indigo-700 hover:bg-white transition-colors cursor-pointer disabled:opacity-50"
-            >
-              Kirim
-            </button>
-          )}
-
-          {inv.status === 'shipped' && (
-            <button
-              type="button"
-              disabled={actionBusy}
-              onClick={() => setPendingStatusAction('completed')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 font-semibold text-emerald-700 hover:bg-white transition-colors cursor-pointer disabled:opacity-50"
-            >
-              Selesai
-            </button>
-          )}
+            {openMenu === 'status' && (
+              <div className="absolute left-0 top-full mt-1 w-64 bg-white border border-slate-200 rounded-lg shadow-lg py-1 z-30">
+                {(
+                  [
+                    { id: 'pending', label: 'Draft', desc: 'Konsep, belum masuk buku besar' },
+                    { id: 'processing', label: 'Diterbitkan', desc: 'Piutang & penjualan dicatat' },
+                    { id: 'shipped', label: 'Dikirim', desc: 'Potong stok gudang & jurnal HPP' },
+                    { id: 'completed', label: 'Selesai', desc: 'Pesanan tuntas' },
+                    { id: 'cancelled', label: isDraft ? 'Hapus Draft' : 'Batalkan (Void)', desc: 'Jurnal pembalik & kembalikan stok', danger: true }
+                  ] as const
+                ).map(opt => {
+                  const isCurrent = inv.status === opt.id
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={isCurrent}
+                      onClick={() => {
+                        setOpenMenu(null)
+                        setPendingStatusAction(opt.id)
+                      }}
+                      className={`w-full text-left px-3 py-2 flex items-start justify-between gap-2 transition-colors ${
+                        isCurrent
+                          ? 'bg-slate-50 cursor-default'
+                          : opt.id === 'cancelled'
+                            ? 'hover:bg-rose-50 cursor-pointer'
+                            : 'hover:bg-blue-50/70 cursor-pointer'
+                      }`}
+                    >
+                      <div>
+                        <div className={`text-xs font-semibold ${opt.id === 'cancelled' ? 'text-rose-600' : 'text-slate-800'}`}>
+                          {opt.label}
+                        </div>
+                        <div className="text-[10.5px] text-slate-400">{opt.desc}</div>
+                      </div>
+                      {isCurrent && (
+                        <span className="text-[10px] font-semibold text-blue-600 shrink-0 mt-0.5">Aktif</span>
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </div>
 
           {canPay && (
             <button
@@ -902,6 +1164,17 @@ export function InvoiceDetailPane({
 
   const handlePrintInvoiceDirect = () => {
     const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const showSku = raw.show_sku !== false
+    const showDescription = raw.show_description !== false
+    const showNotes = raw.show_notes !== false
+    const showAddress = raw.show_address !== false
+    const addrObj = inv.customers?.address_data
+    const formattedAddr = addrObj
+      ? [addrObj.address_line1, addrObj.address_line2, addrObj.subdistrict, addrObj.city, addrObj.state, addrObj.postcode, addrObj.country]
+          .filter(Boolean)
+          .join(', ')
+      : ''
+
     const itemRows = (items.length > 0 ? items : [{ name: 'Item Faktur (Data Historis)', quantity: 1, price: Number(inv.subtotal || grandTotal), discount: 0 }])
       .map((it: any) => {
         const q = Number(it.quantity || 1)
@@ -909,14 +1182,14 @@ export function InvoiceDetailPane({
         const d = Number(it.discount || 0) * q
         const net = Math.max(0, Math.round(p * q) - Math.round(d))
         return `<tr>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">
-            <div style="font-weight:600;color:#0f172a;">${esc(it.name || 'Item')}</div>
-            ${it.sku ? `<div style="font-size:11px;color:#64748b;font-family:monospace;">${esc(it.sku)}</div>` : ''}
+          <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;vertical-align:top;">
+            <div style="font-weight:700;color:#0f172a;font-size:12px;">${esc(it.name || 'Item')}</div>
+            ${showDescription && it.description ? `<div style="font-size:11px;color:#64748b;margin-top:2px;">${esc(it.description)}</div>` : ''}
           </td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${q}</td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${esc(formatIDR(p))}</td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${d > 0 ? '-' + esc(formatIDR(d)) : '—'}</td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:600;">${esc(formatIDR(net))}</td>
+          ${showSku ? `<td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-family:monospace;font-size:11px;color:#475569;vertical-align:top;">${esc(it.sku || '-')}</td>` : ''}
+          <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:center;font-weight:600;vertical-align:top;">${q}</td>
+          <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:right;vertical-align:top;">${esc(formatIDR(p))}${d > 0 ? `<div style="font-size:10px;color:#e11d48;">Disc: -${esc(formatIDR(d))}</div>` : ''}</td>
+          <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;color:#0f172a;vertical-align:top;">${esc(formatIDR(net))}</td>
         </tr>`
       })
       .join('')
@@ -925,87 +1198,194 @@ export function InvoiceDetailPane({
       .map(tl => {
         const isWht = tl.tax_type === 'withholding_tax'
         const val = isWht ? `-${formatIDR(tl.tax_amount)}` : tl.is_inclusive ? formatIDR(tl.tax_amount) : `+${formatIDR(tl.tax_amount)}`
-        return `<tr><td style="padding:3px 0;color:#475569;">${esc(tl.name)} (${tl.rate}%)${!isWht && tl.is_inclusive ? ' · Inkl.' : ''}</td><td style="padding:3px 0;text-align:right;font-weight:600;">${esc(val)}</td></tr>`
+        return `<tr><td style="padding:4px 0;color:#475569;">${esc(tl.name)} (${tl.rate}%)${!isWht && tl.is_inclusive ? ' · Inkl.' : ''}</td><td style="padding:4px 0;text-align:right;font-weight:700;">${esc(val)}</td></tr>`
       })
       .join('')
 
-    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>${esc(inv.order_number)}</title>
-      <style>@page{size:A4;margin:16mm;}body{font-family:Inter,system-ui,sans-serif;color:#1e293b;font-size:12px;margin:0;}</style>
+    const payStatusText = isCancelled ? 'BATAL' : normalizedPayStatus === 'paid' ? 'LUNAS' : normalizedPayStatus === 'partial' ? 'SEBAGIAN (DP)' : 'BELUM BAYAR'
+
+    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>Invoice - ${esc(inv.order_number)}</title>
+      <style>@page{size:A4;margin:14mm;}*{box-sizing:border-box;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#1C1C1A;font-size:12px;margin:0;background:white;}</style>
       </head><body>
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:14px;margin-bottom:18px;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;padding-bottom:18px;border-bottom:1px solid #e2e8f0;margin-bottom:20px;">
         <div>
-          <div style="font-size:20px;font-weight:800;color:#0f172a;">${esc(businessName)}</div>
-          <div style="font-size:11px;color:#64748b;margin-top:2px;">Status: ${esc(ribbonInfo.label)}</div>
+          <div style="font-size:20px;font-weight:900;color:#0f172a;letter-spacing:-0.02em;">${esc(businessName)}</div>
+          <div style="font-size:11px;color:#64748b;margin-top:2px;">Penerbit Faktur Resmi</div>
+          ${inv.creator?.full_name ? `<div style="font-size:11px;color:#64748b;margin-top:2px;">Dibuat oleh: <strong>${esc(inv.creator.full_name)}</strong></div>` : ''}
         </div>
         <div style="text-align:right;">
-          <div style="font-size:22px;font-weight:800;letter-spacing:0.05em;color:#0f172a;">${esc(raw.custom_title || 'INVOICE')}</div>
-          <div style="font-family:monospace;font-size:13px;font-weight:700;color:#1d4ed8;"># ${esc(inv.order_number)}</div>
+          <div style="font-size:24px;font-weight:900;letter-spacing:0.04em;color:#0f172a;">${esc(raw.custom_title || 'INVOICE')}</div>
+          ${raw.custom_subtitle ? `<div style="font-size:11px;color:#64748b;">${esc(raw.custom_subtitle)}</div>` : ''}
+          <div style="font-family:monospace;font-size:12px;font-weight:700;color:#64748b;margin-top:2px;"># ${esc(inv.order_number)}</div>
         </div>
       </div>
-      <div style="display:flex;justify-content:space-between;margin-bottom:18px;">
+
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:22px;gap:16px;">
         <div>
-          <div style="font-size:10px;text-transform:uppercase;color:#64748b;font-weight:700;">Tagihan Kepada</div>
-          <div style="font-size:14px;font-weight:700;margin-top:2px;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
-          <div style="font-size:11px;color:#475569;">${esc([inv.customers?.phone, inv.customers?.email].filter(Boolean).join(' · '))}</div>
+          <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:#64748b;margin-bottom:4px;">PENERIMA TAGIHAN (BILL TO)</div>
+          <div style="font-size:14px;font-weight:800;color:#0f172a;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
+          ${inv.customers?.phone ? `<div style="font-size:11px;color:#475569;margin-top:2px;">${esc(inv.customers.phone)}</div>` : ''}
+          ${inv.customers?.email ? `<div style="font-size:11px;color:#475569;">${esc(inv.customers.email)}</div>` : ''}
+          ${showAddress && formattedAddr ? `<div style="font-size:11px;color:#64748b;margin-top:3px;max-width:280px;">${esc(formattedAddr)}</div>` : ''}
         </div>
-        <div style="text-align:right;font-size:11px;line-height:1.6;">
-          <div>Tanggal: <strong>${esc(formatDisplayDate(inv.order_date, 'medium', timezone))}</strong></div>
-          ${raw.due_date ? `<div>Jatuh Tempo: <strong>${esc(formatDisplayDate(raw.due_date, 'medium', timezone))}</strong></div>` : ''}
-          <div>Kanal: <strong>${esc(channel)}</strong></div>
+        <div style="text-align:right;font-size:11.5px;line-height:1.7;">
+          <div><span style="color:#64748b;">Tanggal Faktur:</span> <strong style="color:#0f172a;">${esc(formatDisplayDate(inv.order_date, 'medium', timezone))}</strong></div>
+          ${raw.due_date ? `<div><span style="color:#64748b;">Tanggal Jatuh Tempo:</span> <strong style="color:#0f172a;">${esc(formatDisplayDate(raw.due_date, 'medium', timezone))}</strong></div>` : ''}
+          <div><span style="color:#64748b;">Status Dokumen:</span> <strong style="color:#0f172a;">${esc(docStatusLabel.toUpperCase())}</strong></div>
+          <div><span style="color:#64748b;">Status Bayar:</span> <strong style="color:${normalizedPayStatus === 'paid' ? '#059669' : '#dc2626'};">${esc(payStatusText)}</strong></div>
         </div>
       </div>
-      <table style="width:100%;border-collapse:collapse;margin-bottom:18px;">
-        <thead><tr style="background:#f8fafc;border-top:1px solid #cbd5e1;border-bottom:1px solid #cbd5e1;font-size:10px;text-transform:uppercase;color:#475569;">
-          <th style="padding:8px 10px;text-align:left;">Item</th>
-          <th style="padding:8px 10px;text-align:right;">Qty</th>
-          <th style="padding:8px 10px;text-align:right;">Harga</th>
-          <th style="padding:8px 10px;text-align:right;">Diskon</th>
-          <th style="padding:8px 10px;text-align:right;">Jumlah</th>
-        </tr></thead>
+
+      <table style="width:100%;border-collapse:collapse;margin-bottom:22px;">
+        <thead>
+          <tr style="background:#1E293B;color:#ffffff;font-size:10px;text-transform:uppercase;letter-spacing:0.05em;">
+            <th style="padding:10px 12px;text-align:left;">ITEM / DESKRIPSI</th>
+            ${showSku ? `<th style="padding:10px 12px;text-align:left;width:100px;">SKU</th>` : ''}
+            <th style="padding:10px 12px;text-align:center;width:80px;">KUANTITAS</th>
+            <th style="padding:10px 12px;text-align:right;width:120px;">HARGA SATUAN</th>
+            <th style="padding:10px 12px;text-align:right;width:120px;">TOTAL</th>
+          </tr>
+        </thead>
         <tbody>${itemRows}</tbody>
       </table>
+
       <div style="display:flex;justify-content:flex-end;">
         <table style="width:280px;border-collapse:collapse;font-size:12px;">
-          <tr><td style="padding:3px 0;color:#475569;">Subtotal</td><td style="padding:3px 0;text-align:right;font-weight:600;">${esc(formatIDR(Number(inv.subtotal ?? grandTotal)))}</td></tr>
-          ${Number(inv.discount_amount || 0) > 0 ? `<tr><td style="padding:3px 0;color:#e11d48;">Diskon</td><td style="padding:3px 0;text-align:right;color:#e11d48;">-${esc(formatIDR(Number(inv.discount_amount || 0)))}</td></tr>` : ''}
-          ${Number(inv.shipping_cost || 0) > 0 ? `<tr><td style="padding:3px 0;color:#475569;">Ongkos Kirim</td><td style="padding:3px 0;text-align:right;">+${esc(formatIDR(Number(inv.shipping_cost || 0)))}</td></tr>` : ''}
-          ${Number(inv.other_fees || 0) > 0 ? `<tr><td style="padding:3px 0;color:#475569;">Biaya Lainnya</td><td style="padding:3px 0;text-align:right;">+${esc(formatIDR(Number(inv.other_fees || 0)))}</td></tr>` : ''}
-          ${taxSummary.hasTax && showDppRow && primaryDpp > 0 ? `<tr><td style="padding:3px 0;color:#64748b;">DPP${esc(dppLabelSuffix)}</td><td style="padding:3px 0;text-align:right;">${esc(formatIDR(primaryDpp))}</td></tr>` : ''}
+          <tr><td style="padding:5px 0;color:#475569;">Subtotal</td><td style="padding:5px 0;text-align:right;font-weight:700;">${esc(formatIDR(Number(inv.subtotal ?? grandTotal)))}</td></tr>
+          ${Number(inv.discount_amount || 0) > 0 ? `<tr><td style="padding:5px 0;color:#e11d48;">Diskon</td><td style="padding:5px 0;text-align:right;color:#e11d48;font-weight:700;">-${esc(formatIDR(Number(inv.discount_amount || 0)))}</td></tr>` : ''}
+          ${Number(inv.shipping_cost || 0) > 0 ? `<tr><td style="padding:5px 0;color:#475569;">Ongkos Kirim</td><td style="padding:5px 0;text-align:right;font-weight:700;">+${esc(formatIDR(Number(inv.shipping_cost || 0)))}</td></tr>` : ''}
+          ${Number(inv.other_fees || 0) > 0 ? `<tr><td style="padding:5px 0;color:#475569;">Biaya Lainnya</td><td style="padding:5px 0;text-align:right;font-weight:700;">+${esc(formatIDR(Number(inv.other_fees || 0)))}</td></tr>` : ''}
+          ${taxSummary.hasTax && showDppRow && primaryDpp > 0 ? `<tr><td style="padding:5px 0;color:#64748b;">DPP${esc(dppLabelSuffix)}</td><td style="padding:5px 0;text-align:right;font-weight:600;">${esc(formatIDR(primaryDpp))}</td></tr>` : ''}
           ${taxRowsHtml}
-          <tr style="border-top:2px solid #0f172a;font-size:14px;font-weight:800;"><td style="padding:8px 0;">Total</td><td style="padding:8px 0;text-align:right;">${esc(formatIDR(grandTotal))}</td></tr>
-          <tr><td style="padding:3px 0;color:#059669;">Terbayar</td><td style="padding:3px 0;text-align:right;color:#059669;">-${esc(formatIDR(normalizedAmountPaid))}</td></tr>
-          <tr style="border-top:1px solid #cbd5e1;font-weight:700;"><td style="padding:6px 0;">Sisa Tagihan</td><td style="padding:6px 0;text-align:right;">${esc(formatIDR(remainingBalance))}</td></tr>
+          <tr style="border-top:2px solid #0f172a;font-size:15px;font-weight:900;"><td style="padding:10px 0;">Total Tagihan</td><td style="padding:10px 0;text-align:right;">${esc(formatIDR(grandTotal))}</td></tr>
+          ${normalizedAmountPaid > 0 ? `<tr><td style="padding:4px 0;color:#059669;font-weight:600;">Telah Dibayar</td><td style="padding:4px 0;text-align:right;color:#059669;font-weight:700;">-${esc(formatIDR(normalizedAmountPaid))}</td></tr>` : ''}
+          <tr style="border-top:1px solid #cbd5e1;font-weight:800;color:${remainingBalance > 0 ? '#be123c' : '#059669'};"><td style="padding:8px 0;">Sisa Tagihan</td><td style="padding:8px 0;text-align:right;">${esc(formatIDR(remainingBalance))}</td></tr>
         </table>
       </div>
-      ${raw.notes ? `<div style="margin-top:20px;padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:11px;"><strong>Catatan:</strong><br/>${esc(raw.notes)}</div>` : ''}
+
+      ${showNotes && raw.notes ? `<div style="margin-top:24px;padding:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:11px;line-height:1.5;"><strong>Catatan:</strong><br/>${esc(raw.notes).replace(/\n/g, '<br/>')}</div>` : ''}
     </body></html>`)
   }
 
   const handlePrintLabelDirect = () => {
     const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const showSku = raw.show_sku !== false
+    const showDescription = raw.show_description !== false
+    const showNotes = raw.show_notes !== false
+    const customNotes = String(raw.notes || '')
+
+    const labelShopName = (typeof window !== 'undefined' ? localStorage.getItem('shapeup_label_shop_name') : null) || businessName || 'TOKO KAMI'
+    const labelSenderCity = (typeof window !== 'undefined' ? localStorage.getItem('shapeup_label_sender_city') : null) || 'Indonesia'
+    const labelSenderPhone = (typeof window !== 'undefined' ? localStorage.getItem('shapeup_label_sender_phone') : null) || ''
+    const labelFooterBody = (typeof window !== 'undefined' ? localStorage.getItem('shapeup_label_footer_body') : null) || 'Terima kasih telah berbelanja!'
+
     const metaArr = Array.isArray(raw.meta_data) ? raw.meta_data : []
-    const kurir = metaArr.find((m: any) => m?.key === 'shapeup_kurir_awb')?.value || 'Reguler'
-    const resi = metaArr.find((m: any) => m?.key === 'shapeup_resi_awb')?.value || '-'
-    const itemList = items.map((it: any) => `<li>${esc(it.quantity || 1)}x ${esc(it.name || 'Item')}</li>`).join('')
-    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>Label ${esc(inv.order_number)}</title>
-      <style>@page{size:105mm 148mm;margin:6mm;}body{font-family:Inter,system-ui,sans-serif;color:#0f172a;font-size:11px;margin:0;border:2px solid #0f172a;padding:10px;}</style>
-      </head><body>
-      <div style="display:flex;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:6px;margin-bottom:8px;">
-        <strong>${esc(businessName)}</strong>
-        <span style="font-family:monospace;font-weight:700;">${esc(inv.order_number)}</span>
+    const kurir = metaArr.find((m: any) => m?.key === 'shapeup_kurir_awb')?.value || ''
+    const resi = metaArr.find((m: any) => m?.key === 'shapeup_resi_awb')?.value || ''
+    const courierResiInfo = [kurir ? `KURIR: ${kurir}` : '', resi ? `RESI: ${resi}` : ''].filter(Boolean).join(' • ')
+
+    const addrObj = inv.customers?.address_data
+    const formattedAddr = addrObj
+      ? [addrObj.address_line1, addrObj.address_line2, addrObj.subdistrict, addrObj.city, addrObj.state, addrObj.postcode, addrObj.country]
+          .filter(Boolean)
+          .join(', ')
+      : ''
+
+    const recipientName = inv.customers?.name || 'Pelanggan Umum'
+    const recipientAddressDetails = [inv.customers?.phone || '', formattedAddr].filter(Boolean).join('\n')
+
+    const itemsHtml = (items.length > 0 ? items : [{ name: 'Item Faktur', quantity: 1, sku: '-' }])
+      .map((item: any) => `
+        <tr style="border-top: 0.2mm dashed rgba(0,0,0,0.3);">
+          <td style="padding: 1mm 1mm 1mm 0; text-align: left; vertical-align: top;">
+            <div style="font-weight: bold; font-size: 8pt; color: black; font-family: monospace;">${esc(item.name || '-')}</div>
+            ${showDescription && item.description ? `<div style="font-size: 6.5pt; color: #4b5563; margin-top: 0.5mm; line-height: 1.2; font-family: monospace; text-transform: none;">${esc(item.description)}</div>` : ''}
+          </td>
+          ${showSku ? `<td style="padding: 1mm 0; font-family: monospace; font-size: 7pt; color: #374151; vertical-align: top;">${esc(item.sku || '-')}</td>` : ''}
+          <td style="padding: 1mm 0; text-align: center; font-weight: bold; font-family: monospace; font-size: 8pt; vertical-align: top; width: 18mm;">${esc(item.quantity || 1)}</td>
+        </tr>
+      `).join('')
+
+    const notesHtml = showNotes && customNotes ? `
+      <div style="margin: 2mm 0; font-size: 6.5pt; font-family: monospace; color: black; line-height: 1.2; text-align: left;">
+        <div style="font-weight: bold; text-transform: uppercase; margin-bottom: 0.5mm;">Catatan Pembayaran & Informasi Tambahan:</div>
+        <div style="white-space: pre-wrap; padding: 1mm; border: 0.2mm dashed rgba(0,0,0,0.3); border-radius: 2px; text-transform: none;">${esc(customNotes)}</div>
       </div>
-      <div style="margin-bottom:8px;">
-        <div style="font-size:9px;text-transform:uppercase;color:#64748b;">Penerima</div>
-        <div style="font-size:13px;font-weight:700;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
-        <div>${esc(inv.customers?.phone || '')}</div>
+    ` : ''
+
+    const courierHtml = courierResiInfo ? `
+      <div style="font-size: 11pt; font-weight: 900; font-family: monospace; margin-top: 3mm; border-top: 0.3mm dashed rgba(0,0,0,0.4); padding-top: 2mm; text-transform: uppercase; text-align: left;">
+        ${esc(courierResiInfo)}
       </div>
-      <div style="border-top:1px dashed #94a3b8;border-bottom:1px dashed #94a3b8;padding:6px 0;margin-bottom:8px;">
-        <div>Kurir: <strong>${esc(kurir)}</strong> · Resi: <strong style="font-family:monospace;">${esc(resi)}</strong></div>
-      </div>
-      <div><div style="font-size:9px;text-transform:uppercase;color:#64748b;margin-bottom:4px;">Isi Paket</div>
-        <ul style="margin:0;padding-left:16px;">${itemList || '<li>Item Faktur</li>'}</ul>
-      </div>
-    </body></html>`)
+    ` : ''
+
+    printHtmlViaIframe(`
+      <html>
+        <head>
+          <title>Cetak Label Pengiriman - ${esc(inv.order_number)}</title>
+          <style>
+            @page { size: 100mm 150mm; margin: 0 !important; }
+            html, body { background-color: white !important; color: black !important; margin: 0 !important; padding: 0 !important; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; width: 100mm; height: 150mm; box-sizing: border-box; }
+            * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+            .wrapper { width: 100%; padding-top: 20pt; padding-left: 4mm; padding-right: 4mm; }
+            .text-center { text-align: center; }
+            .font-bold { font-weight: bold; }
+            .font-mono { font-family: monospace; }
+            .w-full { width: 100%; }
+            .flex { display: flex; }
+            .justify-between { justify-content: space-between; }
+            .items-center { align-items: center; }
+          </style>
+        </head>
+        <body>
+          <div class="wrapper">
+            <div class="text-center">
+              <div style="font-size: 18pt; font-weight: 900; text-transform: uppercase; margin: 0; padding: 0; line-height: 1;">
+                ${esc(labelShopName)}
+              </div>
+              <div style="border-top: 0.6mm solid black; width: 100%; margin-top: 1mm; margin-bottom: 1.5mm;"></div>
+              <div style="font-size: 8.5pt; font-weight: bold; font-family: monospace; text-transform: uppercase; letter-spacing: -0.2px;">
+                PENGIRIM: ${esc(labelShopName)}, ${esc(labelSenderCity)}${labelSenderPhone ? ` • ${esc(labelSenderPhone)}` : ''}
+              </div>
+              <div style="border-bottom: 0.4mm solid black; width: 100%; margin-top: 1.5mm; margin-bottom: 2mm;"></div>
+            </div>
+
+            <div class="flex justify-between items-center" style="font-size: 8pt; font-family: monospace; border-bottom: 0.2mm dashed rgba(0,0,0,0.4); padding-bottom: 1.5mm; margin-bottom: 2mm;">
+              <div>${esc(formatDisplayDate(inv.order_date, 'medium', timezone))}</div>
+              <div class="font-bold">#${esc(inv.order_number)}</div>
+            </div>
+
+            <div class="font-mono" style="line-height: 1.4; margin: 1.5mm 0; text-align: left;">
+              <div style="font-weight: bold; font-size: 7.5pt; letter-spacing: 1px; color: #70706e; margin-bottom: 1mm; text-transform: uppercase;">KEPADA:</div>
+              <div>
+                <div style="font-weight: 900; font-size: 8pt; color: black;">${esc(recipientName)}</div>
+                <div style="white-space: pre-wrap; font-weight: normal; font-size: 6.5pt; color: black; margin-top: 0.5mm;">${esc(recipientAddressDetails)}</div>
+              </div>
+              ${courierHtml}
+            </div>
+
+            <div style="margin: 2mm 0; font-size: 8pt; font-family: monospace;">
+              <div style="border-top: 0.3mm solid black; margin-bottom: 1mm;"></div>
+              <table class="w-full" style="text-align: left; border-collapse: collapse; text-transform: uppercase;">
+                <thead>
+                  <tr style="font-weight: bold; font-size: 7.5pt; border-bottom: 0.3mm solid black;">
+                    <th style="padding-bottom: 1mm; padding-top: 0.5mm; text-align: left;">Item / Deskripsi</th>
+                    ${showSku ? `<th style="padding-bottom: 1mm; padding-top: 0.5mm; width: 25mm; text-align: left;">SKU</th>` : ''}
+                    <th style="padding-bottom: 1mm; padding-top: 0.5mm; width: 18mm; text-align: center;">Kuantitas</th>
+                  </tr>
+                </thead>
+                <tbody>${itemsHtml}</tbody>
+              </table>
+              <div style="border-bottom: 0.3mm solid black; margin-top: 1mm;"></div>
+            </div>
+
+            ${notesHtml}
+
+            <div style="margin-top: 8mm; font-size: 8pt; font-family: monospace; line-height: 1.4; white-space: pre-wrap; text-align: center;">${esc(labelFooterBody).replace(/\n/g, '<br>')}</div>
+          </div>
+        </body>
+      </html>
+    `)
   }
 
   return (
@@ -1116,6 +1496,17 @@ export function InvoiceDetailPane({
 
   const handlePrintInvoiceDirect = () => {
     const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const showSku = raw.show_sku !== false
+    const showDescription = raw.show_description !== false
+    const showNotes = raw.show_notes !== false
+    const showAddress = raw.show_address !== false
+    const addrObj = inv.customers?.address_data
+    const formattedAddr = addrObj
+      ? [addrObj.address_line1, addrObj.address_line2, addrObj.subdistrict, addrObj.city, addrObj.state, addrObj.postcode, addrObj.country]
+          .filter(Boolean)
+          .join(', ')
+      : ''
+
     const itemRows = (items.length > 0 ? items : [{ name: 'Item Faktur (Data Historis)', quantity: 1, price: Number(inv.subtotal || grandTotal), discount: 0 }])
       .map((it: any) => {
         const q = Number(it.quantity || 1)
@@ -1123,14 +1514,14 @@ export function InvoiceDetailPane({
         const d = Number(it.discount || 0) * q
         const net = Math.max(0, Math.round(p * q) - Math.round(d))
         return `<tr>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">
-            <div style="font-weight:600;color:#0f172a;">${esc(it.name || 'Item')}</div>
-            ${it.sku ? `<div style="font-size:11px;color:#64748b;font-family:monospace;">${esc(it.sku)}</div>` : ''}
+          <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;vertical-align:top;">
+            <div style="font-weight:700;color:#0f172a;font-size:12px;">${esc(it.name || 'Item')}</div>
+            ${showDescription && it.description ? `<div style="font-size:11px;color:#64748b;margin-top:2px;">${esc(it.description)}</div>` : ''}
           </td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${q}</td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${esc(formatIDR(p))}</td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${d > 0 ? '-' + esc(formatIDR(d)) : '—'}</td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:600;">${esc(formatIDR(net))}</td>
+          ${showSku ? `<td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-family:monospace;font-size:11px;color:#475569;vertical-align:top;">${esc(it.sku || '-')}</td>` : ''}
+          <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:center;font-weight:600;vertical-align:top;">${q}</td>
+          <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:right;vertical-align:top;">${esc(formatIDR(p))}${d > 0 ? `<div style="font-size:10px;color:#e11d48;">Disc: -${esc(formatIDR(d))}</div>` : ''}</td>
+          <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;color:#0f172a;vertical-align:top;">${esc(formatIDR(net))}</td>
         </tr>`
       })
       .join('')
@@ -1139,87 +1530,194 @@ export function InvoiceDetailPane({
       .map(tl => {
         const isWht = tl.tax_type === 'withholding_tax'
         const val = isWht ? `-${formatIDR(tl.tax_amount)}` : tl.is_inclusive ? formatIDR(tl.tax_amount) : `+${formatIDR(tl.tax_amount)}`
-        return `<tr><td style="padding:3px 0;color:#475569;">${esc(tl.name)} (${tl.rate}%)${!isWht && tl.is_inclusive ? ' · Inkl.' : ''}</td><td style="padding:3px 0;text-align:right;font-weight:600;">${esc(val)}</td></tr>`
+        return `<tr><td style="padding:4px 0;color:#475569;">${esc(tl.name)} (${tl.rate}%)${!isWht && tl.is_inclusive ? ' · Inkl.' : ''}</td><td style="padding:4px 0;text-align:right;font-weight:700;">${esc(val)}</td></tr>`
       })
       .join('')
 
-    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>${esc(inv.order_number)}</title>
-      <style>@page{size:A4;margin:16mm;}body{font-family:Inter,system-ui,sans-serif;color:#1e293b;font-size:12px;margin:0;}</style>
+    const payStatusText = isCancelled ? 'BATAL' : normalizedPayStatus === 'paid' ? 'LUNAS' : normalizedPayStatus === 'partial' ? 'SEBAGIAN (DP)' : 'BELUM BAYAR'
+
+    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>Invoice - ${esc(inv.order_number)}</title>
+      <style>@page{size:A4;margin:14mm;}*{box-sizing:border-box;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#1C1C1A;font-size:12px;margin:0;background:white;}</style>
       </head><body>
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:14px;margin-bottom:18px;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;padding-bottom:18px;border-bottom:1px solid #e2e8f0;margin-bottom:20px;">
         <div>
-          <div style="font-size:20px;font-weight:800;color:#0f172a;">${esc(businessName)}</div>
-          <div style="font-size:11px;color:#64748b;margin-top:2px;">Status: ${esc(ribbonInfo.label)}</div>
+          <div style="font-size:20px;font-weight:900;color:#0f172a;letter-spacing:-0.02em;">${esc(businessName)}</div>
+          <div style="font-size:11px;color:#64748b;margin-top:2px;">Penerbit Faktur Resmi</div>
+          ${inv.creator?.full_name ? `<div style="font-size:11px;color:#64748b;margin-top:2px;">Dibuat oleh: <strong>${esc(inv.creator.full_name)}</strong></div>` : ''}
         </div>
         <div style="text-align:right;">
-          <div style="font-size:22px;font-weight:800;letter-spacing:0.05em;color:#0f172a;">${esc(raw.custom_title || 'INVOICE')}</div>
-          <div style="font-family:monospace;font-size:13px;font-weight:700;color:#1d4ed8;"># ${esc(inv.order_number)}</div>
+          <div style="font-size:24px;font-weight:900;letter-spacing:0.04em;color:#0f172a;">${esc(raw.custom_title || 'INVOICE')}</div>
+          ${raw.custom_subtitle ? `<div style="font-size:11px;color:#64748b;">${esc(raw.custom_subtitle)}</div>` : ''}
+          <div style="font-family:monospace;font-size:12px;font-weight:700;color:#64748b;margin-top:2px;"># ${esc(inv.order_number)}</div>
         </div>
       </div>
-      <div style="display:flex;justify-content:space-between;margin-bottom:18px;">
+
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:22px;gap:16px;">
         <div>
-          <div style="font-size:10px;text-transform:uppercase;color:#64748b;font-weight:700;">Tagihan Kepada</div>
-          <div style="font-size:14px;font-weight:700;margin-top:2px;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
-          <div style="font-size:11px;color:#475569;">${esc([inv.customers?.phone, inv.customers?.email].filter(Boolean).join(' · '))}</div>
+          <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:#64748b;margin-bottom:4px;">PENERIMA TAGIHAN (BILL TO)</div>
+          <div style="font-size:14px;font-weight:800;color:#0f172a;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
+          ${inv.customers?.phone ? `<div style="font-size:11px;color:#475569;margin-top:2px;">${esc(inv.customers.phone)}</div>` : ''}
+          ${inv.customers?.email ? `<div style="font-size:11px;color:#475569;">${esc(inv.customers.email)}</div>` : ''}
+          ${showAddress && formattedAddr ? `<div style="font-size:11px;color:#64748b;margin-top:3px;max-width:280px;">${esc(formattedAddr)}</div>` : ''}
         </div>
-        <div style="text-align:right;font-size:11px;line-height:1.6;">
-          <div>Tanggal: <strong>${esc(formatDisplayDate(inv.order_date, 'medium', timezone))}</strong></div>
-          ${raw.due_date ? `<div>Jatuh Tempo: <strong>${esc(formatDisplayDate(raw.due_date, 'medium', timezone))}</strong></div>` : ''}
-          <div>Kanal: <strong>${esc(channel)}</strong></div>
+        <div style="text-align:right;font-size:11.5px;line-height:1.7;">
+          <div><span style="color:#64748b;">Tanggal Faktur:</span> <strong style="color:#0f172a;">${esc(formatDisplayDate(inv.order_date, 'medium', timezone))}</strong></div>
+          ${raw.due_date ? `<div><span style="color:#64748b;">Tanggal Jatuh Tempo:</span> <strong style="color:#0f172a;">${esc(formatDisplayDate(raw.due_date, 'medium', timezone))}</strong></div>` : ''}
+          <div><span style="color:#64748b;">Status Dokumen:</span> <strong style="color:#0f172a;">${esc(docStatusLabel.toUpperCase())}</strong></div>
+          <div><span style="color:#64748b;">Status Bayar:</span> <strong style="color:${normalizedPayStatus === 'paid' ? '#059669' : '#dc2626'};">${esc(payStatusText)}</strong></div>
         </div>
       </div>
-      <table style="width:100%;border-collapse:collapse;margin-bottom:18px;">
-        <thead><tr style="background:#f8fafc;border-top:1px solid #cbd5e1;border-bottom:1px solid #cbd5e1;font-size:10px;text-transform:uppercase;color:#475569;">
-          <th style="padding:8px 10px;text-align:left;">Item</th>
-          <th style="padding:8px 10px;text-align:right;">Qty</th>
-          <th style="padding:8px 10px;text-align:right;">Harga</th>
-          <th style="padding:8px 10px;text-align:right;">Diskon</th>
-          <th style="padding:8px 10px;text-align:right;">Jumlah</th>
-        </tr></thead>
+
+      <table style="width:100%;border-collapse:collapse;margin-bottom:22px;">
+        <thead>
+          <tr style="background:#1E293B;color:#ffffff;font-size:10px;text-transform:uppercase;letter-spacing:0.05em;">
+            <th style="padding:10px 12px;text-align:left;">ITEM / DESKRIPSI</th>
+            ${showSku ? `<th style="padding:10px 12px;text-align:left;width:100px;">SKU</th>` : ''}
+            <th style="padding:10px 12px;text-align:center;width:80px;">KUANTITAS</th>
+            <th style="padding:10px 12px;text-align:right;width:120px;">HARGA SATUAN</th>
+            <th style="padding:10px 12px;text-align:right;width:120px;">TOTAL</th>
+          </tr>
+        </thead>
         <tbody>${itemRows}</tbody>
       </table>
+
       <div style="display:flex;justify-content:flex-end;">
         <table style="width:280px;border-collapse:collapse;font-size:12px;">
-          <tr><td style="padding:3px 0;color:#475569;">Subtotal</td><td style="padding:3px 0;text-align:right;font-weight:600;">${esc(formatIDR(Number(inv.subtotal ?? grandTotal)))}</td></tr>
-          ${Number(inv.discount_amount || 0) > 0 ? `<tr><td style="padding:3px 0;color:#e11d48;">Diskon</td><td style="padding:3px 0;text-align:right;color:#e11d48;">-${esc(formatIDR(Number(inv.discount_amount || 0)))}</td></tr>` : ''}
-          ${Number(inv.shipping_cost || 0) > 0 ? `<tr><td style="padding:3px 0;color:#475569;">Ongkos Kirim</td><td style="padding:3px 0;text-align:right;">+${esc(formatIDR(Number(inv.shipping_cost || 0)))}</td></tr>` : ''}
-          ${Number(inv.other_fees || 0) > 0 ? `<tr><td style="padding:3px 0;color:#475569;">Biaya Lainnya</td><td style="padding:3px 0;text-align:right;">+${esc(formatIDR(Number(inv.other_fees || 0)))}</td></tr>` : ''}
-          ${taxSummary.hasTax && showDppRow && primaryDpp > 0 ? `<tr><td style="padding:3px 0;color:#64748b;">DPP${esc(dppLabelSuffix)}</td><td style="padding:3px 0;text-align:right;">${esc(formatIDR(primaryDpp))}</td></tr>` : ''}
+          <tr><td style="padding:5px 0;color:#475569;">Subtotal</td><td style="padding:5px 0;text-align:right;font-weight:700;">${esc(formatIDR(Number(inv.subtotal ?? grandTotal)))}</td></tr>
+          ${Number(inv.discount_amount || 0) > 0 ? `<tr><td style="padding:5px 0;color:#e11d48;">Diskon</td><td style="padding:5px 0;text-align:right;color:#e11d48;font-weight:700;">-${esc(formatIDR(Number(inv.discount_amount || 0)))}</td></tr>` : ''}
+          ${Number(inv.shipping_cost || 0) > 0 ? `<tr><td style="padding:5px 0;color:#475569;">Ongkos Kirim</td><td style="padding:5px 0;text-align:right;font-weight:700;">+${esc(formatIDR(Number(inv.shipping_cost || 0)))}</td></tr>` : ''}
+          ${Number(inv.other_fees || 0) > 0 ? `<tr><td style="padding:5px 0;color:#475569;">Biaya Lainnya</td><td style="padding:5px 0;text-align:right;font-weight:700;">+${esc(formatIDR(Number(inv.other_fees || 0)))}</td></tr>` : ''}
+          ${taxSummary.hasTax && showDppRow && primaryDpp > 0 ? `<tr><td style="padding:5px 0;color:#64748b;">DPP${esc(dppLabelSuffix)}</td><td style="padding:5px 0;text-align:right;font-weight:600;">${esc(formatIDR(primaryDpp))}</td></tr>` : ''}
           ${taxRowsHtml}
-          <tr style="border-top:2px solid #0f172a;font-size:14px;font-weight:800;"><td style="padding:8px 0;">Total</td><td style="padding:8px 0;text-align:right;">${esc(formatIDR(grandTotal))}</td></tr>
-          <tr><td style="padding:3px 0;color:#059669;">Terbayar</td><td style="padding:3px 0;text-align:right;color:#059669;">-${esc(formatIDR(normalizedAmountPaid))}</td></tr>
-          <tr style="border-top:1px solid #cbd5e1;font-weight:700;"><td style="padding:6px 0;">Sisa Tagihan</td><td style="padding:6px 0;text-align:right;">${esc(formatIDR(remainingBalance))}</td></tr>
+          <tr style="border-top:2px solid #0f172a;font-size:15px;font-weight:900;"><td style="padding:10px 0;">Total Tagihan</td><td style="padding:10px 0;text-align:right;">${esc(formatIDR(grandTotal))}</td></tr>
+          ${normalizedAmountPaid > 0 ? `<tr><td style="padding:4px 0;color:#059669;font-weight:600;">Telah Dibayar</td><td style="padding:4px 0;text-align:right;color:#059669;font-weight:700;">-${esc(formatIDR(normalizedAmountPaid))}</td></tr>` : ''}
+          <tr style="border-top:1px solid #cbd5e1;font-weight:800;color:${remainingBalance > 0 ? '#be123c' : '#059669'};"><td style="padding:8px 0;">Sisa Tagihan</td><td style="padding:8px 0;text-align:right;">${esc(formatIDR(remainingBalance))}</td></tr>
         </table>
       </div>
-      ${raw.notes ? `<div style="margin-top:20px;padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:11px;"><strong>Catatan:</strong><br/>${esc(raw.notes)}</div>` : ''}
+
+      ${showNotes && raw.notes ? `<div style="margin-top:24px;padding:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:11px;line-height:1.5;"><strong>Catatan:</strong><br/>${esc(raw.notes).replace(/\n/g, '<br/>')}</div>` : ''}
     </body></html>`)
   }
 
   const handlePrintLabelDirect = () => {
     const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const showSku = raw.show_sku !== false
+    const showDescription = raw.show_description !== false
+    const showNotes = raw.show_notes !== false
+    const customNotes = String(raw.notes || '')
+
+    const labelShopName = (typeof window !== 'undefined' ? localStorage.getItem('shapeup_label_shop_name') : null) || businessName || 'TOKO KAMI'
+    const labelSenderCity = (typeof window !== 'undefined' ? localStorage.getItem('shapeup_label_sender_city') : null) || 'Indonesia'
+    const labelSenderPhone = (typeof window !== 'undefined' ? localStorage.getItem('shapeup_label_sender_phone') : null) || ''
+    const labelFooterBody = (typeof window !== 'undefined' ? localStorage.getItem('shapeup_label_footer_body') : null) || 'Terima kasih telah berbelanja!'
+
     const metaArr = Array.isArray(raw.meta_data) ? raw.meta_data : []
-    const kurir = metaArr.find((m: any) => m?.key === 'shapeup_kurir_awb')?.value || 'Reguler'
-    const resi = metaArr.find((m: any) => m?.key === 'shapeup_resi_awb')?.value || '-'
-    const itemList = items.map((it: any) => `<li>${esc(it.quantity || 1)}x ${esc(it.name || 'Item')}</li>`).join('')
-    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>Label ${esc(inv.order_number)}</title>
-      <style>@page{size:105mm 148mm;margin:6mm;}body{font-family:Inter,system-ui,sans-serif;color:#0f172a;font-size:11px;margin:0;border:2px solid #0f172a;padding:10px;}</style>
-      </head><body>
-      <div style="display:flex;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:6px;margin-bottom:8px;">
-        <strong>${esc(businessName)}</strong>
-        <span style="font-family:monospace;font-weight:700;">${esc(inv.order_number)}</span>
+    const kurir = metaArr.find((m: any) => m?.key === 'shapeup_kurir_awb')?.value || ''
+    const resi = metaArr.find((m: any) => m?.key === 'shapeup_resi_awb')?.value || ''
+    const courierResiInfo = [kurir ? `KURIR: ${kurir}` : '', resi ? `RESI: ${resi}` : ''].filter(Boolean).join(' • ')
+
+    const addrObj = inv.customers?.address_data
+    const formattedAddr = addrObj
+      ? [addrObj.address_line1, addrObj.address_line2, addrObj.subdistrict, addrObj.city, addrObj.state, addrObj.postcode, addrObj.country]
+          .filter(Boolean)
+          .join(', ')
+      : ''
+
+    const recipientName = inv.customers?.name || 'Pelanggan Umum'
+    const recipientAddressDetails = [inv.customers?.phone || '', formattedAddr].filter(Boolean).join('\n')
+
+    const itemsHtml = (items.length > 0 ? items : [{ name: 'Item Faktur', quantity: 1, sku: '-' }])
+      .map((item: any) => `
+        <tr style="border-top: 0.2mm dashed rgba(0,0,0,0.3);">
+          <td style="padding: 1mm 1mm 1mm 0; text-align: left; vertical-align: top;">
+            <div style="font-weight: bold; font-size: 8pt; color: black; font-family: monospace;">${esc(item.name || '-')}</div>
+            ${showDescription && item.description ? `<div style="font-size: 6.5pt; color: #4b5563; margin-top: 0.5mm; line-height: 1.2; font-family: monospace; text-transform: none;">${esc(item.description)}</div>` : ''}
+          </td>
+          ${showSku ? `<td style="padding: 1mm 0; font-family: monospace; font-size: 7pt; color: #374151; vertical-align: top;">${esc(item.sku || '-')}</td>` : ''}
+          <td style="padding: 1mm 0; text-align: center; font-weight: bold; font-family: monospace; font-size: 8pt; vertical-align: top; width: 18mm;">${esc(item.quantity || 1)}</td>
+        </tr>
+      `).join('')
+
+    const notesHtml = showNotes && customNotes ? `
+      <div style="margin: 2mm 0; font-size: 6.5pt; font-family: monospace; color: black; line-height: 1.2; text-align: left;">
+        <div style="font-weight: bold; text-transform: uppercase; margin-bottom: 0.5mm;">Catatan Pembayaran & Informasi Tambahan:</div>
+        <div style="white-space: pre-wrap; padding: 1mm; border: 0.2mm dashed rgba(0,0,0,0.3); border-radius: 2px; text-transform: none;">${esc(customNotes)}</div>
       </div>
-      <div style="margin-bottom:8px;">
-        <div style="font-size:9px;text-transform:uppercase;color:#64748b;">Penerima</div>
-        <div style="font-size:13px;font-weight:700;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
-        <div>${esc(inv.customers?.phone || '')}</div>
+    ` : ''
+
+    const courierHtml = courierResiInfo ? `
+      <div style="font-size: 11pt; font-weight: 900; font-family: monospace; margin-top: 3mm; border-top: 0.3mm dashed rgba(0,0,0,0.4); padding-top: 2mm; text-transform: uppercase; text-align: left;">
+        ${esc(courierResiInfo)}
       </div>
-      <div style="border-top:1px dashed #94a3b8;border-bottom:1px dashed #94a3b8;padding:6px 0;margin-bottom:8px;">
-        <div>Kurir: <strong>${esc(kurir)}</strong> · Resi: <strong style="font-family:monospace;">${esc(resi)}</strong></div>
-      </div>
-      <div><div style="font-size:9px;text-transform:uppercase;color:#64748b;margin-bottom:4px;">Isi Paket</div>
-        <ul style="margin:0;padding-left:16px;">${itemList || '<li>Item Faktur</li>'}</ul>
-      </div>
-    </body></html>`)
+    ` : ''
+
+    printHtmlViaIframe(`
+      <html>
+        <head>
+          <title>Cetak Label Pengiriman - ${esc(inv.order_number)}</title>
+          <style>
+            @page { size: 100mm 150mm; margin: 0 !important; }
+            html, body { background-color: white !important; color: black !important; margin: 0 !important; padding: 0 !important; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; width: 100mm; height: 150mm; box-sizing: border-box; }
+            * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+            .wrapper { width: 100%; padding-top: 20pt; padding-left: 4mm; padding-right: 4mm; }
+            .text-center { text-align: center; }
+            .font-bold { font-weight: bold; }
+            .font-mono { font-family: monospace; }
+            .w-full { width: 100%; }
+            .flex { display: flex; }
+            .justify-between { justify-content: space-between; }
+            .items-center { align-items: center; }
+          </style>
+        </head>
+        <body>
+          <div class="wrapper">
+            <div class="text-center">
+              <div style="font-size: 18pt; font-weight: 900; text-transform: uppercase; margin: 0; padding: 0; line-height: 1;">
+                ${esc(labelShopName)}
+              </div>
+              <div style="border-top: 0.6mm solid black; width: 100%; margin-top: 1mm; margin-bottom: 1.5mm;"></div>
+              <div style="font-size: 8.5pt; font-weight: bold; font-family: monospace; text-transform: uppercase; letter-spacing: -0.2px;">
+                PENGIRIM: ${esc(labelShopName)}, ${esc(labelSenderCity)}${labelSenderPhone ? ` • ${esc(labelSenderPhone)}` : ''}
+              </div>
+              <div style="border-bottom: 0.4mm solid black; width: 100%; margin-top: 1.5mm; margin-bottom: 2mm;"></div>
+            </div>
+
+            <div class="flex justify-between items-center" style="font-size: 8pt; font-family: monospace; border-bottom: 0.2mm dashed rgba(0,0,0,0.4); padding-bottom: 1.5mm; margin-bottom: 2mm;">
+              <div>${esc(formatDisplayDate(inv.order_date, 'medium', timezone))}</div>
+              <div class="font-bold">#${esc(inv.order_number)}</div>
+            </div>
+
+            <div class="font-mono" style="line-height: 1.4; margin: 1.5mm 0; text-align: left;">
+              <div style="font-weight: bold; font-size: 7.5pt; letter-spacing: 1px; color: #70706e; margin-bottom: 1mm; text-transform: uppercase;">KEPADA:</div>
+              <div>
+                <div style="font-weight: 900; font-size: 8pt; color: black;">${esc(recipientName)}</div>
+                <div style="white-space: pre-wrap; font-weight: normal; font-size: 6.5pt; color: black; margin-top: 0.5mm;">${esc(recipientAddressDetails)}</div>
+              </div>
+              ${courierHtml}
+            </div>
+
+            <div style="margin: 2mm 0; font-size: 8pt; font-family: monospace;">
+              <div style="border-top: 0.3mm solid black; margin-bottom: 1mm;"></div>
+              <table class="w-full" style="text-align: left; border-collapse: collapse; text-transform: uppercase;">
+                <thead>
+                  <tr style="font-weight: bold; font-size: 7.5pt; border-bottom: 0.3mm solid black;">
+                    <th style="padding-bottom: 1mm; padding-top: 0.5mm; text-align: left;">Item / Deskripsi</th>
+                    ${showSku ? `<th style="padding-bottom: 1mm; padding-top: 0.5mm; width: 25mm; text-align: left;">SKU</th>` : ''}
+                    <th style="padding-bottom: 1mm; padding-top: 0.5mm; width: 18mm; text-align: center;">Kuantitas</th>
+                  </tr>
+                </thead>
+                <tbody>${itemsHtml}</tbody>
+              </table>
+              <div style="border-bottom: 0.3mm solid black; margin-top: 1mm;"></div>
+            </div>
+
+            ${notesHtml}
+
+            <div style="margin-top: 8mm; font-size: 8pt; font-family: monospace; line-height: 1.4; white-space: pre-wrap; text-align: center;">${esc(labelFooterBody).replace(/\n/g, '<br>')}</div>
+          </div>
+        </body>
+      </html>
+    `)
   }
 
   return (
@@ -1285,6 +1783,17 @@ export function InvoiceDetailPane({
 
   const handlePrintInvoiceDirect = () => {
     const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const showSku = raw.show_sku !== false
+    const showDescription = raw.show_description !== false
+    const showNotes = raw.show_notes !== false
+    const showAddress = raw.show_address !== false
+    const addrObj = inv.customers?.address_data
+    const formattedAddr = addrObj
+      ? [addrObj.address_line1, addrObj.address_line2, addrObj.subdistrict, addrObj.city, addrObj.state, addrObj.postcode, addrObj.country]
+          .filter(Boolean)
+          .join(', ')
+      : ''
+
     const itemRows = (items.length > 0 ? items : [{ name: 'Item Faktur (Data Historis)', quantity: 1, price: Number(inv.subtotal || grandTotal), discount: 0 }])
       .map((it: any) => {
         const q = Number(it.quantity || 1)
@@ -1292,14 +1801,14 @@ export function InvoiceDetailPane({
         const d = Number(it.discount || 0) * q
         const net = Math.max(0, Math.round(p * q) - Math.round(d))
         return `<tr>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">
-            <div style="font-weight:600;color:#0f172a;">${esc(it.name || 'Item')}</div>
-            ${it.sku ? `<div style="font-size:11px;color:#64748b;font-family:monospace;">${esc(it.sku)}</div>` : ''}
+          <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;vertical-align:top;">
+            <div style="font-weight:700;color:#0f172a;font-size:12px;">${esc(it.name || 'Item')}</div>
+            ${showDescription && it.description ? `<div style="font-size:11px;color:#64748b;margin-top:2px;">${esc(it.description)}</div>` : ''}
           </td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${q}</td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${esc(formatIDR(p))}</td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${d > 0 ? '-' + esc(formatIDR(d)) : '—'}</td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:600;">${esc(formatIDR(net))}</td>
+          ${showSku ? `<td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-family:monospace;font-size:11px;color:#475569;vertical-align:top;">${esc(it.sku || '-')}</td>` : ''}
+          <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:center;font-weight:600;vertical-align:top;">${q}</td>
+          <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:right;vertical-align:top;">${esc(formatIDR(p))}${d > 0 ? `<div style="font-size:10px;color:#e11d48;">Disc: -${esc(formatIDR(d))}</div>` : ''}</td>
+          <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;color:#0f172a;vertical-align:top;">${esc(formatIDR(net))}</td>
         </tr>`
       })
       .join('')
@@ -1308,87 +1817,194 @@ export function InvoiceDetailPane({
       .map(tl => {
         const isWht = tl.tax_type === 'withholding_tax'
         const val = isWht ? `-${formatIDR(tl.tax_amount)}` : tl.is_inclusive ? formatIDR(tl.tax_amount) : `+${formatIDR(tl.tax_amount)}`
-        return `<tr><td style="padding:3px 0;color:#475569;">${esc(tl.name)} (${tl.rate}%)${!isWht && tl.is_inclusive ? ' · Inkl.' : ''}</td><td style="padding:3px 0;text-align:right;font-weight:600;">${esc(val)}</td></tr>`
+        return `<tr><td style="padding:4px 0;color:#475569;">${esc(tl.name)} (${tl.rate}%)${!isWht && tl.is_inclusive ? ' · Inkl.' : ''}</td><td style="padding:4px 0;text-align:right;font-weight:700;">${esc(val)}</td></tr>`
       })
       .join('')
 
-    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>${esc(inv.order_number)}</title>
-      <style>@page{size:A4;margin:16mm;}body{font-family:Inter,system-ui,sans-serif;color:#1e293b;font-size:12px;margin:0;}</style>
+    const payStatusText = isCancelled ? 'BATAL' : normalizedPayStatus === 'paid' ? 'LUNAS' : normalizedPayStatus === 'partial' ? 'SEBAGIAN (DP)' : 'BELUM BAYAR'
+
+    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>Invoice - ${esc(inv.order_number)}</title>
+      <style>@page{size:A4;margin:14mm;}*{box-sizing:border-box;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#1C1C1A;font-size:12px;margin:0;background:white;}</style>
       </head><body>
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:14px;margin-bottom:18px;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;padding-bottom:18px;border-bottom:1px solid #e2e8f0;margin-bottom:20px;">
         <div>
-          <div style="font-size:20px;font-weight:800;color:#0f172a;">${esc(businessName)}</div>
-          <div style="font-size:11px;color:#64748b;margin-top:2px;">Status: ${esc(ribbonInfo.label)}</div>
+          <div style="font-size:20px;font-weight:900;color:#0f172a;letter-spacing:-0.02em;">${esc(businessName)}</div>
+          <div style="font-size:11px;color:#64748b;margin-top:2px;">Penerbit Faktur Resmi</div>
+          ${inv.creator?.full_name ? `<div style="font-size:11px;color:#64748b;margin-top:2px;">Dibuat oleh: <strong>${esc(inv.creator.full_name)}</strong></div>` : ''}
         </div>
         <div style="text-align:right;">
-          <div style="font-size:22px;font-weight:800;letter-spacing:0.05em;color:#0f172a;">${esc(raw.custom_title || 'INVOICE')}</div>
-          <div style="font-family:monospace;font-size:13px;font-weight:700;color:#1d4ed8;"># ${esc(inv.order_number)}</div>
+          <div style="font-size:24px;font-weight:900;letter-spacing:0.04em;color:#0f172a;">${esc(raw.custom_title || 'INVOICE')}</div>
+          ${raw.custom_subtitle ? `<div style="font-size:11px;color:#64748b;">${esc(raw.custom_subtitle)}</div>` : ''}
+          <div style="font-family:monospace;font-size:12px;font-weight:700;color:#64748b;margin-top:2px;"># ${esc(inv.order_number)}</div>
         </div>
       </div>
-      <div style="display:flex;justify-content:space-between;margin-bottom:18px;">
+
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:22px;gap:16px;">
         <div>
-          <div style="font-size:10px;text-transform:uppercase;color:#64748b;font-weight:700;">Tagihan Kepada</div>
-          <div style="font-size:14px;font-weight:700;margin-top:2px;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
-          <div style="font-size:11px;color:#475569;">${esc([inv.customers?.phone, inv.customers?.email].filter(Boolean).join(' · '))}</div>
+          <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:#64748b;margin-bottom:4px;">PENERIMA TAGIHAN (BILL TO)</div>
+          <div style="font-size:14px;font-weight:800;color:#0f172a;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
+          ${inv.customers?.phone ? `<div style="font-size:11px;color:#475569;margin-top:2px;">${esc(inv.customers.phone)}</div>` : ''}
+          ${inv.customers?.email ? `<div style="font-size:11px;color:#475569;">${esc(inv.customers.email)}</div>` : ''}
+          ${showAddress && formattedAddr ? `<div style="font-size:11px;color:#64748b;margin-top:3px;max-width:280px;">${esc(formattedAddr)}</div>` : ''}
         </div>
-        <div style="text-align:right;font-size:11px;line-height:1.6;">
-          <div>Tanggal: <strong>${esc(formatDisplayDate(inv.order_date, 'medium', timezone))}</strong></div>
-          ${raw.due_date ? `<div>Jatuh Tempo: <strong>${esc(formatDisplayDate(raw.due_date, 'medium', timezone))}</strong></div>` : ''}
-          <div>Kanal: <strong>${esc(channel)}</strong></div>
+        <div style="text-align:right;font-size:11.5px;line-height:1.7;">
+          <div><span style="color:#64748b;">Tanggal Faktur:</span> <strong style="color:#0f172a;">${esc(formatDisplayDate(inv.order_date, 'medium', timezone))}</strong></div>
+          ${raw.due_date ? `<div><span style="color:#64748b;">Tanggal Jatuh Tempo:</span> <strong style="color:#0f172a;">${esc(formatDisplayDate(raw.due_date, 'medium', timezone))}</strong></div>` : ''}
+          <div><span style="color:#64748b;">Status Dokumen:</span> <strong style="color:#0f172a;">${esc(docStatusLabel.toUpperCase())}</strong></div>
+          <div><span style="color:#64748b;">Status Bayar:</span> <strong style="color:${normalizedPayStatus === 'paid' ? '#059669' : '#dc2626'};">${esc(payStatusText)}</strong></div>
         </div>
       </div>
-      <table style="width:100%;border-collapse:collapse;margin-bottom:18px;">
-        <thead><tr style="background:#f8fafc;border-top:1px solid #cbd5e1;border-bottom:1px solid #cbd5e1;font-size:10px;text-transform:uppercase;color:#475569;">
-          <th style="padding:8px 10px;text-align:left;">Item</th>
-          <th style="padding:8px 10px;text-align:right;">Qty</th>
-          <th style="padding:8px 10px;text-align:right;">Harga</th>
-          <th style="padding:8px 10px;text-align:right;">Diskon</th>
-          <th style="padding:8px 10px;text-align:right;">Jumlah</th>
-        </tr></thead>
+
+      <table style="width:100%;border-collapse:collapse;margin-bottom:22px;">
+        <thead>
+          <tr style="background:#1E293B;color:#ffffff;font-size:10px;text-transform:uppercase;letter-spacing:0.05em;">
+            <th style="padding:10px 12px;text-align:left;">ITEM / DESKRIPSI</th>
+            ${showSku ? `<th style="padding:10px 12px;text-align:left;width:100px;">SKU</th>` : ''}
+            <th style="padding:10px 12px;text-align:center;width:80px;">KUANTITAS</th>
+            <th style="padding:10px 12px;text-align:right;width:120px;">HARGA SATUAN</th>
+            <th style="padding:10px 12px;text-align:right;width:120px;">TOTAL</th>
+          </tr>
+        </thead>
         <tbody>${itemRows}</tbody>
       </table>
+
       <div style="display:flex;justify-content:flex-end;">
         <table style="width:280px;border-collapse:collapse;font-size:12px;">
-          <tr><td style="padding:3px 0;color:#475569;">Subtotal</td><td style="padding:3px 0;text-align:right;font-weight:600;">${esc(formatIDR(Number(inv.subtotal ?? grandTotal)))}</td></tr>
-          ${Number(inv.discount_amount || 0) > 0 ? `<tr><td style="padding:3px 0;color:#e11d48;">Diskon</td><td style="padding:3px 0;text-align:right;color:#e11d48;">-${esc(formatIDR(Number(inv.discount_amount || 0)))}</td></tr>` : ''}
-          ${Number(inv.shipping_cost || 0) > 0 ? `<tr><td style="padding:3px 0;color:#475569;">Ongkos Kirim</td><td style="padding:3px 0;text-align:right;">+${esc(formatIDR(Number(inv.shipping_cost || 0)))}</td></tr>` : ''}
-          ${Number(inv.other_fees || 0) > 0 ? `<tr><td style="padding:3px 0;color:#475569;">Biaya Lainnya</td><td style="padding:3px 0;text-align:right;">+${esc(formatIDR(Number(inv.other_fees || 0)))}</td></tr>` : ''}
-          ${taxSummary.hasTax && showDppRow && primaryDpp > 0 ? `<tr><td style="padding:3px 0;color:#64748b;">DPP${esc(dppLabelSuffix)}</td><td style="padding:3px 0;text-align:right;">${esc(formatIDR(primaryDpp))}</td></tr>` : ''}
+          <tr><td style="padding:5px 0;color:#475569;">Subtotal</td><td style="padding:5px 0;text-align:right;font-weight:700;">${esc(formatIDR(Number(inv.subtotal ?? grandTotal)))}</td></tr>
+          ${Number(inv.discount_amount || 0) > 0 ? `<tr><td style="padding:5px 0;color:#e11d48;">Diskon</td><td style="padding:5px 0;text-align:right;color:#e11d48;font-weight:700;">-${esc(formatIDR(Number(inv.discount_amount || 0)))}</td></tr>` : ''}
+          ${Number(inv.shipping_cost || 0) > 0 ? `<tr><td style="padding:5px 0;color:#475569;">Ongkos Kirim</td><td style="padding:5px 0;text-align:right;font-weight:700;">+${esc(formatIDR(Number(inv.shipping_cost || 0)))}</td></tr>` : ''}
+          ${Number(inv.other_fees || 0) > 0 ? `<tr><td style="padding:5px 0;color:#475569;">Biaya Lainnya</td><td style="padding:5px 0;text-align:right;font-weight:700;">+${esc(formatIDR(Number(inv.other_fees || 0)))}</td></tr>` : ''}
+          ${taxSummary.hasTax && showDppRow && primaryDpp > 0 ? `<tr><td style="padding:5px 0;color:#64748b;">DPP${esc(dppLabelSuffix)}</td><td style="padding:5px 0;text-align:right;font-weight:600;">${esc(formatIDR(primaryDpp))}</td></tr>` : ''}
           ${taxRowsHtml}
-          <tr style="border-top:2px solid #0f172a;font-size:14px;font-weight:800;"><td style="padding:8px 0;">Total</td><td style="padding:8px 0;text-align:right;">${esc(formatIDR(grandTotal))}</td></tr>
-          <tr><td style="padding:3px 0;color:#059669;">Terbayar</td><td style="padding:3px 0;text-align:right;color:#059669;">-${esc(formatIDR(normalizedAmountPaid))}</td></tr>
-          <tr style="border-top:1px solid #cbd5e1;font-weight:700;"><td style="padding:6px 0;">Sisa Tagihan</td><td style="padding:6px 0;text-align:right;">${esc(formatIDR(remainingBalance))}</td></tr>
+          <tr style="border-top:2px solid #0f172a;font-size:15px;font-weight:900;"><td style="padding:10px 0;">Total Tagihan</td><td style="padding:10px 0;text-align:right;">${esc(formatIDR(grandTotal))}</td></tr>
+          ${normalizedAmountPaid > 0 ? `<tr><td style="padding:4px 0;color:#059669;font-weight:600;">Telah Dibayar</td><td style="padding:4px 0;text-align:right;color:#059669;font-weight:700;">-${esc(formatIDR(normalizedAmountPaid))}</td></tr>` : ''}
+          <tr style="border-top:1px solid #cbd5e1;font-weight:800;color:${remainingBalance > 0 ? '#be123c' : '#059669'};"><td style="padding:8px 0;">Sisa Tagihan</td><td style="padding:8px 0;text-align:right;">${esc(formatIDR(remainingBalance))}</td></tr>
         </table>
       </div>
-      ${raw.notes ? `<div style="margin-top:20px;padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:11px;"><strong>Catatan:</strong><br/>${esc(raw.notes)}</div>` : ''}
+
+      ${showNotes && raw.notes ? `<div style="margin-top:24px;padding:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:11px;line-height:1.5;"><strong>Catatan:</strong><br/>${esc(raw.notes).replace(/\n/g, '<br/>')}</div>` : ''}
     </body></html>`)
   }
 
   const handlePrintLabelDirect = () => {
     const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const showSku = raw.show_sku !== false
+    const showDescription = raw.show_description !== false
+    const showNotes = raw.show_notes !== false
+    const customNotes = String(raw.notes || '')
+
+    const labelShopName = (typeof window !== 'undefined' ? localStorage.getItem('shapeup_label_shop_name') : null) || businessName || 'TOKO KAMI'
+    const labelSenderCity = (typeof window !== 'undefined' ? localStorage.getItem('shapeup_label_sender_city') : null) || 'Indonesia'
+    const labelSenderPhone = (typeof window !== 'undefined' ? localStorage.getItem('shapeup_label_sender_phone') : null) || ''
+    const labelFooterBody = (typeof window !== 'undefined' ? localStorage.getItem('shapeup_label_footer_body') : null) || 'Terima kasih telah berbelanja!'
+
     const metaArr = Array.isArray(raw.meta_data) ? raw.meta_data : []
-    const kurir = metaArr.find((m: any) => m?.key === 'shapeup_kurir_awb')?.value || 'Reguler'
-    const resi = metaArr.find((m: any) => m?.key === 'shapeup_resi_awb')?.value || '-'
-    const itemList = items.map((it: any) => `<li>${esc(it.quantity || 1)}x ${esc(it.name || 'Item')}</li>`).join('')
-    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>Label ${esc(inv.order_number)}</title>
-      <style>@page{size:105mm 148mm;margin:6mm;}body{font-family:Inter,system-ui,sans-serif;color:#0f172a;font-size:11px;margin:0;border:2px solid #0f172a;padding:10px;}</style>
-      </head><body>
-      <div style="display:flex;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:6px;margin-bottom:8px;">
-        <strong>${esc(businessName)}</strong>
-        <span style="font-family:monospace;font-weight:700;">${esc(inv.order_number)}</span>
+    const kurir = metaArr.find((m: any) => m?.key === 'shapeup_kurir_awb')?.value || ''
+    const resi = metaArr.find((m: any) => m?.key === 'shapeup_resi_awb')?.value || ''
+    const courierResiInfo = [kurir ? `KURIR: ${kurir}` : '', resi ? `RESI: ${resi}` : ''].filter(Boolean).join(' • ')
+
+    const addrObj = inv.customers?.address_data
+    const formattedAddr = addrObj
+      ? [addrObj.address_line1, addrObj.address_line2, addrObj.subdistrict, addrObj.city, addrObj.state, addrObj.postcode, addrObj.country]
+          .filter(Boolean)
+          .join(', ')
+      : ''
+
+    const recipientName = inv.customers?.name || 'Pelanggan Umum'
+    const recipientAddressDetails = [inv.customers?.phone || '', formattedAddr].filter(Boolean).join('\n')
+
+    const itemsHtml = (items.length > 0 ? items : [{ name: 'Item Faktur', quantity: 1, sku: '-' }])
+      .map((item: any) => `
+        <tr style="border-top: 0.2mm dashed rgba(0,0,0,0.3);">
+          <td style="padding: 1mm 1mm 1mm 0; text-align: left; vertical-align: top;">
+            <div style="font-weight: bold; font-size: 8pt; color: black; font-family: monospace;">${esc(item.name || '-')}</div>
+            ${showDescription && item.description ? `<div style="font-size: 6.5pt; color: #4b5563; margin-top: 0.5mm; line-height: 1.2; font-family: monospace; text-transform: none;">${esc(item.description)}</div>` : ''}
+          </td>
+          ${showSku ? `<td style="padding: 1mm 0; font-family: monospace; font-size: 7pt; color: #374151; vertical-align: top;">${esc(item.sku || '-')}</td>` : ''}
+          <td style="padding: 1mm 0; text-align: center; font-weight: bold; font-family: monospace; font-size: 8pt; vertical-align: top; width: 18mm;">${esc(item.quantity || 1)}</td>
+        </tr>
+      `).join('')
+
+    const notesHtml = showNotes && customNotes ? `
+      <div style="margin: 2mm 0; font-size: 6.5pt; font-family: monospace; color: black; line-height: 1.2; text-align: left;">
+        <div style="font-weight: bold; text-transform: uppercase; margin-bottom: 0.5mm;">Catatan Pembayaran & Informasi Tambahan:</div>
+        <div style="white-space: pre-wrap; padding: 1mm; border: 0.2mm dashed rgba(0,0,0,0.3); border-radius: 2px; text-transform: none;">${esc(customNotes)}</div>
       </div>
-      <div style="margin-bottom:8px;">
-        <div style="font-size:9px;text-transform:uppercase;color:#64748b;">Penerima</div>
-        <div style="font-size:13px;font-weight:700;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
-        <div>${esc(inv.customers?.phone || '')}</div>
+    ` : ''
+
+    const courierHtml = courierResiInfo ? `
+      <div style="font-size: 11pt; font-weight: 900; font-family: monospace; margin-top: 3mm; border-top: 0.3mm dashed rgba(0,0,0,0.4); padding-top: 2mm; text-transform: uppercase; text-align: left;">
+        ${esc(courierResiInfo)}
       </div>
-      <div style="border-top:1px dashed #94a3b8;border-bottom:1px dashed #94a3b8;padding:6px 0;margin-bottom:8px;">
-        <div>Kurir: <strong>${esc(kurir)}</strong> · Resi: <strong style="font-family:monospace;">${esc(resi)}</strong></div>
-      </div>
-      <div><div style="font-size:9px;text-transform:uppercase;color:#64748b;margin-bottom:4px;">Isi Paket</div>
-        <ul style="margin:0;padding-left:16px;">${itemList || '<li>Item Faktur</li>'}</ul>
-      </div>
-    </body></html>`)
+    ` : ''
+
+    printHtmlViaIframe(`
+      <html>
+        <head>
+          <title>Cetak Label Pengiriman - ${esc(inv.order_number)}</title>
+          <style>
+            @page { size: 100mm 150mm; margin: 0 !important; }
+            html, body { background-color: white !important; color: black !important; margin: 0 !important; padding: 0 !important; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; width: 100mm; height: 150mm; box-sizing: border-box; }
+            * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+            .wrapper { width: 100%; padding-top: 20pt; padding-left: 4mm; padding-right: 4mm; }
+            .text-center { text-align: center; }
+            .font-bold { font-weight: bold; }
+            .font-mono { font-family: monospace; }
+            .w-full { width: 100%; }
+            .flex { display: flex; }
+            .justify-between { justify-content: space-between; }
+            .items-center { align-items: center; }
+          </style>
+        </head>
+        <body>
+          <div class="wrapper">
+            <div class="text-center">
+              <div style="font-size: 18pt; font-weight: 900; text-transform: uppercase; margin: 0; padding: 0; line-height: 1;">
+                ${esc(labelShopName)}
+              </div>
+              <div style="border-top: 0.6mm solid black; width: 100%; margin-top: 1mm; margin-bottom: 1.5mm;"></div>
+              <div style="font-size: 8.5pt; font-weight: bold; font-family: monospace; text-transform: uppercase; letter-spacing: -0.2px;">
+                PENGIRIM: ${esc(labelShopName)}, ${esc(labelSenderCity)}${labelSenderPhone ? ` • ${esc(labelSenderPhone)}` : ''}
+              </div>
+              <div style="border-bottom: 0.4mm solid black; width: 100%; margin-top: 1.5mm; margin-bottom: 2mm;"></div>
+            </div>
+
+            <div class="flex justify-between items-center" style="font-size: 8pt; font-family: monospace; border-bottom: 0.2mm dashed rgba(0,0,0,0.4); padding-bottom: 1.5mm; margin-bottom: 2mm;">
+              <div>${esc(formatDisplayDate(inv.order_date, 'medium', timezone))}</div>
+              <div class="font-bold">#${esc(inv.order_number)}</div>
+            </div>
+
+            <div class="font-mono" style="line-height: 1.4; margin: 1.5mm 0; text-align: left;">
+              <div style="font-weight: bold; font-size: 7.5pt; letter-spacing: 1px; color: #70706e; margin-bottom: 1mm; text-transform: uppercase;">KEPADA:</div>
+              <div>
+                <div style="font-weight: 900; font-size: 8pt; color: black;">${esc(recipientName)}</div>
+                <div style="white-space: pre-wrap; font-weight: normal; font-size: 6.5pt; color: black; margin-top: 0.5mm;">${esc(recipientAddressDetails)}</div>
+              </div>
+              ${courierHtml}
+            </div>
+
+            <div style="margin: 2mm 0; font-size: 8pt; font-family: monospace;">
+              <div style="border-top: 0.3mm solid black; margin-bottom: 1mm;"></div>
+              <table class="w-full" style="text-align: left; border-collapse: collapse; text-transform: uppercase;">
+                <thead>
+                  <tr style="font-weight: bold; font-size: 7.5pt; border-bottom: 0.3mm solid black;">
+                    <th style="padding-bottom: 1mm; padding-top: 0.5mm; text-align: left;">Item / Deskripsi</th>
+                    ${showSku ? `<th style="padding-bottom: 1mm; padding-top: 0.5mm; width: 25mm; text-align: left;">SKU</th>` : ''}
+                    <th style="padding-bottom: 1mm; padding-top: 0.5mm; width: 18mm; text-align: center;">Kuantitas</th>
+                  </tr>
+                </thead>
+                <tbody>${itemsHtml}</tbody>
+              </table>
+              <div style="border-bottom: 0.3mm solid black; margin-top: 1mm;"></div>
+            </div>
+
+            ${notesHtml}
+
+            <div style="margin-top: 8mm; font-size: 8pt; font-family: monospace; line-height: 1.4; white-space: pre-wrap; text-align: center;">${esc(labelFooterBody).replace(/\n/g, '<br>')}</div>
+          </div>
+        </body>
+      </html>
+    `)
   }
 
   return (
