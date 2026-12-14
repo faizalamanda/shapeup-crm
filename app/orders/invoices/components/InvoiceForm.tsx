@@ -845,7 +845,7 @@ export function InvoiceForm({ mode, invoiceId }: InvoiceFormProps) {
       }
 
       const targetId = savedOrder?.id || invoiceId
-      router.push(targetId ? `/orders/invoices/${targetId}` : '/orders/invoices')
+      router.push(targetId ? `/orders/invoices?selected=${encodeURIComponent(targetId)}` : '/orders/invoices')
     } catch (err: any) {
       setErrorMessage(err?.message || 'Terjadi kesalahan saat menyimpan faktur.')
     } finally {
@@ -870,7 +870,7 @@ export function InvoiceForm({ mode, invoiceId }: InvoiceFormProps) {
     >
       <div className="mb-3">
         <Link
-          href={isEdit && invoiceId ? `/orders/invoices/${invoiceId}` : '/orders/invoices'}
+          href={isEdit && invoiceId ? `/orders/invoices?selected=${encodeURIComponent(invoiceId)}` : '/orders/invoices'}
           className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 transition-colors"
         >
           <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">

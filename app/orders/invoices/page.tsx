@@ -60,6 +60,12 @@ export default function InvoicesPage() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return
+    const sel = new URLSearchParams(window.location.search).get('selected')
+    if (sel) setSelectedId(sel)
+  }, [])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
     const mq = window.matchMedia('(min-width: 1024px)')
     setIsDesktop(mq.matches)
     const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches)

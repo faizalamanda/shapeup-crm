@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { extractOrderTaxSummary } from '@/lib/taxEngine'
 import { formatDisplayDate, getLocalDateString } from '@/lib/timeUtils'
 import { CreateRmaModal } from '@/components/rma/CreateRmaModal'
+import { DocumentLedgerHistoryModal } from '@/components/accounting/DocumentLedgerHistoryModal'
 import { useModalBackHandler } from '@/hooks/useModalBackHandler'
 import { COAAccount, formatIDR, InvoiceDocStatus, InvoiceRecord } from '../lib/invoiceTypes'
 import { setCachedInvoiceDetail, upsertInvoiceInCache } from '../lib/invoiceCache'
@@ -44,6 +45,7 @@ export function InvoiceDetailPane({
 }: InvoiceDetailPaneProps) {
   const [detailData, setDetailData] = useState<InvoiceRecord | null>(null)
   const [payments, setPayments] = useState<PaymentRow[]>([])
+  const [paymentHistory, setPaymentHistory] = useState<PaymentRow[]>([])
   const [paymentAccounts, setPaymentAccounts] = useState<COAAccount[]>([])
   const [storeCreditBalance, setStoreCreditBalance] = useState<number>(0)
   const [storeCreditAccountId, setStoreCreditAccountId] = useState<string | null>(null)
@@ -64,6 +66,10 @@ export function InvoiceDetailPane({
   const [showRmaModal, setShowRmaModal] = useState(false)
   useModalBackHandler(showRmaModal, () => setShowRmaModal(false))
 
+  // Reusable Zoho/Xero Jurnal & Riwayat Modal
+  const [showHistoryModal, setShowHistoryModal] = useState(false)
+  const [historyInitialTab, setHistoryInitialTab] = useState<'journal' | 'stock' | 'payments'>('journal')
+
   // Zoho Toolbar Dropdowns (PDF/Print & More)
   const [openMenu, setOpenMenu] = useState<'print' | 'more' | null>(null)
   useEffect(() => {
@@ -74,7 +80,142 @@ export function InvoiceDetailPane({
       setOpenMenu(null)
     }
     document.addEventListener('mousedown', onDown, true)
-    return () => document.removeEventListener('mousedown', onDown, true)
+    const printHtmlViaIframe = (html: string) => {
+    if (typeof document === 'undefined') return
+    const iframe = document.createElement('iframe')
+    iframe.style.position = 'fixed'
+    iframe.style.right = '0'
+    iframe.style.bottom = '0'
+    iframe.style.width = '0'
+    iframe.style.height = '0'
+    iframe.style.border = '0'
+    document.body.appendChild(iframe)
+    const doc = iframe.contentDocument || iframe.contentWindow?.document
+    if (!doc) {
+      document.body.removeChild(iframe)
+      return
+    }
+    doc.open()
+    doc.write(html)
+    doc.close()
+    setTimeout(() => {
+      iframe.contentWindow?.focus()
+      iframe.contentWindow?.print()
+      setTimeout(() => {
+        if (iframe.parentNode) iframe.parentNode.removeChild(iframe)
+      }, 1000)
+    }, 150)
+  }
+
+  const handlePrintInvoiceDirect = () => {
+    const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const itemRows = (items.length > 0 ? items : [{ name: 'Item Faktur (Data Historis)', quantity: 1, price: Number(inv.subtotal || grandTotal), discount: 0 }])
+      .map((it: any) => {
+        const q = Number(it.quantity || 1)
+        const p = Number(it.price || 0)
+        const d = Number(it.discount || 0) * q
+        const net = Math.max(0, Math.round(p * q) - Math.round(d))
+        return `<tr>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">
+            <div style="font-weight:600;color:#0f172a;">${esc(it.name || 'Item')}</div>
+            ${it.sku ? `<div style="font-size:11px;color:#64748b;font-family:monospace;">${esc(it.sku)}</div>` : ''}
+          </td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${q}</td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${esc(formatIDR(p))}</td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${d > 0 ? '-' + esc(formatIDR(d)) : '—'}</td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:600;">${esc(formatIDR(net))}</td>
+        </tr>`
+      })
+      .join('')
+
+    const taxRowsHtml = taxSummary.taxLines
+      .map(tl => {
+        const isWht = tl.tax_type === 'withholding_tax'
+        const val = isWht ? `-${formatIDR(tl.tax_amount)}` : tl.is_inclusive ? formatIDR(tl.tax_amount) : `+${formatIDR(tl.tax_amount)}`
+        return `<tr><td style="padding:3px 0;color:#475569;">${esc(tl.name)} (${tl.rate}%)${!isWht && tl.is_inclusive ? ' · Inkl.' : ''}</td><td style="padding:3px 0;text-align:right;font-weight:600;">${esc(val)}</td></tr>`
+      })
+      .join('')
+
+    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>${esc(inv.order_number)}</title>
+      <style>@page{size:A4;margin:16mm;}body{font-family:Inter,system-ui,sans-serif;color:#1e293b;font-size:12px;margin:0;}</style>
+      </head><body>
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:14px;margin-bottom:18px;">
+        <div>
+          <div style="font-size:20px;font-weight:800;color:#0f172a;">${esc(businessName)}</div>
+          <div style="font-size:11px;color:#64748b;margin-top:2px;">Status: ${esc(ribbonInfo.label)}</div>
+        </div>
+        <div style="text-align:right;">
+          <div style="font-size:22px;font-weight:800;letter-spacing:0.05em;color:#0f172a;">${esc(raw.custom_title || 'INVOICE')}</div>
+          <div style="font-family:monospace;font-size:13px;font-weight:700;color:#1d4ed8;"># ${esc(inv.order_number)}</div>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:space-between;margin-bottom:18px;">
+        <div>
+          <div style="font-size:10px;text-transform:uppercase;color:#64748b;font-weight:700;">Tagihan Kepada</div>
+          <div style="font-size:14px;font-weight:700;margin-top:2px;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
+          <div style="font-size:11px;color:#475569;">${esc([inv.customers?.phone, inv.customers?.email].filter(Boolean).join(' · '))}</div>
+        </div>
+        <div style="text-align:right;font-size:11px;line-height:1.6;">
+          <div>Tanggal: <strong>${esc(formatDisplayDate(inv.order_date, 'medium', timezone))}</strong></div>
+          ${raw.due_date ? `<div>Jatuh Tempo: <strong>${esc(formatDisplayDate(raw.due_date, 'medium', timezone))}</strong></div>` : ''}
+          <div>Kanal: <strong>${esc(channel)}</strong></div>
+        </div>
+      </div>
+      <table style="width:100%;border-collapse:collapse;margin-bottom:18px;">
+        <thead><tr style="background:#f8fafc;border-top:1px solid #cbd5e1;border-bottom:1px solid #cbd5e1;font-size:10px;text-transform:uppercase;color:#475569;">
+          <th style="padding:8px 10px;text-align:left;">Item</th>
+          <th style="padding:8px 10px;text-align:right;">Qty</th>
+          <th style="padding:8px 10px;text-align:right;">Harga</th>
+          <th style="padding:8px 10px;text-align:right;">Diskon</th>
+          <th style="padding:8px 10px;text-align:right;">Jumlah</th>
+        </tr></thead>
+        <tbody>${itemRows}</tbody>
+      </table>
+      <div style="display:flex;justify-content:flex-end;">
+        <table style="width:280px;border-collapse:collapse;font-size:12px;">
+          <tr><td style="padding:3px 0;color:#475569;">Subtotal</td><td style="padding:3px 0;text-align:right;font-weight:600;">${esc(formatIDR(Number(inv.subtotal ?? grandTotal)))}</td></tr>
+          ${Number(inv.discount_amount || 0) > 0 ? `<tr><td style="padding:3px 0;color:#e11d48;">Diskon</td><td style="padding:3px 0;text-align:right;color:#e11d48;">-${esc(formatIDR(Number(inv.discount_amount || 0)))}</td></tr>` : ''}
+          ${Number(inv.shipping_cost || 0) > 0 ? `<tr><td style="padding:3px 0;color:#475569;">Ongkos Kirim</td><td style="padding:3px 0;text-align:right;">+${esc(formatIDR(Number(inv.shipping_cost || 0)))}</td></tr>` : ''}
+          ${Number(inv.other_fees || 0) > 0 ? `<tr><td style="padding:3px 0;color:#475569;">Biaya Lainnya</td><td style="padding:3px 0;text-align:right;">+${esc(formatIDR(Number(inv.other_fees || 0)))}</td></tr>` : ''}
+          ${taxSummary.hasTax && showDppRow && primaryDpp > 0 ? `<tr><td style="padding:3px 0;color:#64748b;">DPP${esc(dppLabelSuffix)}</td><td style="padding:3px 0;text-align:right;">${esc(formatIDR(primaryDpp))}</td></tr>` : ''}
+          ${taxRowsHtml}
+          <tr style="border-top:2px solid #0f172a;font-size:14px;font-weight:800;"><td style="padding:8px 0;">Total</td><td style="padding:8px 0;text-align:right;">${esc(formatIDR(grandTotal))}</td></tr>
+          <tr><td style="padding:3px 0;color:#059669;">Terbayar</td><td style="padding:3px 0;text-align:right;color:#059669;">-${esc(formatIDR(normalizedAmountPaid))}</td></tr>
+          <tr style="border-top:1px solid #cbd5e1;font-weight:700;"><td style="padding:6px 0;">Sisa Tagihan</td><td style="padding:6px 0;text-align:right;">${esc(formatIDR(remainingBalance))}</td></tr>
+        </table>
+      </div>
+      ${raw.notes ? `<div style="margin-top:20px;padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:11px;"><strong>Catatan:</strong><br/>${esc(raw.notes)}</div>` : ''}
+    </body></html>`)
+  }
+
+  const handlePrintLabelDirect = () => {
+    const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const metaArr = Array.isArray(raw.meta_data) ? raw.meta_data : []
+    const kurir = metaArr.find((m: any) => m?.key === 'shapeup_kurir_awb')?.value || 'Reguler'
+    const resi = metaArr.find((m: any) => m?.key === 'shapeup_resi_awb')?.value || '-'
+    const itemList = items.map((it: any) => `<li>${esc(it.quantity || 1)}x ${esc(it.name || 'Item')}</li>`).join('')
+    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>Label ${esc(inv.order_number)}</title>
+      <style>@page{size:105mm 148mm;margin:6mm;}body{font-family:Inter,system-ui,sans-serif;color:#0f172a;font-size:11px;margin:0;border:2px solid #0f172a;padding:10px;}</style>
+      </head><body>
+      <div style="display:flex;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:6px;margin-bottom:8px;">
+        <strong>${esc(businessName)}</strong>
+        <span style="font-family:monospace;font-weight:700;">${esc(inv.order_number)}</span>
+      </div>
+      <div style="margin-bottom:8px;">
+        <div style="font-size:9px;text-transform:uppercase;color:#64748b;">Penerima</div>
+        <div style="font-size:13px;font-weight:700;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
+        <div>${esc(inv.customers?.phone || '')}</div>
+      </div>
+      <div style="border-top:1px dashed #94a3b8;border-bottom:1px dashed #94a3b8;padding:6px 0;margin-bottom:8px;">
+        <div>Kurir: <strong>${esc(kurir)}</strong> · Resi: <strong style="font-family:monospace;">${esc(resi)}</strong></div>
+      </div>
+      <div><div style="font-size:9px;text-transform:uppercase;color:#64748b;margin-bottom:4px;">Isi Paket</div>
+        <ul style="margin:0;padding-left:16px;">${itemList || '<li>Item Faktur</li>'}</ul>
+      </div>
+    </body></html>`)
+  }
+
+  return () => document.removeEventListener('mousedown', onDown, true)
   }, [openMenu])
 
   const refreshDetail = useCallback(async () => {
@@ -88,6 +229,7 @@ export function InvoiceDetailPane({
         setCachedInvoiceDetail(businessId, json.invoice)
         onInvoiceUpdated?.(json.invoice)
         setPayments(Array.isArray(json.invoice.payments) ? json.invoice.payments : [])
+        setPaymentHistory(Array.isArray(json.invoice.payment_history) ? json.invoice.payment_history : [])
         setStoreCreditBalance(Math.max(0, Number(json.invoice.customer_store_credit_balance || 0)))
         setStoreCreditAccountId(json.invoice.store_credit_account_id || null)
         if (Array.isArray(json.payment_accounts)) {
@@ -104,6 +246,7 @@ export function InvoiceDetailPane({
   useEffect(() => {
     setDetailData(null)
     setPayments([])
+    setPaymentHistory([])
     setActionFeedback(null)
     refreshDetail()
   }, [refreshDetail])
@@ -262,6 +405,141 @@ export function InvoiceDetailPane({
     return { label: 'BELUM BAYAR', cls: 'bg-amber-500 text-white' }
   })()
 
+  const printHtmlViaIframe = (html: string) => {
+    if (typeof document === 'undefined') return
+    const iframe = document.createElement('iframe')
+    iframe.style.position = 'fixed'
+    iframe.style.right = '0'
+    iframe.style.bottom = '0'
+    iframe.style.width = '0'
+    iframe.style.height = '0'
+    iframe.style.border = '0'
+    document.body.appendChild(iframe)
+    const doc = iframe.contentDocument || iframe.contentWindow?.document
+    if (!doc) {
+      document.body.removeChild(iframe)
+      return
+    }
+    doc.open()
+    doc.write(html)
+    doc.close()
+    setTimeout(() => {
+      iframe.contentWindow?.focus()
+      iframe.contentWindow?.print()
+      setTimeout(() => {
+        if (iframe.parentNode) iframe.parentNode.removeChild(iframe)
+      }, 1000)
+    }, 150)
+  }
+
+  const handlePrintInvoiceDirect = () => {
+    const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const itemRows = (items.length > 0 ? items : [{ name: 'Item Faktur (Data Historis)', quantity: 1, price: Number(inv.subtotal || grandTotal), discount: 0 }])
+      .map((it: any) => {
+        const q = Number(it.quantity || 1)
+        const p = Number(it.price || 0)
+        const d = Number(it.discount || 0) * q
+        const net = Math.max(0, Math.round(p * q) - Math.round(d))
+        return `<tr>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">
+            <div style="font-weight:600;color:#0f172a;">${esc(it.name || 'Item')}</div>
+            ${it.sku ? `<div style="font-size:11px;color:#64748b;font-family:monospace;">${esc(it.sku)}</div>` : ''}
+          </td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${q}</td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${esc(formatIDR(p))}</td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${d > 0 ? '-' + esc(formatIDR(d)) : '—'}</td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:600;">${esc(formatIDR(net))}</td>
+        </tr>`
+      })
+      .join('')
+
+    const taxRowsHtml = taxSummary.taxLines
+      .map(tl => {
+        const isWht = tl.tax_type === 'withholding_tax'
+        const val = isWht ? `-${formatIDR(tl.tax_amount)}` : tl.is_inclusive ? formatIDR(tl.tax_amount) : `+${formatIDR(tl.tax_amount)}`
+        return `<tr><td style="padding:3px 0;color:#475569;">${esc(tl.name)} (${tl.rate}%)${!isWht && tl.is_inclusive ? ' · Inkl.' : ''}</td><td style="padding:3px 0;text-align:right;font-weight:600;">${esc(val)}</td></tr>`
+      })
+      .join('')
+
+    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>${esc(inv.order_number)}</title>
+      <style>@page{size:A4;margin:16mm;}body{font-family:Inter,system-ui,sans-serif;color:#1e293b;font-size:12px;margin:0;}</style>
+      </head><body>
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:14px;margin-bottom:18px;">
+        <div>
+          <div style="font-size:20px;font-weight:800;color:#0f172a;">${esc(businessName)}</div>
+          <div style="font-size:11px;color:#64748b;margin-top:2px;">Status: ${esc(ribbonInfo.label)}</div>
+        </div>
+        <div style="text-align:right;">
+          <div style="font-size:22px;font-weight:800;letter-spacing:0.05em;color:#0f172a;">${esc(raw.custom_title || 'INVOICE')}</div>
+          <div style="font-family:monospace;font-size:13px;font-weight:700;color:#1d4ed8;"># ${esc(inv.order_number)}</div>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:space-between;margin-bottom:18px;">
+        <div>
+          <div style="font-size:10px;text-transform:uppercase;color:#64748b;font-weight:700;">Tagihan Kepada</div>
+          <div style="font-size:14px;font-weight:700;margin-top:2px;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
+          <div style="font-size:11px;color:#475569;">${esc([inv.customers?.phone, inv.customers?.email].filter(Boolean).join(' · '))}</div>
+        </div>
+        <div style="text-align:right;font-size:11px;line-height:1.6;">
+          <div>Tanggal: <strong>${esc(formatDisplayDate(inv.order_date, 'medium', timezone))}</strong></div>
+          ${raw.due_date ? `<div>Jatuh Tempo: <strong>${esc(formatDisplayDate(raw.due_date, 'medium', timezone))}</strong></div>` : ''}
+          <div>Kanal: <strong>${esc(channel)}</strong></div>
+        </div>
+      </div>
+      <table style="width:100%;border-collapse:collapse;margin-bottom:18px;">
+        <thead><tr style="background:#f8fafc;border-top:1px solid #cbd5e1;border-bottom:1px solid #cbd5e1;font-size:10px;text-transform:uppercase;color:#475569;">
+          <th style="padding:8px 10px;text-align:left;">Item</th>
+          <th style="padding:8px 10px;text-align:right;">Qty</th>
+          <th style="padding:8px 10px;text-align:right;">Harga</th>
+          <th style="padding:8px 10px;text-align:right;">Diskon</th>
+          <th style="padding:8px 10px;text-align:right;">Jumlah</th>
+        </tr></thead>
+        <tbody>${itemRows}</tbody>
+      </table>
+      <div style="display:flex;justify-content:flex-end;">
+        <table style="width:280px;border-collapse:collapse;font-size:12px;">
+          <tr><td style="padding:3px 0;color:#475569;">Subtotal</td><td style="padding:3px 0;text-align:right;font-weight:600;">${esc(formatIDR(Number(inv.subtotal ?? grandTotal)))}</td></tr>
+          ${Number(inv.discount_amount || 0) > 0 ? `<tr><td style="padding:3px 0;color:#e11d48;">Diskon</td><td style="padding:3px 0;text-align:right;color:#e11d48;">-${esc(formatIDR(Number(inv.discount_amount || 0)))}</td></tr>` : ''}
+          ${Number(inv.shipping_cost || 0) > 0 ? `<tr><td style="padding:3px 0;color:#475569;">Ongkos Kirim</td><td style="padding:3px 0;text-align:right;">+${esc(formatIDR(Number(inv.shipping_cost || 0)))}</td></tr>` : ''}
+          ${Number(inv.other_fees || 0) > 0 ? `<tr><td style="padding:3px 0;color:#475569;">Biaya Lainnya</td><td style="padding:3px 0;text-align:right;">+${esc(formatIDR(Number(inv.other_fees || 0)))}</td></tr>` : ''}
+          ${taxSummary.hasTax && showDppRow && primaryDpp > 0 ? `<tr><td style="padding:3px 0;color:#64748b;">DPP${esc(dppLabelSuffix)}</td><td style="padding:3px 0;text-align:right;">${esc(formatIDR(primaryDpp))}</td></tr>` : ''}
+          ${taxRowsHtml}
+          <tr style="border-top:2px solid #0f172a;font-size:14px;font-weight:800;"><td style="padding:8px 0;">Total</td><td style="padding:8px 0;text-align:right;">${esc(formatIDR(grandTotal))}</td></tr>
+          <tr><td style="padding:3px 0;color:#059669;">Terbayar</td><td style="padding:3px 0;text-align:right;color:#059669;">-${esc(formatIDR(normalizedAmountPaid))}</td></tr>
+          <tr style="border-top:1px solid #cbd5e1;font-weight:700;"><td style="padding:6px 0;">Sisa Tagihan</td><td style="padding:6px 0;text-align:right;">${esc(formatIDR(remainingBalance))}</td></tr>
+        </table>
+      </div>
+      ${raw.notes ? `<div style="margin-top:20px;padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:11px;"><strong>Catatan:</strong><br/>${esc(raw.notes)}</div>` : ''}
+    </body></html>`)
+  }
+
+  const handlePrintLabelDirect = () => {
+    const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const metaArr = Array.isArray(raw.meta_data) ? raw.meta_data : []
+    const kurir = metaArr.find((m: any) => m?.key === 'shapeup_kurir_awb')?.value || 'Reguler'
+    const resi = metaArr.find((m: any) => m?.key === 'shapeup_resi_awb')?.value || '-'
+    const itemList = items.map((it: any) => `<li>${esc(it.quantity || 1)}x ${esc(it.name || 'Item')}</li>`).join('')
+    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>Label ${esc(inv.order_number)}</title>
+      <style>@page{size:105mm 148mm;margin:6mm;}body{font-family:Inter,system-ui,sans-serif;color:#0f172a;font-size:11px;margin:0;border:2px solid #0f172a;padding:10px;}</style>
+      </head><body>
+      <div style="display:flex;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:6px;margin-bottom:8px;">
+        <strong>${esc(businessName)}</strong>
+        <span style="font-family:monospace;font-weight:700;">${esc(inv.order_number)}</span>
+      </div>
+      <div style="margin-bottom:8px;">
+        <div style="font-size:9px;text-transform:uppercase;color:#64748b;">Penerima</div>
+        <div style="font-size:13px;font-weight:700;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
+        <div>${esc(inv.customers?.phone || '')}</div>
+      </div>
+      <div style="border-top:1px dashed #94a3b8;border-bottom:1px dashed #94a3b8;padding:6px 0;margin-bottom:8px;">
+        <div>Kurir: <strong>${esc(kurir)}</strong> · Resi: <strong style="font-family:monospace;">${esc(resi)}</strong></div>
+      </div>
+      <div><div style="font-size:9px;text-transform:uppercase;color:#64748b;margin-bottom:4px;">Isi Paket</div>
+        <ul style="margin:0;padding-left:16px;">${itemList || '<li>Item Faktur</li>'}</ul>
+      </div>
+    </body></html>`)
+  }
+
   return (
     <section
       className={`bg-[#f3f4f6] ${
@@ -286,15 +564,19 @@ export function InvoiceDetailPane({
           </div>
 
           <div className="flex items-center gap-3 shrink-0 pt-0.5">
-            <Link
-              href={`/orders/invoices/${inv.id}`}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-blue-600 transition-colors"
+            <button
+              type="button"
+              onClick={() => {
+                setHistoryInitialTab('journal')
+                setShowHistoryModal(true)
+              }}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-blue-600 transition-colors cursor-pointer"
             >
               <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
               </svg>
               <span>Jurnal &amp; Riwayat</span>
-            </Link>
+            </button>
             {!inModal && (
               <button
                 type="button"
@@ -390,27 +672,26 @@ export function InvoiceDetailPane({
 
             {openMenu === 'print' && (
               <div className="absolute left-0 top-full mt-1 w-52 bg-white border border-slate-200 rounded-lg shadow-lg py-1 z-30">
-                <Link
-                  href={`/orders/invoices/${inv.id}?autoprint=invoice`}
-                  onClick={() => setOpenMenu(null)}
-                  className="block px-3 py-2 text-xs text-slate-700 hover:bg-blue-50 hover:text-blue-700 font-medium"
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null)
+                    handlePrintInvoiceDirect()
+                  }}
+                  className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-blue-50 hover:text-blue-700 font-medium cursor-pointer"
                 >
                   Cetak Invoice / Simpan PDF
-                </Link>
-                <Link
-                  href={`/orders/invoices/${inv.id}?autoprint=label`}
-                  onClick={() => setOpenMenu(null)}
-                  className="block px-3 py-2 text-xs text-slate-700 hover:bg-blue-50 hover:text-blue-700 font-medium"
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null)
+                    handlePrintLabelDirect()
+                  }}
+                  className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-blue-50 hover:text-blue-700 font-medium cursor-pointer"
                 >
-                  Cetak Label Pengiriman
-                </Link>
-                <Link
-                  href={`/orders/invoices/${inv.id}`}
-                  onClick={() => setOpenMenu(null)}
-                  className="block px-3 py-2 text-xs text-slate-500 hover:bg-slate-50 border-t border-slate-100"
-                >
-                  Lihat Tampilan Cetak Penuh
-                </Link>
+                  Cetak Label Pengiriman (A6)
+                </button>
               </div>
             )}
           </div>
@@ -443,13 +724,17 @@ export function InvoiceDetailPane({
                     Ajukan Retur / RMA
                   </button>
                 )}
-                <Link
-                  href={`/orders/invoices/${inv.id}`}
-                  onClick={() => setOpenMenu(null)}
-                  className="block px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 font-medium"
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null)
+                    setHistoryInitialTab('journal')
+                    setShowHistoryModal(true)
+                  }}
+                  className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 font-medium cursor-pointer"
                 >
                   Lihat Jurnal &amp; Riwayat Stok
-                </Link>
+                </button>
                 {!isCancelled && (
                   <button
                     type="button"
@@ -558,7 +843,142 @@ export function InvoiceDetailPane({
                       .map(tid => taxSummary.taxLines.find(tl => tl.tax_id === tid))
                       .filter(Boolean)
 
-                    return (
+                    const printHtmlViaIframe = (html: string) => {
+    if (typeof document === 'undefined') return
+    const iframe = document.createElement('iframe')
+    iframe.style.position = 'fixed'
+    iframe.style.right = '0'
+    iframe.style.bottom = '0'
+    iframe.style.width = '0'
+    iframe.style.height = '0'
+    iframe.style.border = '0'
+    document.body.appendChild(iframe)
+    const doc = iframe.contentDocument || iframe.contentWindow?.document
+    if (!doc) {
+      document.body.removeChild(iframe)
+      return
+    }
+    doc.open()
+    doc.write(html)
+    doc.close()
+    setTimeout(() => {
+      iframe.contentWindow?.focus()
+      iframe.contentWindow?.print()
+      setTimeout(() => {
+        if (iframe.parentNode) iframe.parentNode.removeChild(iframe)
+      }, 1000)
+    }, 150)
+  }
+
+  const handlePrintInvoiceDirect = () => {
+    const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const itemRows = (items.length > 0 ? items : [{ name: 'Item Faktur (Data Historis)', quantity: 1, price: Number(inv.subtotal || grandTotal), discount: 0 }])
+      .map((it: any) => {
+        const q = Number(it.quantity || 1)
+        const p = Number(it.price || 0)
+        const d = Number(it.discount || 0) * q
+        const net = Math.max(0, Math.round(p * q) - Math.round(d))
+        return `<tr>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">
+            <div style="font-weight:600;color:#0f172a;">${esc(it.name || 'Item')}</div>
+            ${it.sku ? `<div style="font-size:11px;color:#64748b;font-family:monospace;">${esc(it.sku)}</div>` : ''}
+          </td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${q}</td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${esc(formatIDR(p))}</td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${d > 0 ? '-' + esc(formatIDR(d)) : '—'}</td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:600;">${esc(formatIDR(net))}</td>
+        </tr>`
+      })
+      .join('')
+
+    const taxRowsHtml = taxSummary.taxLines
+      .map(tl => {
+        const isWht = tl.tax_type === 'withholding_tax'
+        const val = isWht ? `-${formatIDR(tl.tax_amount)}` : tl.is_inclusive ? formatIDR(tl.tax_amount) : `+${formatIDR(tl.tax_amount)}`
+        return `<tr><td style="padding:3px 0;color:#475569;">${esc(tl.name)} (${tl.rate}%)${!isWht && tl.is_inclusive ? ' · Inkl.' : ''}</td><td style="padding:3px 0;text-align:right;font-weight:600;">${esc(val)}</td></tr>`
+      })
+      .join('')
+
+    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>${esc(inv.order_number)}</title>
+      <style>@page{size:A4;margin:16mm;}body{font-family:Inter,system-ui,sans-serif;color:#1e293b;font-size:12px;margin:0;}</style>
+      </head><body>
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:14px;margin-bottom:18px;">
+        <div>
+          <div style="font-size:20px;font-weight:800;color:#0f172a;">${esc(businessName)}</div>
+          <div style="font-size:11px;color:#64748b;margin-top:2px;">Status: ${esc(ribbonInfo.label)}</div>
+        </div>
+        <div style="text-align:right;">
+          <div style="font-size:22px;font-weight:800;letter-spacing:0.05em;color:#0f172a;">${esc(raw.custom_title || 'INVOICE')}</div>
+          <div style="font-family:monospace;font-size:13px;font-weight:700;color:#1d4ed8;"># ${esc(inv.order_number)}</div>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:space-between;margin-bottom:18px;">
+        <div>
+          <div style="font-size:10px;text-transform:uppercase;color:#64748b;font-weight:700;">Tagihan Kepada</div>
+          <div style="font-size:14px;font-weight:700;margin-top:2px;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
+          <div style="font-size:11px;color:#475569;">${esc([inv.customers?.phone, inv.customers?.email].filter(Boolean).join(' · '))}</div>
+        </div>
+        <div style="text-align:right;font-size:11px;line-height:1.6;">
+          <div>Tanggal: <strong>${esc(formatDisplayDate(inv.order_date, 'medium', timezone))}</strong></div>
+          ${raw.due_date ? `<div>Jatuh Tempo: <strong>${esc(formatDisplayDate(raw.due_date, 'medium', timezone))}</strong></div>` : ''}
+          <div>Kanal: <strong>${esc(channel)}</strong></div>
+        </div>
+      </div>
+      <table style="width:100%;border-collapse:collapse;margin-bottom:18px;">
+        <thead><tr style="background:#f8fafc;border-top:1px solid #cbd5e1;border-bottom:1px solid #cbd5e1;font-size:10px;text-transform:uppercase;color:#475569;">
+          <th style="padding:8px 10px;text-align:left;">Item</th>
+          <th style="padding:8px 10px;text-align:right;">Qty</th>
+          <th style="padding:8px 10px;text-align:right;">Harga</th>
+          <th style="padding:8px 10px;text-align:right;">Diskon</th>
+          <th style="padding:8px 10px;text-align:right;">Jumlah</th>
+        </tr></thead>
+        <tbody>${itemRows}</tbody>
+      </table>
+      <div style="display:flex;justify-content:flex-end;">
+        <table style="width:280px;border-collapse:collapse;font-size:12px;">
+          <tr><td style="padding:3px 0;color:#475569;">Subtotal</td><td style="padding:3px 0;text-align:right;font-weight:600;">${esc(formatIDR(Number(inv.subtotal ?? grandTotal)))}</td></tr>
+          ${Number(inv.discount_amount || 0) > 0 ? `<tr><td style="padding:3px 0;color:#e11d48;">Diskon</td><td style="padding:3px 0;text-align:right;color:#e11d48;">-${esc(formatIDR(Number(inv.discount_amount || 0)))}</td></tr>` : ''}
+          ${Number(inv.shipping_cost || 0) > 0 ? `<tr><td style="padding:3px 0;color:#475569;">Ongkos Kirim</td><td style="padding:3px 0;text-align:right;">+${esc(formatIDR(Number(inv.shipping_cost || 0)))}</td></tr>` : ''}
+          ${Number(inv.other_fees || 0) > 0 ? `<tr><td style="padding:3px 0;color:#475569;">Biaya Lainnya</td><td style="padding:3px 0;text-align:right;">+${esc(formatIDR(Number(inv.other_fees || 0)))}</td></tr>` : ''}
+          ${taxSummary.hasTax && showDppRow && primaryDpp > 0 ? `<tr><td style="padding:3px 0;color:#64748b;">DPP${esc(dppLabelSuffix)}</td><td style="padding:3px 0;text-align:right;">${esc(formatIDR(primaryDpp))}</td></tr>` : ''}
+          ${taxRowsHtml}
+          <tr style="border-top:2px solid #0f172a;font-size:14px;font-weight:800;"><td style="padding:8px 0;">Total</td><td style="padding:8px 0;text-align:right;">${esc(formatIDR(grandTotal))}</td></tr>
+          <tr><td style="padding:3px 0;color:#059669;">Terbayar</td><td style="padding:3px 0;text-align:right;color:#059669;">-${esc(formatIDR(normalizedAmountPaid))}</td></tr>
+          <tr style="border-top:1px solid #cbd5e1;font-weight:700;"><td style="padding:6px 0;">Sisa Tagihan</td><td style="padding:6px 0;text-align:right;">${esc(formatIDR(remainingBalance))}</td></tr>
+        </table>
+      </div>
+      ${raw.notes ? `<div style="margin-top:20px;padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:11px;"><strong>Catatan:</strong><br/>${esc(raw.notes)}</div>` : ''}
+    </body></html>`)
+  }
+
+  const handlePrintLabelDirect = () => {
+    const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const metaArr = Array.isArray(raw.meta_data) ? raw.meta_data : []
+    const kurir = metaArr.find((m: any) => m?.key === 'shapeup_kurir_awb')?.value || 'Reguler'
+    const resi = metaArr.find((m: any) => m?.key === 'shapeup_resi_awb')?.value || '-'
+    const itemList = items.map((it: any) => `<li>${esc(it.quantity || 1)}x ${esc(it.name || 'Item')}</li>`).join('')
+    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>Label ${esc(inv.order_number)}</title>
+      <style>@page{size:105mm 148mm;margin:6mm;}body{font-family:Inter,system-ui,sans-serif;color:#0f172a;font-size:11px;margin:0;border:2px solid #0f172a;padding:10px;}</style>
+      </head><body>
+      <div style="display:flex;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:6px;margin-bottom:8px;">
+        <strong>${esc(businessName)}</strong>
+        <span style="font-family:monospace;font-weight:700;">${esc(inv.order_number)}</span>
+      </div>
+      <div style="margin-bottom:8px;">
+        <div style="font-size:9px;text-transform:uppercase;color:#64748b;">Penerima</div>
+        <div style="font-size:13px;font-weight:700;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
+        <div>${esc(inv.customers?.phone || '')}</div>
+      </div>
+      <div style="border-top:1px dashed #94a3b8;border-bottom:1px dashed #94a3b8;padding:6px 0;margin-bottom:8px;">
+        <div>Kurir: <strong>${esc(kurir)}</strong> · Resi: <strong style="font-family:monospace;">${esc(resi)}</strong></div>
+      </div>
+      <div><div style="font-size:9px;text-transform:uppercase;color:#64748b;margin-bottom:4px;">Isi Paket</div>
+        <ul style="margin:0;padding-left:16px;">${itemList || '<li>Item Faktur</li>'}</ul>
+      </div>
+    </body></html>`)
+  }
+
+  return (
                       <tr key={idx}>
                         <td className="py-2.5 px-3">
                           <div className="font-medium text-slate-800">{it.name || 'Item'}</div>
@@ -637,7 +1057,142 @@ export function InvoiceDetailPane({
               {taxSummary.taxLines.length > 0 ? (
                 taxSummary.taxLines.map((tl, i) => {
                   const isWht = tl.tax_type === 'withholding_tax'
-                  return (
+                  const printHtmlViaIframe = (html: string) => {
+    if (typeof document === 'undefined') return
+    const iframe = document.createElement('iframe')
+    iframe.style.position = 'fixed'
+    iframe.style.right = '0'
+    iframe.style.bottom = '0'
+    iframe.style.width = '0'
+    iframe.style.height = '0'
+    iframe.style.border = '0'
+    document.body.appendChild(iframe)
+    const doc = iframe.contentDocument || iframe.contentWindow?.document
+    if (!doc) {
+      document.body.removeChild(iframe)
+      return
+    }
+    doc.open()
+    doc.write(html)
+    doc.close()
+    setTimeout(() => {
+      iframe.contentWindow?.focus()
+      iframe.contentWindow?.print()
+      setTimeout(() => {
+        if (iframe.parentNode) iframe.parentNode.removeChild(iframe)
+      }, 1000)
+    }, 150)
+  }
+
+  const handlePrintInvoiceDirect = () => {
+    const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const itemRows = (items.length > 0 ? items : [{ name: 'Item Faktur (Data Historis)', quantity: 1, price: Number(inv.subtotal || grandTotal), discount: 0 }])
+      .map((it: any) => {
+        const q = Number(it.quantity || 1)
+        const p = Number(it.price || 0)
+        const d = Number(it.discount || 0) * q
+        const net = Math.max(0, Math.round(p * q) - Math.round(d))
+        return `<tr>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">
+            <div style="font-weight:600;color:#0f172a;">${esc(it.name || 'Item')}</div>
+            ${it.sku ? `<div style="font-size:11px;color:#64748b;font-family:monospace;">${esc(it.sku)}</div>` : ''}
+          </td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${q}</td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${esc(formatIDR(p))}</td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${d > 0 ? '-' + esc(formatIDR(d)) : '—'}</td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:600;">${esc(formatIDR(net))}</td>
+        </tr>`
+      })
+      .join('')
+
+    const taxRowsHtml = taxSummary.taxLines
+      .map(tl => {
+        const isWht = tl.tax_type === 'withholding_tax'
+        const val = isWht ? `-${formatIDR(tl.tax_amount)}` : tl.is_inclusive ? formatIDR(tl.tax_amount) : `+${formatIDR(tl.tax_amount)}`
+        return `<tr><td style="padding:3px 0;color:#475569;">${esc(tl.name)} (${tl.rate}%)${!isWht && tl.is_inclusive ? ' · Inkl.' : ''}</td><td style="padding:3px 0;text-align:right;font-weight:600;">${esc(val)}</td></tr>`
+      })
+      .join('')
+
+    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>${esc(inv.order_number)}</title>
+      <style>@page{size:A4;margin:16mm;}body{font-family:Inter,system-ui,sans-serif;color:#1e293b;font-size:12px;margin:0;}</style>
+      </head><body>
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:14px;margin-bottom:18px;">
+        <div>
+          <div style="font-size:20px;font-weight:800;color:#0f172a;">${esc(businessName)}</div>
+          <div style="font-size:11px;color:#64748b;margin-top:2px;">Status: ${esc(ribbonInfo.label)}</div>
+        </div>
+        <div style="text-align:right;">
+          <div style="font-size:22px;font-weight:800;letter-spacing:0.05em;color:#0f172a;">${esc(raw.custom_title || 'INVOICE')}</div>
+          <div style="font-family:monospace;font-size:13px;font-weight:700;color:#1d4ed8;"># ${esc(inv.order_number)}</div>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:space-between;margin-bottom:18px;">
+        <div>
+          <div style="font-size:10px;text-transform:uppercase;color:#64748b;font-weight:700;">Tagihan Kepada</div>
+          <div style="font-size:14px;font-weight:700;margin-top:2px;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
+          <div style="font-size:11px;color:#475569;">${esc([inv.customers?.phone, inv.customers?.email].filter(Boolean).join(' · '))}</div>
+        </div>
+        <div style="text-align:right;font-size:11px;line-height:1.6;">
+          <div>Tanggal: <strong>${esc(formatDisplayDate(inv.order_date, 'medium', timezone))}</strong></div>
+          ${raw.due_date ? `<div>Jatuh Tempo: <strong>${esc(formatDisplayDate(raw.due_date, 'medium', timezone))}</strong></div>` : ''}
+          <div>Kanal: <strong>${esc(channel)}</strong></div>
+        </div>
+      </div>
+      <table style="width:100%;border-collapse:collapse;margin-bottom:18px;">
+        <thead><tr style="background:#f8fafc;border-top:1px solid #cbd5e1;border-bottom:1px solid #cbd5e1;font-size:10px;text-transform:uppercase;color:#475569;">
+          <th style="padding:8px 10px;text-align:left;">Item</th>
+          <th style="padding:8px 10px;text-align:right;">Qty</th>
+          <th style="padding:8px 10px;text-align:right;">Harga</th>
+          <th style="padding:8px 10px;text-align:right;">Diskon</th>
+          <th style="padding:8px 10px;text-align:right;">Jumlah</th>
+        </tr></thead>
+        <tbody>${itemRows}</tbody>
+      </table>
+      <div style="display:flex;justify-content:flex-end;">
+        <table style="width:280px;border-collapse:collapse;font-size:12px;">
+          <tr><td style="padding:3px 0;color:#475569;">Subtotal</td><td style="padding:3px 0;text-align:right;font-weight:600;">${esc(formatIDR(Number(inv.subtotal ?? grandTotal)))}</td></tr>
+          ${Number(inv.discount_amount || 0) > 0 ? `<tr><td style="padding:3px 0;color:#e11d48;">Diskon</td><td style="padding:3px 0;text-align:right;color:#e11d48;">-${esc(formatIDR(Number(inv.discount_amount || 0)))}</td></tr>` : ''}
+          ${Number(inv.shipping_cost || 0) > 0 ? `<tr><td style="padding:3px 0;color:#475569;">Ongkos Kirim</td><td style="padding:3px 0;text-align:right;">+${esc(formatIDR(Number(inv.shipping_cost || 0)))}</td></tr>` : ''}
+          ${Number(inv.other_fees || 0) > 0 ? `<tr><td style="padding:3px 0;color:#475569;">Biaya Lainnya</td><td style="padding:3px 0;text-align:right;">+${esc(formatIDR(Number(inv.other_fees || 0)))}</td></tr>` : ''}
+          ${taxSummary.hasTax && showDppRow && primaryDpp > 0 ? `<tr><td style="padding:3px 0;color:#64748b;">DPP${esc(dppLabelSuffix)}</td><td style="padding:3px 0;text-align:right;">${esc(formatIDR(primaryDpp))}</td></tr>` : ''}
+          ${taxRowsHtml}
+          <tr style="border-top:2px solid #0f172a;font-size:14px;font-weight:800;"><td style="padding:8px 0;">Total</td><td style="padding:8px 0;text-align:right;">${esc(formatIDR(grandTotal))}</td></tr>
+          <tr><td style="padding:3px 0;color:#059669;">Terbayar</td><td style="padding:3px 0;text-align:right;color:#059669;">-${esc(formatIDR(normalizedAmountPaid))}</td></tr>
+          <tr style="border-top:1px solid #cbd5e1;font-weight:700;"><td style="padding:6px 0;">Sisa Tagihan</td><td style="padding:6px 0;text-align:right;">${esc(formatIDR(remainingBalance))}</td></tr>
+        </table>
+      </div>
+      ${raw.notes ? `<div style="margin-top:20px;padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:11px;"><strong>Catatan:</strong><br/>${esc(raw.notes)}</div>` : ''}
+    </body></html>`)
+  }
+
+  const handlePrintLabelDirect = () => {
+    const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const metaArr = Array.isArray(raw.meta_data) ? raw.meta_data : []
+    const kurir = metaArr.find((m: any) => m?.key === 'shapeup_kurir_awb')?.value || 'Reguler'
+    const resi = metaArr.find((m: any) => m?.key === 'shapeup_resi_awb')?.value || '-'
+    const itemList = items.map((it: any) => `<li>${esc(it.quantity || 1)}x ${esc(it.name || 'Item')}</li>`).join('')
+    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>Label ${esc(inv.order_number)}</title>
+      <style>@page{size:105mm 148mm;margin:6mm;}body{font-family:Inter,system-ui,sans-serif;color:#0f172a;font-size:11px;margin:0;border:2px solid #0f172a;padding:10px;}</style>
+      </head><body>
+      <div style="display:flex;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:6px;margin-bottom:8px;">
+        <strong>${esc(businessName)}</strong>
+        <span style="font-family:monospace;font-weight:700;">${esc(inv.order_number)}</span>
+      </div>
+      <div style="margin-bottom:8px;">
+        <div style="font-size:9px;text-transform:uppercase;color:#64748b;">Penerima</div>
+        <div style="font-size:13px;font-weight:700;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
+        <div>${esc(inv.customers?.phone || '')}</div>
+      </div>
+      <div style="border-top:1px dashed #94a3b8;border-bottom:1px dashed #94a3b8;padding:6px 0;margin-bottom:8px;">
+        <div>Kurir: <strong>${esc(kurir)}</strong> · Resi: <strong style="font-family:monospace;">${esc(resi)}</strong></div>
+      </div>
+      <div><div style="font-size:9px;text-transform:uppercase;color:#64748b;margin-bottom:4px;">Isi Paket</div>
+        <ul style="margin:0;padding-left:16px;">${itemList || '<li>Item Faktur</li>'}</ul>
+      </div>
+    </body></html>`)
+  }
+
+  return (
                     <div
                       key={`${tl.tax_id || tl.name}-${i}`}
                       className={`flex justify-between ${isWht ? 'text-amber-700' : 'text-blue-700'}`}
@@ -671,7 +1226,142 @@ export function InvoiceDetailPane({
                 const accLabel = p.payment_account?.code
                   ? `(${p.payment_account.code}) ${p.payment_account.name}`
                   : p.payment_method || 'Pembayaran'
-                return (
+                const printHtmlViaIframe = (html: string) => {
+    if (typeof document === 'undefined') return
+    const iframe = document.createElement('iframe')
+    iframe.style.position = 'fixed'
+    iframe.style.right = '0'
+    iframe.style.bottom = '0'
+    iframe.style.width = '0'
+    iframe.style.height = '0'
+    iframe.style.border = '0'
+    document.body.appendChild(iframe)
+    const doc = iframe.contentDocument || iframe.contentWindow?.document
+    if (!doc) {
+      document.body.removeChild(iframe)
+      return
+    }
+    doc.open()
+    doc.write(html)
+    doc.close()
+    setTimeout(() => {
+      iframe.contentWindow?.focus()
+      iframe.contentWindow?.print()
+      setTimeout(() => {
+        if (iframe.parentNode) iframe.parentNode.removeChild(iframe)
+      }, 1000)
+    }, 150)
+  }
+
+  const handlePrintInvoiceDirect = () => {
+    const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const itemRows = (items.length > 0 ? items : [{ name: 'Item Faktur (Data Historis)', quantity: 1, price: Number(inv.subtotal || grandTotal), discount: 0 }])
+      .map((it: any) => {
+        const q = Number(it.quantity || 1)
+        const p = Number(it.price || 0)
+        const d = Number(it.discount || 0) * q
+        const net = Math.max(0, Math.round(p * q) - Math.round(d))
+        return `<tr>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">
+            <div style="font-weight:600;color:#0f172a;">${esc(it.name || 'Item')}</div>
+            ${it.sku ? `<div style="font-size:11px;color:#64748b;font-family:monospace;">${esc(it.sku)}</div>` : ''}
+          </td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${q}</td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${esc(formatIDR(p))}</td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${d > 0 ? '-' + esc(formatIDR(d)) : '—'}</td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:600;">${esc(formatIDR(net))}</td>
+        </tr>`
+      })
+      .join('')
+
+    const taxRowsHtml = taxSummary.taxLines
+      .map(tl => {
+        const isWht = tl.tax_type === 'withholding_tax'
+        const val = isWht ? `-${formatIDR(tl.tax_amount)}` : tl.is_inclusive ? formatIDR(tl.tax_amount) : `+${formatIDR(tl.tax_amount)}`
+        return `<tr><td style="padding:3px 0;color:#475569;">${esc(tl.name)} (${tl.rate}%)${!isWht && tl.is_inclusive ? ' · Inkl.' : ''}</td><td style="padding:3px 0;text-align:right;font-weight:600;">${esc(val)}</td></tr>`
+      })
+      .join('')
+
+    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>${esc(inv.order_number)}</title>
+      <style>@page{size:A4;margin:16mm;}body{font-family:Inter,system-ui,sans-serif;color:#1e293b;font-size:12px;margin:0;}</style>
+      </head><body>
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:14px;margin-bottom:18px;">
+        <div>
+          <div style="font-size:20px;font-weight:800;color:#0f172a;">${esc(businessName)}</div>
+          <div style="font-size:11px;color:#64748b;margin-top:2px;">Status: ${esc(ribbonInfo.label)}</div>
+        </div>
+        <div style="text-align:right;">
+          <div style="font-size:22px;font-weight:800;letter-spacing:0.05em;color:#0f172a;">${esc(raw.custom_title || 'INVOICE')}</div>
+          <div style="font-family:monospace;font-size:13px;font-weight:700;color:#1d4ed8;"># ${esc(inv.order_number)}</div>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:space-between;margin-bottom:18px;">
+        <div>
+          <div style="font-size:10px;text-transform:uppercase;color:#64748b;font-weight:700;">Tagihan Kepada</div>
+          <div style="font-size:14px;font-weight:700;margin-top:2px;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
+          <div style="font-size:11px;color:#475569;">${esc([inv.customers?.phone, inv.customers?.email].filter(Boolean).join(' · '))}</div>
+        </div>
+        <div style="text-align:right;font-size:11px;line-height:1.6;">
+          <div>Tanggal: <strong>${esc(formatDisplayDate(inv.order_date, 'medium', timezone))}</strong></div>
+          ${raw.due_date ? `<div>Jatuh Tempo: <strong>${esc(formatDisplayDate(raw.due_date, 'medium', timezone))}</strong></div>` : ''}
+          <div>Kanal: <strong>${esc(channel)}</strong></div>
+        </div>
+      </div>
+      <table style="width:100%;border-collapse:collapse;margin-bottom:18px;">
+        <thead><tr style="background:#f8fafc;border-top:1px solid #cbd5e1;border-bottom:1px solid #cbd5e1;font-size:10px;text-transform:uppercase;color:#475569;">
+          <th style="padding:8px 10px;text-align:left;">Item</th>
+          <th style="padding:8px 10px;text-align:right;">Qty</th>
+          <th style="padding:8px 10px;text-align:right;">Harga</th>
+          <th style="padding:8px 10px;text-align:right;">Diskon</th>
+          <th style="padding:8px 10px;text-align:right;">Jumlah</th>
+        </tr></thead>
+        <tbody>${itemRows}</tbody>
+      </table>
+      <div style="display:flex;justify-content:flex-end;">
+        <table style="width:280px;border-collapse:collapse;font-size:12px;">
+          <tr><td style="padding:3px 0;color:#475569;">Subtotal</td><td style="padding:3px 0;text-align:right;font-weight:600;">${esc(formatIDR(Number(inv.subtotal ?? grandTotal)))}</td></tr>
+          ${Number(inv.discount_amount || 0) > 0 ? `<tr><td style="padding:3px 0;color:#e11d48;">Diskon</td><td style="padding:3px 0;text-align:right;color:#e11d48;">-${esc(formatIDR(Number(inv.discount_amount || 0)))}</td></tr>` : ''}
+          ${Number(inv.shipping_cost || 0) > 0 ? `<tr><td style="padding:3px 0;color:#475569;">Ongkos Kirim</td><td style="padding:3px 0;text-align:right;">+${esc(formatIDR(Number(inv.shipping_cost || 0)))}</td></tr>` : ''}
+          ${Number(inv.other_fees || 0) > 0 ? `<tr><td style="padding:3px 0;color:#475569;">Biaya Lainnya</td><td style="padding:3px 0;text-align:right;">+${esc(formatIDR(Number(inv.other_fees || 0)))}</td></tr>` : ''}
+          ${taxSummary.hasTax && showDppRow && primaryDpp > 0 ? `<tr><td style="padding:3px 0;color:#64748b;">DPP${esc(dppLabelSuffix)}</td><td style="padding:3px 0;text-align:right;">${esc(formatIDR(primaryDpp))}</td></tr>` : ''}
+          ${taxRowsHtml}
+          <tr style="border-top:2px solid #0f172a;font-size:14px;font-weight:800;"><td style="padding:8px 0;">Total</td><td style="padding:8px 0;text-align:right;">${esc(formatIDR(grandTotal))}</td></tr>
+          <tr><td style="padding:3px 0;color:#059669;">Terbayar</td><td style="padding:3px 0;text-align:right;color:#059669;">-${esc(formatIDR(normalizedAmountPaid))}</td></tr>
+          <tr style="border-top:1px solid #cbd5e1;font-weight:700;"><td style="padding:6px 0;">Sisa Tagihan</td><td style="padding:6px 0;text-align:right;">${esc(formatIDR(remainingBalance))}</td></tr>
+        </table>
+      </div>
+      ${raw.notes ? `<div style="margin-top:20px;padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:11px;"><strong>Catatan:</strong><br/>${esc(raw.notes)}</div>` : ''}
+    </body></html>`)
+  }
+
+  const handlePrintLabelDirect = () => {
+    const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const metaArr = Array.isArray(raw.meta_data) ? raw.meta_data : []
+    const kurir = metaArr.find((m: any) => m?.key === 'shapeup_kurir_awb')?.value || 'Reguler'
+    const resi = metaArr.find((m: any) => m?.key === 'shapeup_resi_awb')?.value || '-'
+    const itemList = items.map((it: any) => `<li>${esc(it.quantity || 1)}x ${esc(it.name || 'Item')}</li>`).join('')
+    printHtmlViaIframe(`<!DOCTYPE html><html><head><title>Label ${esc(inv.order_number)}</title>
+      <style>@page{size:105mm 148mm;margin:6mm;}body{font-family:Inter,system-ui,sans-serif;color:#0f172a;font-size:11px;margin:0;border:2px solid #0f172a;padding:10px;}</style>
+      </head><body>
+      <div style="display:flex;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:6px;margin-bottom:8px;">
+        <strong>${esc(businessName)}</strong>
+        <span style="font-family:monospace;font-weight:700;">${esc(inv.order_number)}</span>
+      </div>
+      <div style="margin-bottom:8px;">
+        <div style="font-size:9px;text-transform:uppercase;color:#64748b;">Penerima</div>
+        <div style="font-size:13px;font-weight:700;">${esc(inv.customers?.name || 'Pelanggan Umum')}</div>
+        <div>${esc(inv.customers?.phone || '')}</div>
+      </div>
+      <div style="border-top:1px dashed #94a3b8;border-bottom:1px dashed #94a3b8;padding:6px 0;margin-bottom:8px;">
+        <div>Kurir: <strong>${esc(kurir)}</strong> · Resi: <strong style="font-family:monospace;">${esc(resi)}</strong></div>
+      </div>
+      <div><div style="font-size:9px;text-transform:uppercase;color:#64748b;margin-bottom:4px;">Isi Paket</div>
+        <ul style="margin:0;padding-left:16px;">${itemList || '<li>Item Faktur</li>'}</ul>
+      </div>
+    </body></html>`)
+  }
+
+  return (
                   <div key={p.id} className="flex justify-between text-emerald-700 text-[11.5px]">
                     <span className="truncate pr-2">
                       ✓ Dibayar {formatDisplayDate(pDate, 'short', timezone)} · {accLabel}
@@ -842,6 +1532,18 @@ export function InvoiceDetailPane({
           })
           await refreshDetail()
         }}
+      />
+
+      {/* Reusable Zoho/Xero Jurnal & Riwayat Modal */}
+      <DocumentLedgerHistoryModal
+        isOpen={showHistoryModal}
+        onClose={() => setShowHistoryModal(false)}
+        documentId={inv.id}
+        documentNumber={inv.order_number}
+        businessId={businessId}
+        timezone={timezone}
+        paymentHistory={paymentHistory}
+        initialTab={historyInitialTab}
       />
     </section>
   )
