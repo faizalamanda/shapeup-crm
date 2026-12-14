@@ -328,6 +328,21 @@ export default function InvoiceDetailPage() {
     }
   }, [searchParams, invoiceId])
 
+  // Auto-trigger print when opened from Zoho Split View PDF/Print dropdown
+  useEffect(() => {
+    const autoprint = searchParams.get('autoprint')
+    if (!autoprint || loading || !invoice) return
+    const timer = setTimeout(() => {
+      if (autoprint === 'invoice') window.print()
+      else if (autoprint === 'label') handlePrintLabelDirectly()
+      if (typeof window !== 'undefined') {
+        window.history.replaceState({}, '', `/orders/invoices/${invoiceId}`)
+      }
+    }, 250)
+    return () => clearTimeout(timer)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, loading, invoice, invoiceId])
+
   // Auto-dismiss success message after 6 seconds
   useEffect(() => {
     if (!successMessage) return

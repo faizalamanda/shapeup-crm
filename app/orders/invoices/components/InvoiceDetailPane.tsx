@@ -64,6 +64,19 @@ export function InvoiceDetailPane({
   const [showRmaModal, setShowRmaModal] = useState(false)
   useModalBackHandler(showRmaModal, () => setShowRmaModal(false))
 
+  // Zoho Toolbar Dropdowns (PDF/Print & More)
+  const [openMenu, setOpenMenu] = useState<'print' | 'more' | null>(null)
+  useEffect(() => {
+    if (!openMenu) return
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target?.closest('[data-zoho-menu="true"]')) return
+      setOpenMenu(null)
+    }
+    document.addEventListener('mousedown', onDown, true)
+    return () => document.removeEventListener('mousedown', onDown, true)
+  }, [openMenu])
+
   const refreshDetail = useCallback(async () => {
     if (!invoice?.id || !businessId) return
     setLoadingPayments(true)
@@ -241,6 +254,14 @@ export function InvoiceDetailPane({
     return <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-rose-50 text-rose-700 border border-rose-200">Belum Bayar</span>
   }
 
+  const ribbonInfo = (() => {
+    if (isCancelled) return { label: 'BATAL', cls: 'bg-rose-600 text-white' }
+    if (isDraft) return { label: 'DRAFT', cls: 'bg-slate-500 text-white' }
+    if (normalizedPayStatus === 'paid') return { label: 'LUNAS', cls: 'bg-emerald-500 text-white' }
+    if (normalizedPayStatus === 'partial') return { label: 'DP DITERIMA', cls: 'bg-blue-600 text-white' }
+    return { label: 'BELUM BAYAR', cls: 'bg-amber-500 text-white' }
+  })()
+
   return (
     <section
       className={`bg-[#f3f4f6] ${
@@ -249,25 +270,57 @@ export function InvoiceDetailPane({
           : 'border border-slate-200 rounded-lg overflow-hidden sticky top-[68px] z-20 min-w-0'
       }`}
     >
-      {/* Zoho-style Sticky Action Toolbar Header */}
-      <div
-        className={`px-4 py-2.5 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 ${
-          inModal ? 'sticky top-0 z-10' : ''
-        }`}
-      >
-        <div className="flex items-center gap-2 min-w-0">
-          {!inModal && (
-            <h2 className="text-sm font-semibold text-slate-900 truncate">{inv.order_number}</h2>
-          )}
-          {payBadge()}
+      {/* Zoho-style Top Title Row */}
+      <div className={`bg-white ${inModal ? 'sticky top-0 z-20' : ''}`}>
+        <div className="px-4 py-2.5 flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[11px] font-medium text-slate-400 truncate">
+              Unit: {businessName}
+            </div>
+            <div className="flex items-center gap-2 mt-0.5">
+              {!inModal && (
+                <h2 className="text-base font-bold text-slate-900 truncate">{inv.order_number}</h2>
+              )}
+              {payBadge()}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0 pt-0.5">
+            <Link
+              href={`/orders/invoices/${inv.id}`}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-blue-600 transition-colors"
+            >
+              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+              </svg>
+              <span>Jurnal &amp; Riwayat</span>
+            </Link>
+            {!inModal && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded hover:bg-slate-100 cursor-pointer"
+                title="Tutup panel"
+                aria-label="Tutup panel"
+              >
+                <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M18 6 6 18" /><path d="m6 6 12 12" />
+                </svg>
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        {/* Zoho-style Segmented Action Toolbar */}
+        <div className="border-y border-slate-200 bg-slate-50/70 flex flex-wrap items-center divide-x divide-slate-200 text-xs">
           {!isCancelled && (
             <Link
               href={`/orders/invoices/${inv.id}/edit`}
-              className={`${btnCls} text-slate-700 bg-white border-slate-200 hover:bg-slate-50`}
+              className="inline-flex items-center gap-1.5 px-3 py-2 font-medium text-slate-700 hover:bg-white hover:text-blue-600 transition-colors"
             >
+              <svg className="w-3.5 h-3.5 text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+              </svg>
               Edit
             </Link>
           )}
@@ -277,7 +330,7 @@ export function InvoiceDetailPane({
               type="button"
               disabled={actionBusy}
               onClick={() => handleStatusTransition('processing')}
-              className={`${btnCls} text-white bg-blue-600 border-blue-600 hover:bg-blue-700`}
+              className="inline-flex items-center gap-1.5 px-3 py-2 font-semibold text-blue-700 hover:bg-white transition-colors cursor-pointer disabled:opacity-50"
             >
               Terbitkan
             </button>
@@ -288,7 +341,7 @@ export function InvoiceDetailPane({
               type="button"
               disabled={actionBusy}
               onClick={() => handleStatusTransition('shipped')}
-              className={`${btnCls} text-white bg-indigo-600 border-indigo-600 hover:bg-indigo-700`}
+              className="inline-flex items-center gap-1.5 px-3 py-2 font-semibold text-indigo-700 hover:bg-white transition-colors cursor-pointer disabled:opacity-50"
             >
               Kirim
             </button>
@@ -299,7 +352,7 @@ export function InvoiceDetailPane({
               type="button"
               disabled={actionBusy}
               onClick={() => handleStatusTransition('completed')}
-              className={`${btnCls} text-white bg-emerald-600 border-emerald-600 hover:bg-emerald-700`}
+              className="inline-flex items-center gap-1.5 px-3 py-2 font-semibold text-emerald-700 hover:bg-white transition-colors cursor-pointer disabled:opacity-50"
             >
               Selesai
             </button>
@@ -310,59 +363,114 @@ export function InvoiceDetailPane({
               type="button"
               disabled={actionBusy}
               onClick={openQuickPay}
-              className={`${btnCls} text-white bg-blue-600 border-blue-600 hover:bg-blue-700`}
+              className="inline-flex items-center gap-1.5 px-3 py-2 font-semibold text-blue-600 hover:bg-white transition-colors cursor-pointer disabled:opacity-50"
             >
+              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <rect width="20" height="14" x="2" y="5" rx="2" /><line x1="2" x2="22" y1="10" y2="10" />
+              </svg>
               Catat Pembayaran
             </button>
           )}
 
-          {canRma && (
+          {/* PDF / Print Dropdown */}
+          <div className="relative" data-zoho-menu="true">
             <button
               type="button"
-              disabled={actionBusy}
-              onClick={() => setShowRmaModal(true)}
-              className={`${btnCls} text-rose-700 bg-rose-50 border-rose-200 hover:bg-rose-100`}
+              onClick={() => setOpenMenu(prev => (prev === 'print' ? null : 'print'))}
+              className="inline-flex items-center gap-1.5 px-3 py-2 font-medium text-slate-700 hover:bg-white hover:text-blue-600 transition-colors cursor-pointer"
             >
-              Retur / RMA
-            </button>
-          )}
-
-          <Link
-            href={`/orders/invoices/${inv.id}`}
-            className={`${btnCls} text-slate-700 bg-white border-slate-200 hover:bg-slate-50`}
-          >
-            Cetak &amp; Jurnal
-          </Link>
-
-          {!isCancelled && (
-            <button
-              type="button"
-              disabled={actionBusy}
-              onClick={() => handleStatusTransition('cancelled')}
-              className={`${btnCls} text-red-600 bg-white border-slate-200 hover:bg-red-50`}
-            >
-              {isDraft ? 'Hapus Draft' : 'Void'}
-            </button>
-          )}
-
-          {!inModal && (
-            <button
-              type="button"
-              onClick={onClose}
-              className="ml-0.5 p-1 text-slate-400 hover:text-slate-700 rounded hover:bg-slate-100 cursor-pointer"
-              title="Tutup panel"
-              aria-label="Tutup panel"
-            >
-              <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M18 6 6 18" /><path d="m6 6 12 12" />
+              <svg className="w-3.5 h-3.5 text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <polyline points="6 9 6 2 18 2 18 9" /><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" /><rect width="12" height="8" x="6" y="14" />
+              </svg>
+              <span>PDF / Print</span>
+              <svg className="w-3 h-3 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="m6 9 6 6 6-6" />
               </svg>
             </button>
-          )}
+
+            {openMenu === 'print' && (
+              <div className="absolute left-0 top-full mt-1 w-52 bg-white border border-slate-200 rounded-lg shadow-lg py-1 z-30">
+                <Link
+                  href={`/orders/invoices/${inv.id}?autoprint=invoice`}
+                  onClick={() => setOpenMenu(null)}
+                  className="block px-3 py-2 text-xs text-slate-700 hover:bg-blue-50 hover:text-blue-700 font-medium"
+                >
+                  Cetak Invoice / Simpan PDF
+                </Link>
+                <Link
+                  href={`/orders/invoices/${inv.id}?autoprint=label`}
+                  onClick={() => setOpenMenu(null)}
+                  className="block px-3 py-2 text-xs text-slate-700 hover:bg-blue-50 hover:text-blue-700 font-medium"
+                >
+                  Cetak Label Pengiriman
+                </Link>
+                <Link
+                  href={`/orders/invoices/${inv.id}`}
+                  onClick={() => setOpenMenu(null)}
+                  className="block px-3 py-2 text-xs text-slate-500 hover:bg-slate-50 border-t border-slate-100"
+                >
+                  Lihat Tampilan Cetak Penuh
+                </Link>
+              </div>
+            )}
+          </div>
+
+          {/* More Actions (⋮) */}
+          <div className="relative" data-zoho-menu="true">
+            <button
+              type="button"
+              onClick={() => setOpenMenu(prev => (prev === 'more' ? null : 'more'))}
+              className="inline-flex items-center justify-center px-2.5 py-2 text-slate-600 hover:bg-white hover:text-slate-900 transition-colors cursor-pointer"
+              title="Menu lainnya"
+              aria-label="Menu lainnya"
+            >
+              <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
+                <circle cx="12" cy="5" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="12" cy="19" r="1.6" />
+              </svg>
+            </button>
+
+            {openMenu === 'more' && (
+              <div className="absolute right-0 top-full mt-1 w-48 bg-white border border-slate-200 rounded-lg shadow-lg py-1 z-30">
+                {canRma && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null)
+                      setShowRmaModal(true)
+                    }}
+                    className="w-full text-left px-3 py-2 text-xs text-rose-700 hover:bg-rose-50 font-medium cursor-pointer"
+                  >
+                    Ajukan Retur / RMA
+                  </button>
+                )}
+                <Link
+                  href={`/orders/invoices/${inv.id}`}
+                  onClick={() => setOpenMenu(null)}
+                  className="block px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 font-medium"
+                >
+                  Lihat Jurnal &amp; Riwayat Stok
+                </Link>
+                {!isCancelled && (
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={() => {
+                      setOpenMenu(null)
+                      handleStatusTransition('cancelled')
+                    }}
+                    className="w-full text-left px-3 py-2 text-xs text-red-600 hover:bg-red-50 font-medium border-t border-slate-100 cursor-pointer"
+                  >
+                    {isDraft ? 'Hapus Draft' : 'Batalkan (Void)'}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
       {/* Scrollable Document Body */}
-      <div className={inModal ? 'p-4 space-y-4' : 'p-4 space-y-4 max-h-[calc(100vh-7.5rem)] overflow-y-auto'}>
+      <div className={inModal ? 'p-4 space-y-4' : 'p-4 space-y-4 max-h-[calc(100vh-8.5rem)] overflow-y-auto'}>
         {actionFeedback && (
           <div
             className={`px-3.5 py-2.5 rounded-md text-xs font-medium border flex items-center justify-between gap-2 ${
@@ -378,10 +486,18 @@ export function InvoiceDetailPane({
           </div>
         )}
 
-        {/* Paper Document Card */}
-        <div className="bg-white border border-slate-200 rounded-lg shadow-xs p-5 space-y-5">
+        {/* Paper Document Card with Zoho Corner Ribbon */}
+        <div className="relative bg-white border border-slate-200 rounded-lg shadow-xs p-5 sm:p-6 space-y-5 overflow-hidden">
+          <div className="pointer-events-none absolute top-0 left-0 w-28 h-28 overflow-hidden z-10">
+            <div
+              className={`absolute top-5 -left-8 w-32 text-center py-0.5 text-[10px] font-bold uppercase tracking-wider shadow-xs -rotate-45 ${ribbonInfo.cls}`}
+            >
+              {ribbonInfo.label}
+            </div>
+          </div>
+
           {/* Header */}
-          <div className="flex flex-wrap justify-between items-start gap-4 pb-4 border-b border-slate-100">
+          <div className="flex flex-wrap justify-between items-start gap-4 pb-4 border-b border-slate-100 pl-8">
             <div>
               <div className="text-[11px] font-medium text-slate-400 uppercase tracking-wider">
                 {raw.custom_title || 'INVOICE'}
