@@ -70,6 +70,10 @@ export function InvoiceDetailPane({
   const [showHistoryModal, setShowHistoryModal] = useState(false)
   const [historyInitialTab, setHistoryInitialTab] = useState<'journal' | 'stock' | 'payments'>('journal')
 
+  // Contextual Status Confirmation Modal (Terbitkan, Kirim, Selesai, Hapus Draft / Void)
+  const [pendingStatusAction, setPendingStatusAction] = useState<InvoiceDocStatus | null>(null)
+  useModalBackHandler(Boolean(pendingStatusAction), () => setPendingStatusAction(null))
+
   // Zoho Toolbar Dropdowns (PDF/Print & More)
   const [openMenu, setOpenMenu] = useState<'print' | 'more' | null>(null)
   useEffect(() => {
@@ -301,11 +305,8 @@ export function InvoiceDetailPane({
   const channel = raw?.source_order?.channel || inv.source_platform || 'Invoice'
   const refNo = raw?.source_order?.reference_no
 
-  const handleStatusTransition = async (nextStatus: InvoiceDocStatus) => {
+  const executeStatusTransition = async (nextStatus: InvoiceDocStatus) => {
     if (actionBusy) return
-    if (nextStatus === 'cancelled' && !confirm('Apakah Anda yakin ingin membatalkan invoice ini? Jurnal pembalikan akan dibuat otomatis.')) {
-      return
-    }
     setActionBusy(true)
     setActionFeedback(null)
     try {
@@ -321,6 +322,7 @@ export function InvoiceDetailPane({
       setDetailData(updated)
       upsertInvoiceInCache(businessId, updated)
       onInvoiceUpdated?.(updated)
+      setPendingStatusAction(null)
       setActionFeedback({
         type: 'ok',
         text:
@@ -334,6 +336,7 @@ export function InvoiceDetailPane({
       })
       refreshDetail()
     } catch (err: any) {
+      setPendingStatusAction(null)
       setActionFeedback({ type: 'err', text: err?.message || 'Gagal memproses aksi.' })
     } finally {
       setActionBusy(false)
@@ -381,20 +384,43 @@ export function InvoiceDetailPane({
     }
   }
 
+  const docStatusLabel = (() => {
+    switch (inv.status) {
+      case 'pending': return 'Draft'
+      case 'processing': return 'Diterbitkan'
+      case 'shipped': return 'Dikirim'
+      case 'completed': return 'Selesai'
+      case 'cancelled': return 'Batal'
+      default: return inv.status
+    }
+  })()
+
+  const docBadge = () => {
+    switch (inv.status) {
+      case 'pending':
+        return <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-slate-100 text-slate-700 border border-slate-200">Dokumen: Draft</span>
+      case 'processing':
+        return <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-blue-50 text-blue-700 border border-blue-200">Dokumen: Diterbitkan</span>
+      case 'shipped':
+        return <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-indigo-50 text-indigo-700 border border-indigo-200">Dokumen: Dikirim</span>
+      case 'completed':
+        return <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-slate-100 text-slate-800 border border-slate-300">Dokumen: Selesai</span>
+      case 'cancelled':
+        return <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-rose-50 text-rose-700 border border-rose-200">Dokumen: Batal</span>
+      default:
+        return <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-slate-50 text-slate-700 border border-slate-200">Dokumen: {inv.status}</span>
+    }
+  }
+
   const payBadge = () => {
-    if (isCancelled) {
-      return <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-rose-50 text-rose-700 border border-rose-200">Batal</span>
-    }
-    if (isDraft) {
-      return <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-amber-50 text-amber-700 border border-amber-200">Draft</span>
-    }
+    if (isCancelled) return null
     if (normalizedPayStatus === 'paid') {
-      return <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-emerald-50 text-emerald-700 border border-emerald-200">Lunas</span>
+      return <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-emerald-50 text-emerald-700 border border-emerald-200">Bayar: Lunas</span>
     }
     if (normalizedPayStatus === 'partial') {
-      return <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-amber-50 text-amber-700 border border-amber-200">Sebagian (DP)</span>
+      return <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-amber-50 text-amber-700 border border-amber-200">Bayar: Sebagian (DP)</span>
     }
-    return <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-rose-50 text-rose-700 border border-rose-200">Belum Bayar</span>
+    return <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-rose-50 text-rose-700 border border-rose-200">Bayar: Belum Bayar</span>
   }
 
   const ribbonInfo = (() => {
@@ -555,10 +581,11 @@ export function InvoiceDetailPane({
             <div className="text-[11px] font-medium text-slate-400 truncate">
               Unit: {businessName}
             </div>
-            <div className="flex items-center gap-2 mt-0.5">
+            <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
               {!inModal && (
-                <h2 className="text-base font-bold text-slate-900 truncate">{inv.order_number}</h2>
+                <h2 className="text-base font-bold text-slate-900 truncate mr-1">{inv.order_number}</h2>
               )}
+              {docBadge()}
               {payBadge()}
             </div>
           </div>
@@ -611,7 +638,7 @@ export function InvoiceDetailPane({
             <button
               type="button"
               disabled={actionBusy}
-              onClick={() => handleStatusTransition('processing')}
+              onClick={() => setPendingStatusAction('processing')}
               className="inline-flex items-center gap-1.5 px-3 py-2 font-semibold text-blue-700 hover:bg-white transition-colors cursor-pointer disabled:opacity-50"
             >
               Terbitkan
@@ -622,7 +649,7 @@ export function InvoiceDetailPane({
             <button
               type="button"
               disabled={actionBusy}
-              onClick={() => handleStatusTransition('shipped')}
+              onClick={() => setPendingStatusAction('shipped')}
               className="inline-flex items-center gap-1.5 px-3 py-2 font-semibold text-indigo-700 hover:bg-white transition-colors cursor-pointer disabled:opacity-50"
             >
               Kirim
@@ -633,7 +660,7 @@ export function InvoiceDetailPane({
             <button
               type="button"
               disabled={actionBusy}
-              onClick={() => handleStatusTransition('completed')}
+              onClick={() => setPendingStatusAction('completed')}
               className="inline-flex items-center gap-1.5 px-3 py-2 font-semibold text-emerald-700 hover:bg-white transition-colors cursor-pointer disabled:opacity-50"
             >
               Selesai
@@ -741,7 +768,7 @@ export function InvoiceDetailPane({
                     disabled={actionBusy}
                     onClick={() => {
                       setOpenMenu(null)
-                      handleStatusTransition('cancelled')
+                      setPendingStatusAction('cancelled')
                     }}
                     className="w-full text-left px-3 py-2 text-xs text-red-600 hover:bg-red-50 font-medium border-t border-slate-100 cursor-pointer"
                   >
@@ -799,6 +826,9 @@ export function InvoiceDetailPane({
                   Jatuh Tempo: <span className="font-medium text-slate-800">{formatDisplayDate(raw.due_date, 'medium', timezone)}</span>
                 </div>
               )}
+              <div className="text-slate-500">
+                Status Dokumen: <span className="font-semibold text-slate-800">{docStatusLabel}</span>
+              </div>
               <div className="text-slate-500">
                 Kanal: <span className="font-medium text-slate-800">{channel}</span>
                 {refNo ? <span className="ml-1.5 text-slate-400">({refNo})</span> : null}
@@ -1545,6 +1575,78 @@ export function InvoiceDetailPane({
         paymentHistory={paymentHistory}
         initialTab={historyInitialTab}
       />
+
+      {/* Contextual SaaS Confirmation Modal (Terbitkan, Kirim, Selesai, Hapus/Void) */}
+      {pendingStatusAction && (() => {
+        const cfg = (() => {
+          switch (pendingStatusAction) {
+            case 'processing':
+              return {
+                title: `Terbitkan Faktur ${inv.order_number}?`,
+                desc: 'Faktur akan resmi diterbitkan ke pelanggan. Sistem otomatis mencatat Piutang Usaha (103000), Pendapatan Penjualan, dan Hutang Pajak (jika ada) ke Buku Besar.',
+                btnLabel: 'Ya, Terbitkan Faktur',
+                btnCls: 'bg-blue-600 hover:bg-blue-700 text-white'
+              }
+            case 'shipped':
+              return {
+                title: `Tandai Dikirim — ${inv.order_number}?`,
+                desc: 'Status dokumen akan berubah menjadi Dikirim. Sistem akan memotong stok fisik gudang (stock moves) dan mencatat jurnal HPP (501000 / 102000) sesuai pengaturan bisnis.',
+                btnLabel: 'Ya, Tandai Dikirim',
+                btnCls: 'bg-indigo-600 hover:bg-indigo-700 text-white'
+              }
+            case 'completed':
+              return {
+                title: `Selesaikan Faktur ${inv.order_number}?`,
+                desc: 'Status dokumen akan ditandai Selesai. Pastikan barang/jasa telah diterima dengan baik oleh pelanggan.',
+                btnLabel: 'Ya, Tandai Selesai',
+                btnCls: 'bg-emerald-600 hover:bg-emerald-700 text-white'
+              }
+            case 'cancelled':
+            default:
+              return {
+                title: isDraft ? `Hapus Draft ${inv.order_number}?` : `Batalkan (Void) Faktur ${inv.order_number}?`,
+                desc: isDraft
+                  ? `Draft faktur senilai ${formatIDR(grandTotal)} akan dibatalkan/dihapus dari daftar aktif.`
+                  : `Faktur senilai ${formatIDR(grandTotal)} akan dibatalkan secara permanen. Sistem otomatis membuat jurnal pembalikan di Buku Besar dan mengembalikan stok fisik gudang.`,
+                btnLabel: isDraft ? 'Ya, Hapus Draft' : 'Ya, Batalkan Faktur',
+                btnCls: 'bg-rose-600 hover:bg-rose-700 text-white'
+              }
+          }
+        })()
+
+        return (
+          <div className="fixed inset-0 z-[1100] bg-black/50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-xl max-w-md w-full p-5 space-y-4 shadow-xl border border-slate-200">
+              <div className="space-y-1.5">
+                <h4 className="text-sm font-bold text-slate-900">{cfg.title}</h4>
+                <p className="text-xs text-slate-600 leading-relaxed">{cfg.desc}</p>
+              </div>
+              <div className="px-3 py-2 rounded-md bg-slate-50 border border-slate-200 flex justify-between text-xs">
+                <span className="text-slate-500">Pelanggan: <strong className="text-slate-800">{inv.customers?.name || 'Pelanggan Umum'}</strong></span>
+                <span className="font-bold text-slate-900 tabular-nums">{formatIDR(grandTotal)}</span>
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() => setPendingStatusAction(null)}
+                  className="px-3 py-2 text-xs font-medium text-slate-600 border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() => executeStatusTransition(pendingStatusAction)}
+                  className={`px-4 py-2 text-xs font-semibold rounded-md cursor-pointer disabled:opacity-50 ${cfg.btnCls}`}
+                >
+                  {actionBusy ? 'Memproses...' : cfg.btnLabel}
+                </button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
     </section>
   )
 }

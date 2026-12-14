@@ -63,23 +63,73 @@ export function DocumentLedgerHistoryModal({
       setLoadingJournal(true)
       setLoadingStock(true)
 
-      const [txRes, stockRes] = await Promise.all([
+      const selectStockCols = `
+        id,
+        created_at,
+        type,
+        qty,
+        bucket,
+        system_stock,
+        reference,
+        variant_id,
+        products (
+          name,
+          sku,
+          product_variants (
+            id,
+            name,
+            sku
+          )
+        )
+      `
+
+      const [txRes, stockRes, rmaRes] = await Promise.all([
         supabase
           .from('transactions')
           .select('id, date, description, journal_lines(id, debit, credit, accounts(code, name))')
           .eq('order_id', documentId)
           .order('date', { ascending: true }),
         supabase
-          .from('stock_moves')
-          .select('id, created_at, move_type, quantity, bucket, status, notes, products(name, sku), product_variants(id, name, sku)')
-          .eq('business_id', businessId)
+          .from('v_stock_moves_ledger')
+          .select(selectStockCols)
           .eq('source_id', documentId)
-          .order('created_at', { ascending: false })
+          .order('created_at', { ascending: false }),
+        Promise.resolve(
+          supabase
+            .from('rma_requests')
+            .select('rma_number')
+            .eq('order_id', documentId)
+            .eq('business_id', businessId)
+        ).catch(() => ({ data: null }))
       ])
 
       if (cancelled) return
       setTransactions(Array.isArray(txRes.data) ? txRes.data : [])
-      setStockMoves(Array.isArray(stockRes.data) ? stockRes.data : [])
+
+      let combinedMoves: any[] = Array.isArray(stockRes.data) ? stockRes.data : []
+      const rmaNumbers = ((rmaRes as any)?.data || [])
+        .map((r: any) => String(r.rma_number || '').trim())
+        .filter(Boolean)
+
+      if (rmaNumbers.length > 0) {
+        const orClauses = rmaNumbers.map((num: string) => `reference.ilike.${num}%`).join(',')
+        const { data: rmaMoves } = await supabase
+          .from('v_stock_moves_ledger')
+          .select(selectStockCols)
+          .eq('business_id', businessId)
+          .or(orClauses)
+          .order('created_at', { ascending: false })
+        if (!cancelled && Array.isArray(rmaMoves) && rmaMoves.length > 0) {
+          const seen = new Set(combinedMoves.map(m => m.id))
+          for (const rm of rmaMoves) {
+            if (!seen.has(rm.id)) combinedMoves.push(rm)
+          }
+          combinedMoves.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+        }
+      }
+
+      if (cancelled) return
+      setStockMoves(combinedMoves)
       setLoadingJournal(false)
       setLoadingStock(false)
     }
@@ -203,35 +253,45 @@ export function DocumentLedgerHistoryModal({
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
-                      <th className="py-2.5 px-4">Waktu</th>
-                      <th className="py-2.5 px-3">Produk / Varian</th>
-                      <th className="py-2.5 px-3">Tipe</th>
-                      <th className="py-2.5 px-3">Lokasi</th>
-                      <th className="py-2.5 px-4 text-right">Qty</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {stockMoves.map(m => {
-                      const prodName = m.products?.name || 'Produk'
-                      const varName = m.product_variants?.name ? ` - ${m.product_variants.name}` : ''
-                      const qty = Number(m.quantity || 0)
-                      return (
-                        <tr key={m.id}>
-                          <td className="py-2.5 px-4 text-slate-500 tabular-nums whitespace-nowrap">
-                            {formatDisplayDate(m.created_at, 'medium', timezone)}
-                          </td>
-                          <td className="py-2.5 px-3 font-medium text-slate-800">{prodName}{varName}</td>
-                          <td className="py-2.5 px-3 text-slate-600 capitalize">{m.move_type || '-'}</td>
-                          <td className="py-2.5 px-3 text-slate-500">{m.bucket || 'main'}</td>
-                          <td className={`py-2.5 px-4 text-right font-semibold tabular-nums ${qty < 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
-                            {qty > 0 ? `+${qty}` : qty}
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
+                        <th className="py-2.5 px-4">Waktu</th>
+                        <th className="py-2.5 px-3">Produk / Varian</th>
+                        <th className="py-2.5 px-3">Tipe</th>
+                        <th className="py-2.5 px-3">Lokasi</th>
+                        <th className="py-2.5 px-3 text-right">Qty</th>
+                        <th className="py-2.5 px-4 text-right">Saldo</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {stockMoves.map(m => {
+                        const prodName = m.products?.name || 'Produk'
+                        const matchedVar = m.variant_id && Array.isArray(m.products?.product_variants)
+                          ? m.products.product_variants.find((v: any) => v.id === m.variant_id)
+                          : null
+                        const varName = matchedVar?.name ? ` - ${matchedVar.name}` : ''
+                        const qty = Number(m.qty || 0)
+                        return (
+                          <tr key={m.id}>
+                            <td className="py-2.5 px-4 text-slate-500 tabular-nums whitespace-nowrap">
+                              {formatDisplayDate(m.created_at, 'medium', timezone)}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="font-medium text-slate-800">{prodName}{varName}</div>
+                              {m.reference && <div className="text-[10.5px] text-slate-400 font-mono">{m.reference}</div>}
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-600 capitalize">{m.type || '-'}</td>
+                            <td className="py-2.5 px-3 text-slate-500">{m.bucket || 'main'}</td>
+                            <td className={`py-2.5 px-3 text-right font-semibold tabular-nums ${qty < 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
+                              {qty > 0 ? `+${qty}` : qty}
+                            </td>
+                            <td className="py-2.5 px-4 text-right text-slate-600 tabular-nums">
+                              {m.system_stock !== undefined && m.system_stock !== null ? m.system_stock : '—'}
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
                 </table>
               </div>
             )}

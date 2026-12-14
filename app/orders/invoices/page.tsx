@@ -368,11 +368,14 @@ export default function InvoicesPage() {
                           {formatIDR(inv.grand_total)}
                         </span>
                       </div>
-                      <div className="flex items-center justify-between gap-2 mt-1">
-                        <span className="text-[11.5px] text-slate-500 font-mono truncate">
+                      <div className="flex items-center justify-between gap-2 mt-1.5">
+                        <span className="text-[11px] text-slate-500 font-mono truncate">
                           {inv.order_number} · {formatDisplayDate(inv.order_date, 'short', timezone)}
                         </span>
-                        {getPaymentStatusBadge(inv.payment_status, inv.status, inv.amount_paid, inv.grand_total)}
+                        <div className="flex items-center gap-1 shrink-0">
+                          {getDocStatusBadge(inv.status)}
+                          {getPaymentStatusBadge(inv.payment_status, inv.status, inv.amount_paid, inv.grand_total)}
+                        </div>
                       </div>
                     </button>
                   )
