@@ -41,6 +41,7 @@ interface ExchangeItemState {
   variantName?: string | null
   quantity: number
   unitPrice: number
+  catalogPrice?: number
   stockQuantity?: number
 }
 
@@ -603,6 +604,7 @@ export default function POSReturnModal({
           variantName: vName,
           quantity: 1,
           unitPrice: price,
+          catalogPrice: price,
           stockQuantity: variant ? variant.stock_quantity : prod.stock_quantity
         }
       ]
@@ -621,6 +623,16 @@ export default function POSReturnModal({
       const next = copy[index].quantity + delta
       if (next <= 0) return prev.filter((_, i) => i !== index)
       copy[index].quantity = next
+      return copy
+    })
+  }
+
+  const updateExchangePrice = (index: number, nextPrice: number) => {
+    const safePrice = Math.max(0, Math.round(Number.isFinite(nextPrice) ? nextPrice : 0))
+    setExchangeBasket((prev) => {
+      const copy = [...prev]
+      if (!copy[index]) return prev
+      copy[index] = { ...copy[index], unitPrice: safePrice }
       return copy
     })
   }
@@ -648,6 +660,19 @@ export default function POSReturnModal({
 
     if (returnMethod === 'apply_other_invoice' && (activeQuote?.refundOut || 0) > 0 && !selectedTargetOrderId) {
       setErrorMsg('Pilih nota piutang lain yang akan dipotong.')
+      return
+    }
+
+    if (
+      activeQuote &&
+      activeQuote.shortfall > 0 &&
+      shortfallMethod === 'cash' &&
+      cashReceived > 0 &&
+      cashReceived < activeQuote.shortfall
+    ) {
+      setErrorMsg(
+        `Uang tunai diterima (${formatIDR(cashReceived)}) kurang dari selisih yang harus dibayar (${formatIDR(activeQuote.shortfall)}).`
+      )
       return
     }
 
@@ -1026,40 +1051,68 @@ export default function POSReturnModal({
                 {/* Basket */}
                 {exchangeBasket.length > 0 && (
                   <div className="bg-slate-50 rounded-xl p-3 divide-y divide-slate-200/60 border border-slate-200">
-                    {exchangeBasket.map((item, idx) => (
-                      <div key={idx} className="py-2 flex items-center justify-between text-xs">
-                        <div>
-                          <div className="font-bold text-slate-800">
-                            {item.name} {item.variantName ? `(${item.variantName})` : ''}
+                    {exchangeBasket.map((item, idx) => {
+                      const matchingReturnLine = returnLines.find(
+                        (l) => l.selectedQty > 0 && l.productId === item.productId
+                      )
+                      const matchedNetUnit =
+                        matchingReturnLine && matchingReturnLine.quantity > 0
+                          ? Math.round(matchingReturnLine.lineNet / matchingReturnLine.quantity)
+                          : null
+
+                      return (
+                        <div key={idx} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                          <div className="space-y-1">
+                            <div className="font-bold text-slate-800">
+                              {item.name} {item.variantName ? `(${item.variantName})` : ''}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
+                              <span>Harga/unit:</span>
+                              <input
+                                type="number"
+                                min={0}
+                                value={item.unitPrice}
+                                onChange={(e) => updateExchangePrice(idx, Number(e.target.value))}
+                                className="w-28 py-0.5 px-2 bg-white border border-slate-300 rounded-lg text-right font-bold text-slate-800 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                              />
+                              {matchedNetUnit !== null && matchedNetUnit !== item.unitPrice && (
+                                <button
+                                  type="button"
+                                  onClick={() => updateExchangePrice(idx, matchedNetUnit)}
+                                  className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-bold border border-indigo-200 hover:bg-indigo-100 transition-colors"
+                                >
+                                  Samakan harga retur ({formatIDR(matchedNetUnit)})
+                                </button>
+                              )}
+                            </div>
                           </div>
-                          <div className="text-[10px] text-slate-500">{formatIDR(item.unitPrice)} / unit</div>
+                          <div className="flex items-center gap-2 self-end sm:self-center">
+                            <button
+                              type="button"
+                              onClick={() => updateExchangeQty(idx, -1)}
+                              className="w-6 h-6 rounded bg-white border border-slate-300 font-black text-slate-600 hover:bg-slate-100"
+                            >
+                              -
+                            </button>
+                            <span className="font-black w-6 text-center">{item.quantity}</span>
+                            <button
+                              type="button"
+                              onClick={() => updateExchangeQty(idx, 1)}
+                              className="w-6 h-6 rounded bg-white border border-slate-300 font-black text-slate-600 hover:bg-slate-100"
+                            >
+                              +
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => removeExchangeItem(idx)}
+                              className="text-rose-500 hover:text-rose-700 ml-2 font-bold text-xs"
+                            >
+                              ✕
+                            </button>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => updateExchangeQty(idx, -1)}
-                            className="w-6 h-6 rounded bg-white border border-slate-300 font-black text-slate-600 hover:bg-slate-100"
-                          >
-                            -
-                          </button>
-                          <span className="font-black w-6 text-center">{item.quantity}</span>
-                          <button
-                            type="button"
-                            onClick={() => updateExchangeQty(idx, 1)}
-                            className="w-6 h-6 rounded bg-white border border-slate-300 font-black text-slate-600 hover:bg-slate-100"
-                          >
-                            +
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => removeExchangeItem(idx)}
-                            className="text-rose-500 hover:text-rose-700 ml-2 font-bold text-xs"
-                          >
-                            ✕
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                      )
+                    })}
                   </div>
                 )}
 
@@ -1185,6 +1238,17 @@ export default function POSReturnModal({
                 </div>
 
                 {/* Settlement Identity Action */}
+                {activeQuote.dueBefore > 0 && (
+                  <div className="bg-amber-500/15 border border-amber-400/30 rounded-xl px-3.5 py-2.5 flex items-center justify-between text-xs">
+                    <span className="text-amber-200 font-semibold">
+                      Termasuk Sisa Tagihan Nota Sebelumnya (Belum Lunas):
+                    </span>
+                    <span className="font-black text-amber-300 tabular-nums">
+                      +{formatIDR(activeQuote.dueBefore)}
+                    </span>
+                  </div>
+                )}
+
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-1">
                   <div>
                     <span className="text-xs text-indigo-200 block">
@@ -1331,6 +1395,11 @@ export default function POSReturnModal({
                           Kembalian: {formatIDR(cashReceived - activeQuote.shortfall)}
                         </span>
                       )}
+                      {cashReceived > 0 && cashReceived < activeQuote.shortfall && (
+                        <span className="text-rose-400 font-bold text-[11px]">
+                          Kurang: {formatIDR(activeQuote.shortfall - cashReceived)}
+                        </span>
+                      )}
                     </div>
                   </div>
                 )}
@@ -1412,7 +1481,11 @@ export default function POSReturnModal({
                   submitting ||
                   !activeQuote ||
                   activeReturnItems.length === 0 ||
-                  (returnMethod === 'apply_other_invoice' && (activeQuote?.refundOut || 0) > 0 && !selectedTargetOrderId)
+                  (returnMethod === 'apply_other_invoice' && (activeQuote?.refundOut || 0) > 0 && !selectedTargetOrderId) ||
+                  (activeQuote.shortfall > 0 &&
+                    shortfallMethod === 'cash' &&
+                    cashReceived > 0 &&
+                    cashReceived < activeQuote.shortfall)
                 }
                 className="flex-2 py-3.5 px-6 rounded-xl bg-slate-900 text-white font-bold text-xs shadow-lg hover:bg-slate-800 transition-all disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >

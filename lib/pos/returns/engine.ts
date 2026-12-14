@@ -44,6 +44,8 @@ export interface ParsedOrderLine {
   quantity: number
   /** Net value of the line after item-level discount, before global discount proration. */
   lineNet: number
+  /** Gross value of the line before item-level discount (used to avoid double-deducting item discounts). */
+  lineGross: number
   unitCost: number
   isCustom: boolean
   isReplacement: boolean
@@ -106,6 +108,11 @@ export function parseOrderLines(order: { items_json?: unknown; raw_source_data?:
       totalRaw !== undefined && totalRaw !== null && totalRaw !== '' && Number.isFinite(Number(totalRaw))
         ? num(totalRaw)
         : price * qty
+    const subtotalRaw = item?.subtotal
+    const lineGross =
+      subtotalRaw !== undefined && subtotalRaw !== null && subtotalRaw !== '' && Number.isFinite(Number(subtotalRaw))
+        ? num(subtotalRaw)
+        : Math.max(lineNet, price * qty)
 
     const productId = isUuid(item?.product_id) ? item.product_id : (isUuid(item?.id) ? item.id : null)
     const variantId = isUuid(item?.variant_id) ? item.variant_id : (isUuid(item?.variation_id) ? item.variation_id : null)
@@ -118,6 +125,7 @@ export function parseOrderLines(order: { items_json?: unknown; raw_source_data?:
       variantName: item?.variant_name ? String(item.variant_name) : null,
       quantity: qty,
       lineNet,
+      lineGross,
       unitCost: num(item?.cost_price ?? item?.costPrice),
       isCustom: String(item?.id || '').startsWith('custom-') || !productId,
       isReplacement
@@ -166,13 +174,19 @@ export function computeReturnableLines(
   const sumOriginalNet = originalLines.reduce((s, l) => s + l.lineNet, 0)
 
   // Order-level global discount calculation:
-  // If the order has an explicit discount_amount > 0, prorate it across lines.
-  // NEVER use mutated grand_total to invent an artificial discount on already-refunded orders!
+  // `orders.discount_amount` stores the combined total of item-level + global discounts,
+  // while `lineNet` (`item.total`) has already had item-level discounts deducted.
+  // Subtract already-deducted item discounts first so item discounts are never applied twice.
   const orderDiscount = num((order as any)?.discount_amount ?? (order as any)?.discount_total)
+  const alreadyDeductedItemDiscount = originalLines.reduce(
+    (s, l) => s + Math.max(0, l.lineGross - l.lineNet),
+    0
+  )
+  const unallocatedGlobalDiscount = Math.max(0, orderDiscount - alreadyDeductedItemDiscount)
   let ratio = 1
-  if (orderDiscount > 0 && sumOriginalNet > 0) {
-    ratio = Math.min(1, Math.max(0, (sumOriginalNet - orderDiscount) / sumOriginalNet))
-  } else if (!parsed.hasLegacyMarkers && sumOriginalNet > 0) {
+  if (unallocatedGlobalDiscount > 0 && sumOriginalNet > 0) {
+    ratio = Math.min(1, Math.max(0, (sumOriginalNet - unallocatedGlobalDiscount) / sumOriginalNet))
+  } else if (orderDiscount === 0 && !parsed.hasLegacyMarkers && sumOriginalNet > 0) {
     const returnedTotal = num(order.returned_total)
     const exchangedTotal = num(order.exchanged_in_total)
     // Only adjust if order has explicit return tracking columns and actually had a coupon/discount initially

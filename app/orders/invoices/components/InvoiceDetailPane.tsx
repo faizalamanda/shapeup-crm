@@ -1,11 +1,13 @@
 "use client"
 
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { extractOrderTaxSummary } from '@/lib/taxEngine'
-import { formatDisplayDate } from '@/lib/timeUtils'
-import { formatIDR, InvoiceRecord } from '../lib/invoiceTypes'
-import { setCachedInvoiceDetail } from '../lib/invoiceCache'
+import { formatDisplayDate, getLocalDateString } from '@/lib/timeUtils'
+import { CreateRmaModal } from '@/components/rma/CreateRmaModal'
+import { useModalBackHandler } from '@/hooks/useModalBackHandler'
+import { COAAccount, formatIDR, InvoiceDocStatus, InvoiceRecord } from '../lib/invoiceTypes'
+import { setCachedInvoiceDetail, upsertInvoiceInCache } from '../lib/invoiceCache'
 
 interface InvoiceDetailPaneProps {
   invoice: InvoiceRecord
@@ -28,6 +30,9 @@ type PaymentRow = {
   is_voided?: boolean
 }
 
+const btnCls =
+  'px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
+
 export function InvoiceDetailPane({
   invoice,
   businessId,
@@ -39,38 +44,56 @@ export function InvoiceDetailPane({
 }: InvoiceDetailPaneProps) {
   const [detailData, setDetailData] = useState<InvoiceRecord | null>(null)
   const [payments, setPayments] = useState<PaymentRow[]>([])
+  const [paymentAccounts, setPaymentAccounts] = useState<COAAccount[]>([])
+  const [storeCreditBalance, setStoreCreditBalance] = useState<number>(0)
+  const [storeCreditAccountId, setStoreCreditAccountId] = useState<string | null>(null)
   const [loadingPayments, setLoadingPayments] = useState(false)
+  const [actionBusy, setActionBusy] = useState(false)
+  const [actionFeedback, setActionFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
+
+  // Quick Payment Modal
+  const [showPayModal, setShowPayModal] = useState(false)
+  const [payAccountId, setPayAccountId] = useState('')
+  const [payAmount, setPayAmount] = useState<number>(0)
+  const [payDate, setPayDate] = useState<string>(() => getLocalDateString(new Date(), timezone))
+  const [payNotes, setPayNotes] = useState('')
+  const [paySubmitting, setPaySubmitting] = useState(false)
+  useModalBackHandler(showPayModal, () => setShowPayModal(false))
+
+  // RMA Modal
+  const [showRmaModal, setShowRmaModal] = useState(false)
+  useModalBackHandler(showRmaModal, () => setShowRmaModal(false))
+
+  const refreshDetail = useCallback(async () => {
+    if (!invoice?.id || !businessId) return
+    setLoadingPayments(true)
+    try {
+      const r = await fetch(`/api/orders/invoices/${invoice.id}?business_id=${encodeURIComponent(businessId)}`)
+      const json = await r.json().catch(() => null)
+      if (json?.success && json.invoice) {
+        setDetailData(json.invoice)
+        setCachedInvoiceDetail(businessId, json.invoice)
+        onInvoiceUpdated?.(json.invoice)
+        setPayments(Array.isArray(json.invoice.payments) ? json.invoice.payments : [])
+        setStoreCreditBalance(Math.max(0, Number(json.invoice.customer_store_credit_balance || 0)))
+        setStoreCreditAccountId(json.invoice.store_credit_account_id || null)
+        if (Array.isArray(json.payment_accounts)) {
+          setPaymentAccounts(json.payment_accounts)
+        }
+      }
+    } catch {
+      /* graceful fallback to list row */
+    } finally {
+      setLoadingPayments(false)
+    }
+  }, [invoice?.id, businessId, onInvoiceUpdated])
 
   useEffect(() => {
     setDetailData(null)
     setPayments([])
-    if (!invoice?.id || !businessId) return
-
-    let cancelled = false
-    setLoadingPayments(true)
-    fetch(`/api/orders/invoices/${invoice.id}?business_id=${encodeURIComponent(businessId)}`)
-      .then(r => r.json())
-      .then(json => {
-        if (cancelled) return
-        if (json?.success && json.invoice) {
-          setDetailData(json.invoice)
-          setCachedInvoiceDetail(businessId, json.invoice)
-          onInvoiceUpdated?.(json.invoice)
-          const activePays = Array.isArray(json.invoice.payments) ? json.invoice.payments : []
-          setPayments(activePays)
-        }
-      })
-      .catch(() => {
-        /* graceful fallback to list row */
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingPayments(false)
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [invoice?.id, businessId, onInvoiceUpdated])
+    setActionFeedback(null)
+    refreshDetail()
+  }, [refreshDetail])
 
   const inv = detailData || invoice
   const raw = (inv.raw_source_data || {}) as Record<string, any>
@@ -92,6 +115,11 @@ export function InvoiceDetailPane({
       ? grandTotal
       : Number(inv.amount_paid || 0)
   const remainingBalance = Math.max(0, grandTotal - normalizedAmountPaid)
+
+  const isDraft = inv.status === 'pending'
+  const isCancelled = inv.status === 'cancelled'
+  const canPay = !isDraft && !isCancelled && normalizedPayStatus !== 'paid' && remainingBalance > 0
+  const canRma = ['processing', 'shipped', 'completed'].includes(inv.status)
 
   const taxSummary = useMemo(() => extractOrderTaxSummary(inv), [inv])
   const customRatioLine = useMemo(
@@ -117,11 +145,91 @@ export function InvoiceDetailPane({
   const channel = raw?.source_order?.channel || inv.source_platform || 'Invoice'
   const refNo = raw?.source_order?.reference_no
 
+  const handleStatusTransition = async (nextStatus: InvoiceDocStatus) => {
+    if (actionBusy) return
+    if (nextStatus === 'cancelled' && !confirm('Apakah Anda yakin ingin membatalkan invoice ini? Jurnal pembalikan akan dibuat otomatis.')) {
+      return
+    }
+    setActionBusy(true)
+    setActionFeedback(null)
+    try {
+      const res = await fetch(`/api/orders/invoices/${inv.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus })
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(json?.error || 'Gagal memperbarui status invoice')
+
+      const updated: InvoiceRecord = { ...inv, ...(json.order || json.invoice || {}), status: nextStatus }
+      setDetailData(updated)
+      upsertInvoiceInCache(businessId, updated)
+      onInvoiceUpdated?.(updated)
+      setActionFeedback({
+        type: 'ok',
+        text:
+          nextStatus === 'processing'
+            ? 'Faktur diterbitkan & piutang dicatat.'
+            : nextStatus === 'shipped'
+              ? 'Status diperbarui menjadi Dikirim.'
+              : nextStatus === 'completed'
+                ? 'Faktur ditandai Selesai.'
+                : 'Faktur berhasil dibatalkan.'
+      })
+      refreshDetail()
+    } catch (err: any) {
+      setActionFeedback({ type: 'err', text: err?.message || 'Gagal memproses aksi.' })
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const openQuickPay = () => {
+    const defaultAcc = paymentAccounts[0]
+    setPayAccountId(defaultAcc?.id || (storeCreditBalance > 0 ? (storeCreditAccountId || 'store_credit') : ''))
+    setPayAmount(remainingBalance)
+    setPayDate(getLocalDateString(new Date(), timezone))
+    setPayNotes('')
+    setShowPayModal(true)
+  }
+
+  const handleQuickPaySubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (paySubmitting || payAmount <= 0) return
+    setPaySubmitting(true)
+    setActionFeedback(null)
+    try {
+      const scId = storeCreditAccountId || 'store_credit'
+      const isSc = payAccountId === scId || payAccountId === 'store_credit'
+      const matchedAcc = paymentAccounts.find(a => a.id === payAccountId)
+      const res = await fetch(`/api/orders/invoices/${inv.id}/payment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          amount: Math.min(remainingBalance, Math.round(payAmount)),
+          payment_method: isSc ? 'Saldo Kredit Pelanggan' : (matchedAcc?.name || 'Bank Transfer'),
+          payment_method_account_id: isSc ? storeCreditAccountId : (matchedAcc?.id || null),
+          payment_date: payDate,
+          notes: payNotes.trim() || null
+        })
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(json?.error || 'Gagal mencatat pembayaran')
+      setShowPayModal(false)
+      setActionFeedback({ type: 'ok', text: 'Pembayaran berhasil dicatat ke Buku Besar.' })
+      await refreshDetail()
+    } catch (err: any) {
+      setActionFeedback({ type: 'err', text: err?.message || 'Gagal mencatat pembayaran.' })
+    } finally {
+      setPaySubmitting(false)
+    }
+  }
+
   const payBadge = () => {
-    if (inv.status === 'cancelled') {
+    if (isCancelled) {
       return <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-rose-50 text-rose-700 border border-rose-200">Batal</span>
     }
-    if (inv.status === 'pending') {
+    if (isDraft) {
       return <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-amber-50 text-amber-700 border border-amber-200">Draft</span>
     }
     if (normalizedPayStatus === 'paid') {
@@ -141,7 +249,7 @@ export function InvoiceDetailPane({
           : 'border border-slate-200 rounded-lg overflow-hidden sticky top-[68px] z-20 min-w-0'
       }`}
     >
-      {/* Zoho-style Sticky Action Toolbar */}
+      {/* Zoho-style Sticky Action Toolbar Header */}
       <div
         className={`px-4 py-2.5 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 ${
           inModal ? 'sticky top-0 z-10' : ''
@@ -154,26 +262,94 @@ export function InvoiceDetailPane({
           {payBadge()}
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <Link
-            href={`/orders/invoices/${inv.id}`}
-            className="px-2.5 py-1.5 text-xs font-semibold rounded-md bg-blue-600 hover:bg-blue-700 text-white transition-colors"
-          >
-            Detail, Bayar & Cetak
-          </Link>
-          {inv.status !== 'cancelled' && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {!isCancelled && (
             <Link
               href={`/orders/invoices/${inv.id}/edit`}
-              className="px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition-colors"
+              className={`${btnCls} text-slate-700 bg-white border-slate-200 hover:bg-slate-50`}
             >
               Edit
             </Link>
           )}
+
+          {isDraft && (
+            <button
+              type="button"
+              disabled={actionBusy}
+              onClick={() => handleStatusTransition('processing')}
+              className={`${btnCls} text-white bg-blue-600 border-blue-600 hover:bg-blue-700`}
+            >
+              Terbitkan
+            </button>
+          )}
+
+          {inv.status === 'processing' && (
+            <button
+              type="button"
+              disabled={actionBusy}
+              onClick={() => handleStatusTransition('shipped')}
+              className={`${btnCls} text-white bg-indigo-600 border-indigo-600 hover:bg-indigo-700`}
+            >
+              Kirim
+            </button>
+          )}
+
+          {inv.status === 'shipped' && (
+            <button
+              type="button"
+              disabled={actionBusy}
+              onClick={() => handleStatusTransition('completed')}
+              className={`${btnCls} text-white bg-emerald-600 border-emerald-600 hover:bg-emerald-700`}
+            >
+              Selesai
+            </button>
+          )}
+
+          {canPay && (
+            <button
+              type="button"
+              disabled={actionBusy}
+              onClick={openQuickPay}
+              className={`${btnCls} text-white bg-blue-600 border-blue-600 hover:bg-blue-700`}
+            >
+              Catat Pembayaran
+            </button>
+          )}
+
+          {canRma && (
+            <button
+              type="button"
+              disabled={actionBusy}
+              onClick={() => setShowRmaModal(true)}
+              className={`${btnCls} text-rose-700 bg-rose-50 border-rose-200 hover:bg-rose-100`}
+            >
+              Retur / RMA
+            </button>
+          )}
+
+          <Link
+            href={`/orders/invoices/${inv.id}`}
+            className={`${btnCls} text-slate-700 bg-white border-slate-200 hover:bg-slate-50`}
+          >
+            Cetak &amp; Jurnal
+          </Link>
+
+          {!isCancelled && (
+            <button
+              type="button"
+              disabled={actionBusy}
+              onClick={() => handleStatusTransition('cancelled')}
+              className={`${btnCls} text-red-600 bg-white border-slate-200 hover:bg-red-50`}
+            >
+              {isDraft ? 'Hapus Draft' : 'Void'}
+            </button>
+          )}
+
           {!inModal && (
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 text-slate-400 hover:text-slate-700 rounded-md hover:bg-slate-100 cursor-pointer"
+              className="ml-0.5 p-1 text-slate-400 hover:text-slate-700 rounded hover:bg-slate-100 cursor-pointer"
               title="Tutup panel"
               aria-label="Tutup panel"
             >
@@ -187,6 +363,21 @@ export function InvoiceDetailPane({
 
       {/* Scrollable Document Body */}
       <div className={inModal ? 'p-4 space-y-4' : 'p-4 space-y-4 max-h-[calc(100vh-7.5rem)] overflow-y-auto'}>
+        {actionFeedback && (
+          <div
+            className={`px-3.5 py-2.5 rounded-md text-xs font-medium border flex items-center justify-between gap-2 ${
+              actionFeedback.type === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-rose-50 border-rose-200 text-rose-700'
+            }`}
+          >
+            <span>{actionFeedback.text}</span>
+            <button type="button" onClick={() => setActionFeedback(null)} className="text-[11px] opacity-70 hover:opacity-100 cursor-pointer">
+              ✕
+            </button>
+          </div>
+        )}
+
         {/* Paper Document Card */}
         <div className="bg-white border border-slate-200 rounded-lg shadow-xs p-5 space-y-5">
           {/* Header */}
@@ -359,7 +550,6 @@ export function InvoiceDetailPane({
                 <span className="tabular-nums">{formatIDR(grandTotal)}</span>
               </div>
 
-              {/* Odoo-style inline payment lines */}
               {payments.map(p => {
                 const pDate = p.date || p.created_at || inv.order_date
                 const accLabel = p.payment_account?.code
@@ -395,13 +585,16 @@ export function InvoiceDetailPane({
         {/* Zoho-style Payment History Card */}
         <div className="bg-white border border-slate-200 rounded-lg shadow-xs overflow-hidden">
           <div className="px-4 py-2.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
-            <h3 className="text-xs font-semibold text-slate-700">Riwayat Pembayaran</h3>
-            <Link
-              href={`/orders/invoices/${inv.id}`}
-              className="text-[11px] font-semibold text-blue-600 hover:underline"
-            >
-              + Catat / Kelola Pembayaran
-            </Link>
+            <h3 className="text-xs font-semibold text-slate-700">Daftar Pembayaran</h3>
+            {canPay && (
+              <button
+                type="button"
+                onClick={openQuickPay}
+                className="text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer"
+              >
+                + Catat Pembayaran
+              </button>
+            )}
           </div>
           {loadingPayments && payments.length === 0 ? (
             <div className="p-4 text-xs text-slate-400 text-center">Memuat riwayat pembayaran...</div>
@@ -431,7 +624,109 @@ export function InvoiceDetailPane({
           )}
         </div>
       </div>
+
+      {/* Quick Payment Modal (z-[1100] above FullScreenModal) */}
+      {showPayModal && (
+        <div className="fixed inset-0 z-[1100] bg-black/50 flex items-center justify-center p-4">
+          <form onSubmit={handleQuickPaySubmit} className="bg-white rounded-xl max-w-md w-full p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">Catat Pembayaran {inv.order_number}</h4>
+                <p className="text-xs text-slate-500">Sisa tagihan: {formatIDR(remainingBalance)}</p>
+              </div>
+              <button type="button" onClick={() => setShowPayModal(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+                ✕
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Akun Kas / Bank</label>
+                <select
+                  value={payAccountId}
+                  onChange={e => setPayAccountId(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-md bg-white text-slate-800"
+                >
+                  {paymentAccounts.map(acc => (
+                    <option key={acc.id} value={acc.id}>({acc.code}) {acc.name}</option>
+                  ))}
+                  {storeCreditBalance > 0 && (
+                    <option value={storeCreditAccountId || 'store_credit'}>
+                      [202000] Saldo Kredit Pelanggan (Tersedia: {formatIDR(storeCreditBalance)})
+                    </option>
+                  )}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-600 mb-1">Nominal (Rp)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={remainingBalance}
+                    value={payAmount || ''}
+                    onChange={e => setPayAmount(Math.max(0, Number(e.target.value)))}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-md text-right tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-600 mb-1">Tanggal Bayar</label>
+                  <input
+                    type="date"
+                    value={payDate}
+                    onChange={e => setPayDate(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-md"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Catatan (Opsional)</label>
+                <input
+                  type="text"
+                  placeholder="Referensi transfer / keterangan..."
+                  value={payNotes}
+                  onChange={e => setPayNotes(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-md"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowPayModal(false)}
+                className="px-3 py-2 text-xs font-medium text-slate-600 border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={paySubmitting || payAmount <= 0}
+                className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md disabled:opacity-50 cursor-pointer"
+              >
+                {paySubmitting ? 'Menyimpan...' : 'Simpan Pembayaran'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* RMA & Credit Memo Modal */}
+      <CreateRmaModal
+        isOpen={showRmaModal}
+        onClose={() => setShowRmaModal(false)}
+        order={inv}
+        defaultExpressMode={true}
+        onSuccess={async (res) => {
+          setActionFeedback({
+            type: 'ok',
+            text: res?.message || 'Retur / Nota Kredit berhasil diproses dan saldo faktur diperbarui.'
+          })
+          await refreshDetail()
+        }}
+      />
     </section>
   )
 }
-
