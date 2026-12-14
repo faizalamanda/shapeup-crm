@@ -208,8 +208,6 @@ export function InvoiceDetailPane({
           ${taxSummary.hasTax && showDppRow && primaryDpp > 0 ? `<tr><td style="padding:5px 0;color:#64748b;">DPP${esc(dppLabelSuffix)}</td><td style="padding:5px 0;text-align:right;font-weight:600;">${esc(formatIDR(primaryDpp))}</td></tr>` : ''}
           ${taxRowsHtml}
           <tr style="border-top:2px solid #0f172a;font-size:15px;font-weight:900;"><td style="padding:10px 0;">Total Tagihan</td><td style="padding:10px 0;text-align:right;">${esc(formatIDR(grandTotal))}</td></tr>
-          ${normalizedAmountPaid > 0 ? `<tr><td style="padding:4px 0;color:#059669;font-weight:600;">Telah Dibayar</td><td style="padding:4px 0;text-align:right;color:#059669;font-weight:700;">-${esc(formatIDR(normalizedAmountPaid))}</td></tr>` : ''}
-          <tr style="border-top:1px solid #cbd5e1;font-weight:800;color:${remainingBalance > 0 ? '#be123c' : '#059669'};"><td style="padding:8px 0;">Sisa Tagihan</td><td style="padding:8px 0;text-align:right;">${esc(formatIDR(remainingBalance))}</td></tr>
         </table>
       </div>
 
@@ -686,8 +684,6 @@ export function InvoiceDetailPane({
           ${taxSummary.hasTax && showDppRow && primaryDpp > 0 ? `<tr><td style="padding:5px 0;color:#64748b;">DPP${esc(dppLabelSuffix)}</td><td style="padding:5px 0;text-align:right;font-weight:600;">${esc(formatIDR(primaryDpp))}</td></tr>` : ''}
           ${taxRowsHtml}
           <tr style="border-top:2px solid #0f172a;font-size:15px;font-weight:900;"><td style="padding:10px 0;">Total Tagihan</td><td style="padding:10px 0;text-align:right;">${esc(formatIDR(grandTotal))}</td></tr>
-          ${normalizedAmountPaid > 0 ? `<tr><td style="padding:4px 0;color:#059669;font-weight:600;">Telah Dibayar</td><td style="padding:4px 0;text-align:right;color:#059669;font-weight:700;">-${esc(formatIDR(normalizedAmountPaid))}</td></tr>` : ''}
-          <tr style="border-top:1px solid #cbd5e1;font-weight:800;color:${remainingBalance > 0 ? '#be123c' : '#059669'};"><td style="padding:8px 0;">Sisa Tagihan</td><td style="padding:8px 0;text-align:right;">${esc(formatIDR(remainingBalance))}</td></tr>
         </table>
       </div>
 
@@ -1274,8 +1270,6 @@ export function InvoiceDetailPane({
           ${taxSummary.hasTax && showDppRow && primaryDpp > 0 ? `<tr><td style="padding:5px 0;color:#64748b;">DPP${esc(dppLabelSuffix)}</td><td style="padding:5px 0;text-align:right;font-weight:600;">${esc(formatIDR(primaryDpp))}</td></tr>` : ''}
           ${taxRowsHtml}
           <tr style="border-top:2px solid #0f172a;font-size:15px;font-weight:900;"><td style="padding:10px 0;">Total Tagihan</td><td style="padding:10px 0;text-align:right;">${esc(formatIDR(grandTotal))}</td></tr>
-          ${normalizedAmountPaid > 0 ? `<tr><td style="padding:4px 0;color:#059669;font-weight:600;">Telah Dibayar</td><td style="padding:4px 0;text-align:right;color:#059669;font-weight:700;">-${esc(formatIDR(normalizedAmountPaid))}</td></tr>` : ''}
-          <tr style="border-top:1px solid #cbd5e1;font-weight:800;color:${remainingBalance > 0 ? '#be123c' : '#059669'};"><td style="padding:8px 0;">Sisa Tagihan</td><td style="padding:8px 0;text-align:right;">${esc(formatIDR(remainingBalance))}</td></tr>
         </table>
       </div>
 
@@ -1606,8 +1600,6 @@ export function InvoiceDetailPane({
           ${taxSummary.hasTax && showDppRow && primaryDpp > 0 ? `<tr><td style="padding:5px 0;color:#64748b;">DPP${esc(dppLabelSuffix)}</td><td style="padding:5px 0;text-align:right;font-weight:600;">${esc(formatIDR(primaryDpp))}</td></tr>` : ''}
           ${taxRowsHtml}
           <tr style="border-top:2px solid #0f172a;font-size:15px;font-weight:900;"><td style="padding:10px 0;">Total Tagihan</td><td style="padding:10px 0;text-align:right;">${esc(formatIDR(grandTotal))}</td></tr>
-          ${normalizedAmountPaid > 0 ? `<tr><td style="padding:4px 0;color:#059669;font-weight:600;">Telah Dibayar</td><td style="padding:4px 0;text-align:right;color:#059669;font-weight:700;">-${esc(formatIDR(normalizedAmountPaid))}</td></tr>` : ''}
-          <tr style="border-top:1px solid #cbd5e1;font-weight:800;color:${remainingBalance > 0 ? '#be123c' : '#059669'};"><td style="padding:8px 0;">Sisa Tagihan</td><td style="padding:8px 0;text-align:right;">${esc(formatIDR(remainingBalance))}</td></tr>
         </table>
       </div>
 
@@ -1893,8 +1885,6 @@ export function InvoiceDetailPane({
           ${taxSummary.hasTax && showDppRow && primaryDpp > 0 ? `<tr><td style="padding:5px 0;color:#64748b;">DPP${esc(dppLabelSuffix)}</td><td style="padding:5px 0;text-align:right;font-weight:600;">${esc(formatIDR(primaryDpp))}</td></tr>` : ''}
           ${taxRowsHtml}
           <tr style="border-top:2px solid #0f172a;font-size:15px;font-weight:900;"><td style="padding:10px 0;">Total Tagihan</td><td style="padding:10px 0;text-align:right;">${esc(formatIDR(grandTotal))}</td></tr>
-          ${normalizedAmountPaid > 0 ? `<tr><td style="padding:4px 0;color:#059669;font-weight:600;">Telah Dibayar</td><td style="padding:4px 0;text-align:right;color:#059669;font-weight:700;">-${esc(formatIDR(normalizedAmountPaid))}</td></tr>` : ''}
-          <tr style="border-top:1px solid #cbd5e1;font-weight:800;color:${remainingBalance > 0 ? '#be123c' : '#059669'};"><td style="padding:8px 0;">Sisa Tagihan</td><td style="padding:8px 0;text-align:right;">${esc(formatIDR(remainingBalance))}</td></tr>
         </table>
       </div>
 
