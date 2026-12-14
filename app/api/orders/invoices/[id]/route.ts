@@ -297,7 +297,8 @@ export async function PUT(
 
       // 2. Delegate Reversal to unified orderLedger service
       // This automatically restores stock safely via stock_moves and reverses financial journals
-      await syncOrderToLedger(id, supabaseAdmin, cancelledOrder)
+      const restoreBucket = body?.restore_bucket === 'main' ? 'main' : body?.restore_bucket === 'quarantine' ? 'quarantine' : undefined
+      await syncOrderToLedger(id, supabaseAdmin, cancelledOrder, { restoreBucket })
 
       invalidateInvoicesCache(businessId)
       return NextResponse.json({ success: true, message: 'Invoice berhasil dibatalkan' })

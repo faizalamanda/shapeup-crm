@@ -27,6 +27,8 @@ export interface DocumentLedgerHistoryModalProps {
   initialTab?: 'journal' | 'stock' | 'payments'
 }
 
+const historyMemCache = new Map<string, { transactions: any[]; stockMoves: any[]; ts: number }>()
+
 const formatIDR = (val: number) =>
   new Intl.NumberFormat('id-ID', {
     style: 'currency',
@@ -58,10 +60,19 @@ export function DocumentLedgerHistoryModal({
   useEffect(() => {
     if (!isOpen || !documentId || !businessId) return
     let cancelled = false
-
-    const loadAll = async () => {
+    const cacheKey = `${businessId}:${documentId}`
+    const cached = historyMemCache.get(cacheKey)
+    if (cached && Date.now() - cached.ts < 60000) {
+      setTransactions(cached.transactions)
+      setStockMoves(cached.stockMoves)
+      setLoadingJournal(false)
+      setLoadingStock(false)
+    } else {
       setLoadingJournal(true)
       setLoadingStock(true)
+    }
+
+    const loadAll = async () => {
 
       const selectStockCols = `
         id,
@@ -105,7 +116,8 @@ export function DocumentLedgerHistoryModal({
       ])
 
       if (cancelled) return
-      setTransactions(Array.isArray(txRes.data) ? txRes.data : [])
+      const nextTxs = Array.isArray(txRes.data) ? txRes.data : []
+      setTransactions(nextTxs)
 
       let combinedMoves: any[] = Array.isArray(stockRes.data) ? stockRes.data : []
       const rmaNumbers = ((rmaRes as any)?.data || [])
@@ -131,6 +143,7 @@ export function DocumentLedgerHistoryModal({
 
       if (cancelled) return
       setStockMoves(combinedMoves)
+      historyMemCache.set(cacheKey, { transactions: nextTxs, stockMoves: combinedMoves, ts: Date.now() })
       setLoadingJournal(false)
       setLoadingStock(false)
     }

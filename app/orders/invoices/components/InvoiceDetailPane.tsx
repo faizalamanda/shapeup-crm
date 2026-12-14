@@ -8,7 +8,7 @@ import { CreateRmaModal } from '@/components/rma/CreateRmaModal'
 import { DocumentLedgerHistoryModal } from '@/components/accounting/DocumentLedgerHistoryModal'
 import { useModalBackHandler } from '@/hooks/useModalBackHandler'
 import { COAAccount, formatIDR, InvoiceDocStatus, InvoiceRecord } from '../lib/invoiceTypes'
-import { setCachedInvoiceDetail, upsertInvoiceInCache } from '../lib/invoiceCache'
+import { findCachedInvoiceById, setCachedInvoiceDetail, upsertInvoiceInCache } from '../lib/invoiceCache'
 
 interface InvoiceDetailPaneProps {
   invoice: InvoiceRecord
@@ -72,6 +72,7 @@ export function InvoiceDetailPane({
 
   // Contextual Status Confirmation Modal (Terbitkan, Kirim, Selesai, Hapus Draft / Void)
   const [pendingStatusAction, setPendingStatusAction] = useState<InvoiceDocStatus | null>(null)
+  const [cancelRestoreBucket, setCancelRestoreBucket] = useState<'quarantine' | 'main'>('quarantine')
   useModalBackHandler(Boolean(pendingStatusAction), () => setPendingStatusAction(null))
 
   // Zoho Toolbar Dropdowns (Status, PDF/Print, More)
@@ -366,12 +367,21 @@ export function InvoiceDetailPane({
   }, [invoice?.id, businessId, onInvoiceUpdated])
 
   useEffect(() => {
-    setDetailData(null)
-    setPayments([])
-    setPaymentHistory([])
+    const cached = businessId && invoice?.id ? (findCachedInvoiceById(businessId, invoice.id) as any) : null
+    if (cached && Array.isArray(cached.payments)) {
+      setDetailData(cached)
+      setPayments(cached.payments)
+      setPaymentHistory(Array.isArray(cached.payment_history) ? cached.payment_history : [])
+      setStoreCreditBalance(Math.max(0, Number(cached.customer_store_credit_balance || 0)))
+      setStoreCreditAccountId(cached.store_credit_account_id || null)
+    } else {
+      setDetailData(null)
+      setPayments([])
+      setPaymentHistory([])
+    }
     setActionFeedback(null)
     refreshDetail()
-  }, [refreshDetail])
+  }, [businessId, invoice?.id, refreshDetail])
 
   const inv = detailData || invoice
   const raw = (inv.raw_source_data || {}) as Record<string, any>
@@ -428,10 +438,14 @@ export function InvoiceDetailPane({
     setActionBusy(true)
     setActionFeedback(null)
     try {
+      const payloadBody: Record<string, any> = { status: nextStatus }
+      if (nextStatus === 'cancelled' && (inv.status === 'shipped' || inv.status === 'completed')) {
+        payloadBody.restore_bucket = cancelRestoreBucket
+      }
       const res = await fetch(`/api/orders/invoices/${inv.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: nextStatus })
+        body: JSON.stringify(payloadBody)
       })
       const json = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(json?.error || 'Gagal memperbarui status invoice')
@@ -903,6 +917,7 @@ export function InvoiceDetailPane({
                       disabled={isCurrent}
                       onClick={() => {
                         setOpenMenu(null)
+                        if (opt.id === 'cancelled') setCancelRestoreBucket('quarantine')
                         setPendingStatusAction(opt.id)
                       }}
                       className={`w-full text-left px-3 py-2 flex items-start justify-between gap-2 transition-colors ${
@@ -1030,6 +1045,7 @@ export function InvoiceDetailPane({
                     disabled={actionBusy}
                     onClick={() => {
                       setOpenMenu(null)
+                      setCancelRestoreBucket('quarantine')
                       setPendingStatusAction('cancelled')
                     }}
                     className="w-full text-left px-3 py-2 text-xs text-red-600 hover:bg-red-50 font-medium border-t border-slate-100 cursor-pointer"
@@ -2241,6 +2257,51 @@ export function InvoiceDetailPane({
                 <span className="text-slate-500">Pelanggan: <strong className="text-slate-800">{inv.customers?.name || 'Pelanggan Umum'}</strong></span>
                 <span className="font-bold text-slate-900 tabular-nums">{formatIDR(grandTotal)}</span>
               </div>
+              {pendingStatusAction === 'cancelled' && (inv.status === 'shipped' || inv.status === 'completed') && (
+                <div className="space-y-2 pt-1">
+                  <div className="text-xs font-semibold text-slate-700">Tujuan Pengembalian Stok Produk:</div>
+                  <div className="grid grid-cols-1 gap-2 text-xs">
+                    <label
+                      className={`flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                        cancelRestoreBucket === 'quarantine'
+                          ? 'border-blue-500 bg-blue-50/50'
+                          : 'border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="cancelRestoreBucket"
+                        checked={cancelRestoreBucket === 'quarantine'}
+                        onChange={() => setCancelRestoreBucket('quarantine')}
+                        className="mt-0.5 text-blue-600"
+                      />
+                      <div>
+                        <div className="font-semibold text-slate-800">Karantina Retur (Default)</div>
+                        <div className="text-[11px] text-slate-500">Barang ditahan untuk cek fisik/QC sebelum masuk stok siap jual.</div>
+                      </div>
+                    </label>
+                    <label
+                      className={`flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                        cancelRestoreBucket === 'main'
+                          ? 'border-blue-500 bg-blue-50/50'
+                          : 'border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="cancelRestoreBucket"
+                        checked={cancelRestoreBucket === 'main'}
+                        onChange={() => setCancelRestoreBucket('main')}
+                        className="mt-0.5 text-blue-600"
+                      />
+                      <div>
+                        <div className="font-semibold text-slate-800">Gudang Utama (Langsung Siap Jual)</div>
+                        <div className="text-[11px] text-slate-500">Barang langsung menambah stok aktif tanpa melalui karantina.</div>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+              )}
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"

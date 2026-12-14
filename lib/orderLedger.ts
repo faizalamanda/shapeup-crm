@@ -95,7 +95,8 @@ async function getIntegrationConfigs(businessId: string, platform: string, supab
 export async function syncOrderToLedger(
   orderId: string,
   supabase: SupabaseClient,
-  preloadedOrder?: any
+  preloadedOrder?: any,
+  options?: { restoreBucket?: 'quarantine' | 'main' }
 ): Promise<{ success: boolean; message: string }> {
   try {
     // 1. Fetch the order if not preloaded
@@ -648,7 +649,8 @@ export async function syncOrderToLedger(
 
     if (status === 'cancelled' || status === 'failed') {
       if (salesTx && !reversalSalesTx) {
-        await applyStockMovement(businessId, matchedProducts, 'restore', orderRef, supabase, undefined, orderId, 'order', 'pending')
+        const restoreBucket = options?.restoreBucket || preloadedOrder?.restore_bucket
+        await applyStockMovement(businessId, matchedProducts, 'restore', orderRef, supabase, undefined, orderId, 'order', 'pending', undefined, restoreBucket)
         const reversalLines = salesTx.journal_lines.map((line: any) => ({
           account_id: line.account_id,
           debit: line.credit,

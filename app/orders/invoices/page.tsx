@@ -14,6 +14,16 @@ import {
 } from './lib/invoiceCache'
 import { formatIDR, InvoiceRecord } from './lib/invoiceTypes'
 
+function ProgressDot({ level, title }: { level: 'none' | 'partial' | 'full'; title: string }) {
+  const cls =
+    level === 'full'
+      ? 'bg-emerald-500 border-emerald-500'
+      : level === 'partial'
+        ? 'border-amber-500 bg-[linear-gradient(90deg,#f59e0b_50%,transparent_50%)]'
+        : 'border-slate-300 bg-white'
+  return <span title={title} className={`inline-block w-3 h-3 rounded-full border-[1.5px] ${cls}`} />
+}
+
 const getDocStatusBadge = (status: string) => {
   switch (status) {
     case 'pending':
@@ -338,104 +348,178 @@ export default function InvoicesPage() {
 
         {/* Master-Detail Split View */}
         <div className={splitMode ? 'grid grid-cols-[360px_minmax(0,1fr)] gap-4 items-start' : ''}>
-          {/* Left / Full List */}
-          <div className="min-w-0 bg-white border border-slate-200 rounded-lg overflow-hidden">
+          {/* Left / Full List (Zoho Purchases Style) */}
+          <div className="min-w-0">
             {loading ? (
-              <div className="p-10 text-center text-[13px] text-slate-400">Memuat daftar invoice...</div>
+              <div className="bg-white border border-slate-200 rounded-lg p-10 text-center text-[13px] text-slate-400">Memuat daftar invoice...</div>
             ) : displayedInvoices.length === 0 ? (
-              <div className="p-10 text-center space-y-2">
-                <div className="text-sm font-medium text-slate-600">Tidak ada invoice ditemukan</div>
-                <div className="text-xs text-slate-400">Ubah filter atau buat faktur invoice baru.</div>
+              <div className="bg-white border border-slate-200 rounded-lg p-12 text-center">
+                <h3 className="text-sm font-semibold text-slate-800">Tidak ada invoice ditemukan</h3>
+                <p className="text-xs text-slate-400 mt-1">Ubah filter atau buat faktur invoice baru.</p>
               </div>
-            ) : splitMode ? (
-              <div className="divide-y divide-slate-100">
+            ) : splitMode || !isDesktop ? (
+              <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100 overflow-hidden">
                 {displayedInvoices.map(inv => {
                   const active = inv.id === selectedId
+                  const grandTotal = Number(inv.grand_total || 0)
+                  const amountPaid = Number(inv.amount_paid || 0)
+                  const isPaid = inv.payment_status ? inv.payment_status === 'paid' : inv.status === 'completed'
+                  const remaining = isPaid ? 0 : Math.max(0, grandTotal - amountPaid)
+                  const shipLvl: 'none' | 'partial' | 'full' =
+                    inv.status === 'shipped' || inv.status === 'completed'
+                      ? 'full'
+                      : inv.status === 'processing'
+                        ? 'partial'
+                        : 'none'
+                  const payLvl: 'none' | 'partial' | 'full' =
+                    isPaid ? 'full' : inv.payment_status === 'partial' || amountPaid > 0 ? 'partial' : 'none'
+
                   return (
                     <button
                       key={inv.id}
                       type="button"
                       onClick={() => setSelectedId(inv.id)}
-                      className={`w-full text-left px-4 py-3 transition-colors cursor-pointer ${
-                        active ? 'bg-blue-50/70 border-l-2 border-l-blue-600' : 'hover:bg-slate-50'
+                      className={`w-full text-left px-4 py-3 hover:bg-slate-50 transition-colors cursor-pointer ${
+                        active ? 'bg-blue-50/70 border-l-[3px] border-blue-600' : ''
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[13px] font-semibold text-slate-900 truncate">
-                          {inv.customers?.name || 'Pelanggan Umum'}
-                        </span>
-                        <span className="text-[13px] font-bold text-slate-900 tabular-nums shrink-0">
-                          {formatIDR(inv.grand_total)}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 mt-1">
-                        <span className="text-[11px] text-slate-500 font-mono truncate">
-                          {inv.order_number} · {formatDisplayDate(inv.order_date, 'short', timezone)}
-                          {(inv.status === 'processing' || inv.status === 'shipped') && (
-                            <span className="font-sans text-slate-400 ml-1">
-                              · {inv.status === 'shipped' ? 'Dikirim' : 'Terbit'}
-                            </span>
+                      <div className="flex justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-semibold text-slate-900 truncate">
+                            {inv.customers?.name || 'Pelanggan Umum'}
+                          </div>
+                          <div className="text-[11.5px] text-slate-500 mt-0.5 truncate">
+                            {inv.order_number} · {formatDisplayDate(inv.order_date, 'short', timezone)}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0 tabular-nums">
+                          <div className="text-[13px] font-semibold text-slate-900">{formatIDR(grandTotal)}</div>
+                          {remaining > 0 && inv.status !== 'cancelled' && inv.status !== 'pending' && (
+                            <div className="text-[11px] text-red-600">Sisa {formatIDR(remaining)}</div>
                           )}
-                        </span>
+                        </div>
+                      </div>
+                      <div className="mt-2 flex items-center gap-2">
                         {inv.status === 'pending' || inv.status === 'cancelled'
                           ? getDocStatusBadge(inv.status)
                           : getPaymentStatusBadge(inv.payment_status, inv.status, inv.amount_paid, inv.grand_total)}
+                        <ProgressDot
+                          level={shipLvl}
+                          title={
+                            shipLvl === 'full'
+                              ? 'Dikirim / Selesai'
+                              : shipLvl === 'partial'
+                                ? 'Diterbitkan (Belum Dikirim)'
+                                : 'Draft'
+                          }
+                        />
+                        <ProgressDot
+                          level={payLvl}
+                          title={
+                            payLvl === 'full'
+                              ? 'Lunas'
+                              : payLvl === 'partial'
+                                ? `Dibayar ${formatIDR(amountPaid)}`
+                                : 'Belum Bayar'
+                          }
+                        />
                       </div>
                     </button>
                   )
                 })}
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                      <th className="py-2.5 px-4">Faktur</th>
-                      <th className="py-2.5 px-3">Pelanggan</th>
-                      <th className="py-2.5 px-3">Tanggal</th>
-                      <th className="py-2.5 px-3">Kanal</th>
-                      <th className="py-2.5 px-3">Status</th>
-                      <th className="py-2.5 px-3">Pembayaran</th>
-                      <th className="py-2.5 px-4 text-right">Total</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-[13px]">
-                    {displayedInvoices.map(inv => {
-                      const ch = inv.raw_source_data?.source_order?.channel || inv.source_platform || 'Invoice'
-                      return (
-                        <tr
-                          key={inv.id}
-                          onClick={() => setSelectedId(inv.id)}
-                          className="hover:bg-slate-50/80 cursor-pointer transition-colors"
-                        >
-                          <td className="py-3 px-4 font-semibold text-blue-700 font-mono text-xs">{inv.order_number}</td>
-                          <td className="py-3 px-3">
-                            <div className="font-medium text-slate-800">{inv.customers?.name || 'Pelanggan Umum'}</div>
-                            {inv.customers?.phone && (
-                              <div className="text-[11px] text-slate-400 tabular-nums">{inv.customers.phone}</div>
-                            )}
-                          </td>
-                          <td className="py-3 px-3 text-xs text-slate-600 tabular-nums">
-                            {formatDisplayDate(inv.order_date, 'medium', timezone)}
-                          </td>
-                          <td className="py-3 px-3 text-xs text-slate-600">{ch}</td>
-                          <td className="py-3 px-3">{getDocStatusBadge(inv.status)}</td>
-                          <td className="py-3 px-3">
-                            {getPaymentStatusBadge(inv.payment_status, inv.status, inv.amount_paid, inv.grand_total)}
-                          </td>
-                          <td className="py-3 px-4 text-right font-semibold text-slate-900 tabular-nums">
-                            {formatIDR(inv.grand_total)}
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
+              <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-[#f8fafc] border-b border-slate-200">
+                        <th className="py-2.5 px-4 text-[11.5px] font-medium text-slate-500">Tanggal</th>
+                        <th className="py-2.5 px-4 text-[11.5px] font-medium text-slate-500">No. Faktur</th>
+                        <th className="py-2.5 px-4 text-[11.5px] font-medium text-slate-500">Pelanggan</th>
+                        <th className="py-2.5 px-4 text-[11.5px] font-medium text-slate-500">Kanal</th>
+                        <th className="py-2.5 px-4 text-[11.5px] font-medium text-slate-500">Status</th>
+                        <th className="py-2.5 px-3 text-[11.5px] font-medium text-slate-500 text-center">Dikirim</th>
+                        <th className="py-2.5 px-3 text-[11.5px] font-medium text-slate-500 text-center">Dibayar</th>
+                        <th className="py-2.5 px-4 text-[11.5px] font-medium text-slate-500">Jatuh Tempo</th>
+                        <th className="py-2.5 px-4 text-[11.5px] font-medium text-slate-500 text-right">Total</th>
+                        <th className="py-2.5 px-4 text-[11.5px] font-medium text-slate-500 text-right">Sisa Tagihan</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-[13px] text-slate-700">
+                      {displayedInvoices.map(inv => {
+                        const grandTotal = Number(inv.grand_total || 0)
+                        const amountPaid = Number(inv.amount_paid || 0)
+                        const isPaid = inv.payment_status ? inv.payment_status === 'paid' : inv.status === 'completed'
+                        const remaining = isPaid ? 0 : Math.max(0, grandTotal - amountPaid)
+                        const shipLvl: 'none' | 'partial' | 'full' =
+                          inv.status === 'shipped' || inv.status === 'completed'
+                            ? 'full'
+                            : inv.status === 'processing'
+                              ? 'partial'
+                              : 'none'
+                        const payLvl: 'none' | 'partial' | 'full' =
+                          isPaid ? 'full' : inv.payment_status === 'partial' || amountPaid > 0 ? 'partial' : 'none'
+                        const dueStr = inv.raw_source_data?.due_date
+                        const invChannel = inv.raw_source_data?.source_order?.channel || inv.source_platform || 'Invoice'
+
+                        return (
+                          <tr
+                            key={inv.id}
+                            onClick={() => setSelectedId(inv.id)}
+                            className="hover:bg-[#f8fafc] transition-colors cursor-pointer"
+                          >
+                            <td className="py-3 px-4 whitespace-nowrap text-slate-600">
+                              {formatDisplayDate(inv.order_date, 'short', timezone)}
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="font-medium text-blue-600 hover:underline">{inv.order_number}</div>
+                              {inv.raw_source_data?.source_order?.reference_no && (
+                                <div className="text-[11px] text-slate-400 font-mono">Ref: {inv.raw_source_data.source_order.reference_no}</div>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 font-medium text-slate-900">
+                              {inv.customers?.name || 'Pelanggan Umum'}
+                            </td>
+                            <td className="py-3 px-4">
+                              <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded bg-slate-100 text-slate-700 border border-slate-200">
+                                {invChannel}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4">
+                              {inv.status === 'pending' || inv.status === 'cancelled'
+                                ? getDocStatusBadge(inv.status)
+                                : getPaymentStatusBadge(inv.payment_status, inv.status, inv.amount_paid, inv.grand_total)}
+                            </td>
+                            <td className="py-3 px-3 text-center">
+                              <ProgressDot
+                                level={shipLvl}
+                                title={shipLvl === 'full' ? 'Dikirim / Selesai' : shipLvl === 'partial' ? 'Diterbitkan' : 'Draft'}
+                              />
+                            </td>
+                            <td className="py-3 px-3 text-center">
+                              <ProgressDot level={payLvl} title={`Dibayar ${formatIDR(amountPaid)}`} />
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap text-slate-600">
+                              {dueStr ? formatDisplayDate(dueStr, 'short', timezone) : '—'}
+                            </td>
+                            <td className="py-3 px-4 text-right font-medium text-slate-900 tabular-nums whitespace-nowrap">
+                              {formatIDR(grandTotal)}
+                            </td>
+                            <td className={`py-3 px-4 text-right font-medium tabular-nums whitespace-nowrap ${remaining > 0 && inv.status !== 'cancelled' && inv.status !== 'pending' ? 'text-slate-900' : 'text-slate-300'}`}>
+                              {remaining > 0 && inv.status !== 'cancelled' && inv.status !== 'pending' ? formatIDR(remaining) : '—'}
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
 
             {displayedInvoices.length < filteredInvoices.length && (
-              <div ref={loadMoreRef} className="p-3 text-center text-xs text-slate-400 border-t border-slate-100">
+              <div ref={loadMoreRef} className="p-3 text-center text-xs text-slate-400">
                 Memuat lebih banyak...
               </div>
             )}

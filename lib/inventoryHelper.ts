@@ -211,7 +211,8 @@ export async function applyStockMovement(
   sourceId?: string,
   sourceType: MoveSourceType = 'order',
   status: 'done' | 'pending' | 'cancelled' = 'done',
-  createdAt?: string
+  createdAt?: string,
+  restoreBucket?: 'quarantine' | 'main'
 ) {
   if (!matchedProducts || matchedProducts.length === 0) return
 
@@ -263,7 +264,10 @@ export async function applyStockMovement(
 
     const isOrderReturn = direction === 'restore' && sourceType === 'order'
     const isPosOrder = reference.includes('POS') || reference.includes('Kasir')
-    const assignedBucket = (isOrderReturn && !isPosOrder) ? 'quarantine' : 'main'
+    const assignedBucket =
+      isOrderReturn && !isPosOrder
+        ? (restoreBucket || 'quarantine')
+        : 'main'
     const assignedStatus = isOrderReturn ? 'done' : status
 
     stockMoveInputs.push({
