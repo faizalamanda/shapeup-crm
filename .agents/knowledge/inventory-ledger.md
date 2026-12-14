@@ -30,8 +30,9 @@ Buat dokumen `purchases` lebih dulu agar UUID sumber tersedia. Agregasikan item 
   3. `date_completed_gmt` / `date_completed` (Fallback 2: Waktu pesanan selesai)
   4. `order_date_utc` / `order_date` (Fallback 3: Waktu pesanan dibuat)
 - **Single Source of Truth Stok Fisik:**
-  - `products.stock_quantity` **WAJIB HANYA** diperbarui secara otomatis oleh PostgreSQL Trigger `trg_sync_product_stock_from_moves` (`AFTER INSERT/UPDATE/DELETE ON stock_moves`).
+  - `products.stock_quantity` dan `product_variants.stock_quantity` **WAJIB HANYA** diperbarui secara otomatis oleh PostgreSQL Trigger `trg_sync_product_stock_from_moves` (`AFTER INSERT/UPDATE/DELETE ON stock_moves`).
   - Dilarang keras melakukan manual update `products.stock_quantity` via `supabase.from('products').update()` di JavaScript saat menulis `stock_moves`.
+  - **SSOT Alignment & Self-Healing di Stock Opname:** `app/stock-opname/page.tsx` wajib memprioritaskan saldo `v_stock_moves_ledger` sebagai *Stok Sistem* (fallback ke `stock_quantity` hanya jika belum ada mutasi di ledger) agar selaras 100% dengan `POST /api/stock-opname`. Jika saat submit `diff === 0` terhadap ledger tetapi kolom cache `stock_quantity` ternyata *drift*, `POST /api/stock-opname` wajib melakukan *self-healing* menyamakan cache ke saldo ledger dan mengagregasi ulang total `products.stock_quantity` induk.
 
 ## Backfill dan data legacy
 

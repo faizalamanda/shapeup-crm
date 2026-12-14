@@ -292,8 +292,10 @@ Di sistem ritel kelas dunia (Shopify Admin & Odoo ERP), pelaporan stok dan stok 
    - **Solusi:** Stok Opname membentangkan (*unfold*) seluruh variasi menjadi baris diskret mandiri (`${product.name} - ${variant.name}`) dengan SKU masing-masing.
    - Kunci unik komposit di formulir: `getOpnameKey = (item) => item.variant_id ? `${item.product_id}_${item.variant_id}` : item.product_id`.
 
-2. **Event-Sourced Opname Ledger Integration:**
+2. **Event-Sourced Opname Ledger Integration (SSOT Alignment & Self-Healing):**
+   - **UI & Backend Sama-Sama Membaca `v_stock_moves_ledger`:** Halaman Stock Opname (`app/stock-opname/page.tsx`) wajib mengambil saldo berjalan terbaru dari `v_stock_moves_ledger` (chunked via `fetchAllSupabaseRows`) dan memprioritaskannya di atas cache `product_variants.stock_quantity` / `products.stock_quantity` agar tidak terjadi *split-brain* antara selisih yang tampil di layar dan yang diproses backend.
    - Saat disimpan, API `/api/stock-opname` mengecek saldo berjalan dari view `v_stock_moves_ledger` dengan memfilter `variant_id`.
+   - **Self-Healing Cache Drift (`diff === 0`):** Jika `actual_quantity === system_stock` (dari `v_stock_moves_ledger`, sehingga `diff === 0` dan tidak ada `stock_moves` baru yang memicu trigger), backend **WAJIB** tetap memeriksa apakah kolom cache `product_variants.stock_quantity` (atau `products.stock_quantity` untuk produk non-varian) berbeda dari `system_stock` ledger, lalu menyinkronkannya dan mengagregasi ulang parent `products.stock_quantity`.
    - Mutasi penyesuaian dicatat via `recordStockMovements()` dengan tipe `adjustment`, menyertakan `variantId: item.variant_id || null`, dan HPP modal `unitCost: variant.cost_price || product.cost_price`.
    - Jika `diff < 0` (Susut/Shrinkage): diset dummy `originLocationId: '00000000-0000-0000-0000-000000000000'`.
    - Trigger database `trg_sync_product_stock_from_moves` otomatis memperbarui `product_variants.stock_quantity` untuk varian terkait dan mengagregasi totalnya ke parent `products.stock_quantity`.

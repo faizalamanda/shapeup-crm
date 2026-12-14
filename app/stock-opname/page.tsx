@@ -327,9 +327,10 @@ export default function StockOpnamePage() {
       try {
         let prodsData: Product[] = []
         let directVars: any[] = []
+        const ledgerBalanceMap = new Map<string, number>()
 
         try {
-          const [fetchedProds, fetchedVars] = await Promise.all([
+          const [fetchedProds, fetchedVars, fetchedLedger] = await Promise.all([
             fetchAllSupabaseRows<Product>((from, to) =>
               supabase
                 .from('products')
@@ -348,10 +349,25 @@ export default function StockOpnamePage() {
                 .order('name', { ascending: true })
                 .order('id', { ascending: true })
                 .range(from, to)
+            ).catch(() => []),
+            fetchAllSupabaseRows<any>((from, to) =>
+              supabase
+                .from('v_stock_moves_ledger')
+                .select('product_id, variant_id, system_stock')
+                .eq('business_id', activeBizId)
+                .order('created_at', { ascending: true })
+                .order('id', { ascending: true })
+                .range(from, to)
             ).catch(() => [])
           ])
           prodsData = fetchedProds
           directVars = fetchedVars
+          for (const row of fetchedLedger) {
+            const key = row.variant_id ? `${row.product_id}_${row.variant_id}` : row.product_id
+            if (row.system_stock !== undefined && row.system_stock !== null) {
+              ledgerBalanceMap.set(key, Number(row.system_stock))
+            }
+          }
         } catch (fetchErr) {
           console.warn('Fallback product fetch in stock opname:', fetchErr)
           prodsData = await fetchAllSupabaseRows<Product>((from, to) =>
@@ -365,26 +381,38 @@ export default function StockOpnamePage() {
           )
         }
 
-        // Map variants onto parent products
+        // Map variants onto parent products (align system stock with v_stock_moves_ledger SSOT)
         if (directVars && directVars.length > 0) {
           const vMap = new Map<string, ProductVariant[]>()
           for (const v of directVars) {
             if (!vMap.has(v.product_id)) vMap.set(v.product_id, [])
+            const varKey = `${v.product_id}_${v.id}`
+            const resolvedVarStock = ledgerBalanceMap.has(varKey)
+              ? ledgerBalanceMap.get(varKey)!
+              : Number(v.stock_quantity || 0)
             vMap.get(v.product_id)!.push({
               id: v.id,
               name: v.name,
               sku: v.sku || null,
-              stock_quantity: Number(v.stock_quantity || 0),
+              stock_quantity: resolvedVarStock,
               cost_price: Number(v.cost_price || 0)
             })
           }
-          prodsData = prodsData.map(p => ({
-            ...p,
-            product_variants: vMap.get(p.id) || []
-          }))
+          prodsData = prodsData.map(p => {
+            const varsForProd = vMap.get(p.id) || []
+            const resolvedProdStock = varsForProd.length > 0
+              ? varsForProd.reduce((sum, v) => sum + Number(v.stock_quantity || 0), 0)
+              : (ledgerBalanceMap.has(p.id) ? ledgerBalanceMap.get(p.id)! : Number(p.stock_quantity || 0))
+            return {
+              ...p,
+              stock_quantity: resolvedProdStock,
+              product_variants: varsForProd
+            }
+          })
         } else {
           prodsData = prodsData.map(p => ({
             ...p,
+            stock_quantity: ledgerBalanceMap.has(p.id) ? ledgerBalanceMap.get(p.id)! : Number(p.stock_quantity || 0),
             product_variants: p.product_variants || []
           }))
         }
