@@ -63,8 +63,8 @@ type Props = {
 
 const SETTINGS_TABS: SettingsModalTab[] = [
   { id: 'printers', label: 'Daftar Printer', icon: '🖨️' },
-  { id: 'design', label: 'Desain Struk', icon: '🧾' },
-  { id: 'rules', label: 'Aturan Cetak', icon: '⚙️' }
+  { id: 'design', label: 'Tampilan Struk', icon: '🧾' },
+  { id: 'rules', label: 'Pengaturan Cetak', icon: '⚙️' }
 ]
 
 export default function ReceiptSettingsModal({
@@ -552,8 +552,8 @@ export default function ReceiptSettingsModal({
       <SettingsModal
         open={isOpen}
         onClose={onClose}
-        title="Pengaturan Printer & Struk POS"
-        subtitle="Kelola printer perangkat, routing cetak (Moka/Zoho Style), dan tampilan struk"
+        title="Pengaturan Printer & Struk"
+        subtitle="Atur printer kasir, pesanan dapur, dan tampilan struk"
         tabs={SETTINGS_TABS}
         activeTab={activeTab}
         onTabChange={setActiveTab}
@@ -649,8 +649,8 @@ export default function ReceiptSettingsModal({
               <div className="bg-white border border-gray-200 rounded-xl p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <div>
-                    <h4 className="text-xs font-bold text-gray-900">Logo Struk (Monochrome Thermal)</h4>
-                    <p className="text-[11px] text-gray-500">Otomatis dikonversi ke 1-bit dithering agar tajam di kertas thermal.</p>
+                    <h4 className="text-xs font-bold text-gray-900">Logo Toko di Struk</h4>
+                    <p className="text-[11px] text-gray-500">Otomatis disesuaikan menjadi hitam-putih agar tajam di kertas struk.</p>
                   </div>
                   <input
                     type="checkbox"

@@ -110,17 +110,34 @@ export default function PrinterListTab({
   const [expandedKitchenId, setExpandedKitchenId] = useState<string | null>(null)
   const [statusFeedback, setStatusFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null)
 
-  const refreshLocalAgent = useCallback(async () => {
-    if (isNativeAndroid) return
-    setIsCheckingAgent(true)
-    try {
-      const res = await discoverLocalAgentPrinters()
-      setAgentOnline(res.connected)
-      setAgentPrinters(res.printers)
-    } finally {
-      setIsCheckingAgent(false)
-    }
-  }, [isNativeAndroid])
+  const refreshLocalAgent = useCallback(
+    async (showFeedback = false) => {
+      if (isNativeAndroid) return
+      setIsCheckingAgent(true)
+      try {
+        const res = await discoverLocalAgentPrinters()
+        setAgentOnline(res.connected)
+        setAgentPrinters(res.printers)
+        if (showFeedback) {
+          if (res.connected) {
+            setStatusFeedback({
+              type: 'ok',
+              msg: `Terhubung ke komputer! ${res.printers.length} printer siap dipilih.`
+            })
+            setShowAgentGuide(false)
+          } else {
+            setStatusFeedback({
+              type: 'err',
+              msg: 'Penghubung printer komputer belum aktif. Jalankan file penghubung dulu, atau isi nama printer di bawah.'
+            })
+          }
+        }
+      } finally {
+        setIsCheckingAgent(false)
+      }
+    },
+    [isNativeAndroid]
+  )
 
   useEffect(() => {
     refreshLocalAgent()
@@ -501,11 +518,11 @@ export default function PrinterListTab({
 
   return (
     <div className="space-y-4">
-      {/* Top Device Context, Local Agent Status & + Tambah Printer Bar (Moka / Zoho POS Style) */}
+      {/* Top Device Context, Local Agent Status & + Tambah Printer Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-gray-200">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-bold text-gray-900">Daftar Printer Perangkat</h3>
+            <h3 className="text-sm font-bold text-gray-900">Printer di Perangkat Ini</h3>
             <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
               {platformLabel}
             </span>
@@ -520,15 +537,15 @@ export default function PrinterListTab({
                 }`}
               >
                 {isCheckingAgent
-                  ? 'Mendeteksi PC Agent...'
+                  ? 'Memeriksa printer komputer...'
                   : agentOnline
-                  ? `● PC Agent Aktif (${agentPrinters.length} printer)`
-                  : '○ PC Agent Offline (Klik Panduan)'}
+                  ? `● Terhubung ke Komputer (${agentPrinters.length} printer)`
+                  : '○ Hubungkan Otomatis ke Komputer'}
               </button>
             )}
           </div>
           <p className="text-xs text-gray-500 mt-0.5">
-            Pilih printer yang terhubung di perangkat ini, lalu tentukan tugas cetaknya (Struk / Tiket Pesanan per Kategori).
+            Pilih printer yang digunakan di perangkat ini, lalu tentukan tugas cetaknya.
           </p>
         </div>
 
@@ -537,28 +554,33 @@ export default function PrinterListTab({
           onClick={() => (showAddForm ? setShowAddForm(false) : openAddPanel())}
           className="px-3.5 py-2 rounded-lg text-xs font-bold bg-gray-900 hover:bg-gray-800 text-white transition-colors cursor-pointer shrink-0"
         >
-          {showAddForm ? 'Tutup Form Tambah' : '+ Tambah Printer'}
+          {showAddForm ? 'Tutup' : '+ Tambah Printer'}
         </button>
       </div>
 
       {/* Collapsible PC Local Print Agent Guide */}
       {!isNativeAndroid && showAgentGuide && (
-        <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900 space-y-1.5">
-          <div className="font-bold">Cara Deteksi Otomatis Printer Windows/Mac &amp; Silent Print Tanpa Dialog Chrome:</div>
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900 space-y-2">
+          <div className="font-bold">Hubungkan Printer Komputer Secara Otomatis</div>
           <p>
-            Browser membatasi akses langsung ke daftar printer komputer. Jalankan{' '}
-            <strong>ShapeUp Print Agent</strong> di PC kasir agar seluruh printer USB/OS langsung muncul otomatis:
+            Agar daftar printer di komputer (USB / WiFi) muncul otomatis dan langsung tercetak tanpa dialog browser,
+            unduh lalu jalankan penghubung printer sekali saja di komputer ini:
           </p>
-          <code className="block bg-white px-2.5 py-1.5 rounded border border-amber-200 font-mono text-[11px] text-gray-800">
-            node scripts/shapeup-print-agent/agent.mjs
-          </code>
-          <div className="flex items-center gap-2 pt-1">
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <a
+              href="/downloads/shapeup-print-agent.mjs"
+              download="shapeup-print-agent.mjs"
+              className="px-2.5 py-1 rounded bg-white border border-amber-300 text-amber-900 text-[11px] font-semibold hover:bg-amber-100"
+            >
+              ⬇ Unduh Penghubung Printer
+            </a>
             <button
               type="button"
-              onClick={refreshLocalAgent}
-              className="px-2.5 py-1 rounded bg-amber-800 text-white text-[11px] font-semibold cursor-pointer"
+              disabled={isCheckingAgent}
+              onClick={() => refreshLocalAgent(true)}
+              className="px-2.5 py-1 rounded bg-amber-800 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
             >
-              Pindai Ulang Agent
+              {isCheckingAgent ? 'Memeriksa...' : 'Cek Ulang Koneksi'}
             </button>
             <button
               type="button"
@@ -568,6 +590,9 @@ export default function PrinterListTab({
               Tutup
             </button>
           </div>
+          <p className="text-[11px] text-amber-800/90">
+            Tanpa penghubung pun, Anda tetap bisa langsung menambahkan printer di bawah dan mencetak lewat dialog browser.
+          </p>
         </div>
       )}
 
@@ -587,16 +612,16 @@ export default function PrinterListTab({
       {showAddForm && (
         <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-4">
           <div className="text-xs font-bold text-gray-900 uppercase tracking-wider">
-            Tambah Printer Baru ke Perangkat Ini
+            Tambah Printer Baru
           </div>
 
           {/* Connection Type Selector */}
           <div className="grid grid-cols-3 gap-2">
             {(
               [
-                { id: 'system', label: 'USB / Sistem OS', desc: agentOnline ? `${agentPrinters.length} printer PC` : 'Driver PC / Kabel' },
-                { id: 'bluetooth', label: 'Bluetooth', desc: 'Thermal Portable' },
-                { id: 'lan', label: 'WiFi / LAN', desc: 'IP & Port 9100' }
+                { id: 'system', label: 'Kabel USB / Komputer', desc: agentOnline ? `${agentPrinters.length} printer tersedia` : 'Printer terpasang di PC' },
+                { id: 'bluetooth', label: 'Bluetooth', desc: 'Printer thermal portable' },
+                { id: 'lan', label: 'WiFi / Kabel LAN', desc: 'Printer jaringan (IP)' }
               ] as const
             ).map((opt) => (
               <button
@@ -835,7 +860,7 @@ export default function PrinterListTab({
               </select>
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-gray-700 mb-1">Cetak Apa di Printer Ini? (Moka Style)</label>
+              <label className="block text-[11px] font-semibold text-gray-700 mb-1">Tugas Printer Ini</label>
               <div className="space-y-1.5 pt-0.5">
                 <label className="flex items-center gap-2 text-xs text-gray-800 cursor-pointer">
                   <input
@@ -844,7 +869,7 @@ export default function PrinterListTab({
                     onChange={(e) => setAddRoleReceipt(e.target.checked)}
                     className="rounded border-gray-300"
                   />
-                  <span>🧾 Struk Belanja (Receipt Pelanggan)</span>
+                  <span>🧾 Struk Pembayaran Kasir</span>
                 </label>
                 <label className="flex items-center gap-2 text-xs text-gray-800 cursor-pointer">
                   <input
@@ -853,7 +878,7 @@ export default function PrinterListTab({
                     onChange={(e) => setAddRoleKitchen(e.target.checked)}
                     className="rounded border-gray-300"
                   />
-                  <span>🍳 Tiket Pesanan (Dapur / Bar)</span>
+                  <span>🍳 Pesanan Dapur / Bar</span>
                 </label>
                 {addRoleKitchen && categories.length > 0 && (
                   <div className="pl-5 pt-1 flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
@@ -956,14 +981,14 @@ export default function PrinterListTab({
                     onClick={() => handleTestPrint(printer)}
                     className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-gray-300 text-gray-700 hover:bg-gray-50 cursor-pointer disabled:opacity-50"
                   >
-                    {testingPrinterId === printer.id ? 'Mencetak...' : 'Test Print'}
+                    {testingPrinterId === printer.id ? 'Mencetak...' : 'Uji Cetak'}
                   </button>
                   <button
                     type="button"
                     onClick={() => setEditingPrinterId(isEditing ? null : printer.id)}
                     className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-gray-300 text-gray-700 hover:bg-gray-50 cursor-pointer"
                   >
-                    {isEditing ? 'Tutup' : 'Kalibrasi'}
+                    {isEditing ? 'Tutup' : 'Atur Kertas'}
                   </button>
                   <button
                     type="button"
