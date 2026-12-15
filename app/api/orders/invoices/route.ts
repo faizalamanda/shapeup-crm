@@ -6,35 +6,19 @@ import { calculateInvoiceTaxes, TaxMode } from '@/lib/taxEngine'
 import { getOrSeedBusinessTaxes } from '@/lib/taxServerHelper'
 import { formatLocalDateString, formatTransactionDate, getBusinessTimezone } from '@/lib/timeUtils'
 import { isUuid } from '@/lib/utils'
+import {
+  STANDARD_INVOICE_CHANNELS,
+  STANDARD_INVOICE_COURIERS
+} from '@/app/orders/invoices/lib/invoiceTypes'
 import { NextResponse } from 'next/server'
+
+export { STANDARD_INVOICE_CHANNELS, STANDARD_INVOICE_COURIERS }
 
 // Global in-memory cache for invoices
 const globalCache = (global as any).invoicesCache || new Map<string, { data: any, timestamp: number }>();
 if (!(global as any).invoicesCache) {
   (global as any).invoicesCache = globalCache;
 }
-
-export const STANDARD_INVOICE_CHANNELS = [
-  'Invoice',
-  'WhatsApp',
-  'Instagram',
-  'Manual',
-  'Shopee',
-  'Tokopedia',
-  'TikTok',
-  'WooCommerce'
-]
-
-export const STANDARD_INVOICE_COURIERS = [
-  'JNE',
-  'J&T',
-  'Sicepat',
-  'POS',
-  'Tiki',
-  'Anteraja',
-  'Wahana',
-  'SPX'
-]
 
 export type BusinessCustomInvoiceOptions = {
   custom_channels: string[]

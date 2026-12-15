@@ -34,7 +34,9 @@ import {
   InvoiceItem,
   InvoicePayStatus,
   InvoiceRecord,
-  PAYMENT_TERMS_OPTIONS
+  PAYMENT_TERMS_OPTIONS,
+  STANDARD_INVOICE_CHANNELS,
+  STANDARD_INVOICE_COURIERS
 } from '../lib/invoiceTypes'
 
 type ProductVariant = {
@@ -67,8 +69,11 @@ interface InvoiceFormProps {
   invoiceId?: string
 }
 
-const STANDARD_CHANNELS = ['Invoice', 'WhatsApp', 'Instagram', 'Manual', 'Shopee', 'Tokopedia', 'TikTok', 'WooCommerce']
-const STANDARD_COURIERS = ['JNE', 'J&T Express', 'SiCepat', 'AnterAja', 'Pos Indonesia', 'GoSend', 'GrabExpress', 'Lalamove', 'Ambil di Toko']
+function findCaseInsensitiveMatch(value: string, list: string[]): string | undefined {
+  const lower = value.trim().toLowerCase()
+  if (!lower) return undefined
+  return list.find(item => item.toLowerCase() === lower)
+}
 
 const inputCls =
   'w-full min-h-[38px] px-3 py-2 border border-slate-200 rounded-md text-[13px] text-slate-800 outline-none focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 bg-white disabled:bg-slate-50 disabled:text-slate-400 transition-all'
@@ -315,7 +320,12 @@ export function InvoiceForm({ mode, invoiceId }: InvoiceFormProps) {
     setDueDate(addDaysToYmd(invoiceDate, opt.days))
   }, [invoiceDate, paymentTerms])
 
-  const applyInvoiceToForm = useCallback((inv: InvoiceRecord, taxesList: BusinessTaxRate[]) => {
+  const applyInvoiceToForm = useCallback((
+    inv: InvoiceRecord,
+    taxesList: BusinessTaxRate[],
+    customChannels: string[] = [],
+    customCouriers: string[] = []
+  ) => {
     const raw = (inv.raw_source_data || {}) as Record<string, any>
     setInvoiceNumber(inv.order_number || '')
     setInvoiceDate((inv.order_date || localToday).slice(0, 10))
@@ -384,9 +394,12 @@ export function InvoiceForm({ mode, invoiceId }: InvoiceFormProps) {
     setIsFinancialsLocked(docStatus === 'completed' && payStatus === 'paid')
 
     const srcOrder = raw.source_order || {}
-    const channel = srcOrder.channel || inv.source_platform || 'Invoice'
-    if (STANDARD_CHANNELS.includes(channel)) {
-      setSourcePlatform(channel)
+    const channel = String(srcOrder.channel || inv.source_platform || 'Invoice').trim() || 'Invoice'
+    const matchedChannel =
+      findCaseInsensitiveMatch(channel, STANDARD_INVOICE_CHANNELS) ||
+      findCaseInsensitiveMatch(channel, customChannels)
+    if (matchedChannel) {
+      setSourcePlatform(matchedChannel)
       setCustomSourcePlatform('')
     } else {
       setSourcePlatform('Lainnya')
@@ -397,14 +410,26 @@ export function InvoiceForm({ mode, invoiceId }: InvoiceFormProps) {
     setUtmCampaign(srcOrder.utm_campaign || '')
 
     const metaArr = Array.isArray(raw.meta_data) ? raw.meta_data : []
-    const kurirVal = metaArr.find((m: any) => m?.key === 'shapeup_kurir_awb')?.value || ''
+    const kurirVal = String(
+      metaArr.find((m: any) => m?.key === 'shapeup_kurir_awb')?.value ||
+      metaArr.find((m: any) => m?.key === '_kurir_awb')?.value ||
+      ''
+    ).trim()
     const resiVal = metaArr.find((m: any) => m?.key === 'shapeup_resi_awb')?.value || ''
-    if (!kurirVal || STANDARD_COURIERS.includes(kurirVal)) {
-      setCourier(kurirVal)
+    if (!kurirVal) {
+      setCourier('')
       setCustomCourier('')
     } else {
-      setCourier('Lainnya')
-      setCustomCourier(kurirVal)
+      const matchedCourier =
+        findCaseInsensitiveMatch(kurirVal, STANDARD_INVOICE_COURIERS) ||
+        findCaseInsensitiveMatch(kurirVal, customCouriers)
+      if (matchedCourier) {
+        setCourier(matchedCourier)
+        setCustomCourier('')
+      } else {
+        setCourier('Lainnya')
+        setCustomCourier(kurirVal)
+      }
     }
     setTrackingNumber(resiVal)
 
@@ -455,7 +480,12 @@ export function InvoiceForm({ mode, invoiceId }: InvoiceFormProps) {
     if (isEdit && invoiceId && loadedInvoiceRef.current !== invoiceId) {
       const cachedInv = findCachedInvoiceById(businessId, invoiceId)
       if (cachedInv && Array.isArray(cachedInv.items_json)) {
-        applyInvoiceToForm(cachedInv, cachedLookups?.businessTaxes || [])
+        applyInvoiceToForm(
+          cachedInv,
+          cachedLookups?.businessTaxes || [],
+          cachedLookups?.customOptions?.custom_channels || [],
+          cachedLookups?.customOptions?.custom_couriers || []
+        )
         setLoading(false)
       }
     }
@@ -531,7 +561,12 @@ export function InvoiceForm({ mode, invoiceId }: InvoiceFormProps) {
             setCachedInvoiceDetail(businessId, lookupJson.invoice)
             loadedInvoiceRef.current = invoiceId
             if (!hasUserEditedRef.current) {
-              applyInvoiceToForm(lookupJson.invoice, taxes)
+              applyInvoiceToForm(
+                lookupJson.invoice,
+                taxes,
+                customOpts.custom_channels || [],
+                customOpts.custom_couriers || []
+              )
             }
           }
         } else if (isEdit && lookupJson?.error) {
@@ -1414,8 +1449,11 @@ export function InvoiceForm({ mode, invoiceId }: InvoiceFormProps) {
                   <button
                     type="button"
                     onClick={() => {
-                      if (STANDARD_CHANNELS.includes(customerMarketplaceChannel)) {
-                        setSourcePlatform(customerMarketplaceChannel)
+                      const matched =
+                        findCaseInsensitiveMatch(customerMarketplaceChannel, STANDARD_INVOICE_CHANNELS) ||
+                        findCaseInsensitiveMatch(customerMarketplaceChannel, serverCustomChannels)
+                      if (matched) {
+                        setSourcePlatform(matched)
                         setCustomSourcePlatform('')
                       } else {
                         setSourcePlatform('Lainnya')
@@ -1438,7 +1476,7 @@ export function InvoiceForm({ mode, invoiceId }: InvoiceFormProps) {
                     className={inputCls}
                   >
                     <optgroup label="Kanal Standar">
-                      {STANDARD_CHANNELS.map(ch => <option key={ch} value={ch}>{ch}</option>)}
+                      {STANDARD_INVOICE_CHANNELS.map(ch => <option key={ch} value={ch}>{ch}</option>)}
                     </optgroup>
                     {serverCustomChannels.length > 0 && (
                       <optgroup label="Kanal Kustom Bisnis Anda">
@@ -1475,7 +1513,7 @@ export function InvoiceForm({ mode, invoiceId }: InvoiceFormProps) {
                     className={inputCls}
                   >
                     <option value="">— Pilih Kurir —</option>
-                    {STANDARD_COURIERS.map(c => <option key={c} value={c}>{c}</option>)}
+                    {STANDARD_INVOICE_COURIERS.map(c => <option key={c} value={c}>{c}</option>)}
                     {serverCustomCouriers.length > 0 && (
                       <optgroup label="Kurir Kustom Bisnis Anda">
                         {serverCustomCouriers.map(c => <option key={c} value={c}>{c}</option>)}

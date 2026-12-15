@@ -80,3 +80,11 @@ Agar tidak terjadi bentrok kode akun (seperti `102100` milik RMA vs `102200` mil
   - Mutasi stok langsung keluar dari gudang utama via `stock_moves` (`type = 'delivery'`, `qty > 0`, `bucket = 'main'`, `source_type = 'purchase_return'`).
   - Penebusan kredit pemasok via `redeem_supplier_credit_v1` (`Dr 201000 / Cr 105200` dengan `FOR UPDATE` row lock) dari `RecordPaymentModal` → `POST /api/purchases/[id]/pay`.
   - Void retur bersifat append-only via `void_purchase_return_v1` (`POST /api/purchase-returns/[id]/void`).
+
+## 8. B2B Product Alias & Merge Produk ke Alias (14–15 Des 2026)
+- **Referensi Lengkap:** [.agents/knowledge/b2b-product-alias-and-merge.md](file:///home/faiz-jazuli/shapeup-crm/.agents/knowledge/b2b-product-alias-and-merge.md)
+- **Gelombang 1 (Selesai — Menunggu Apply Migrasi DB `20261214154500`):**
+  - Tabel `public.product_aliases`, `products.archived_at`, dan ACID RPC `merge_product_to_alias_v1`.
+  - Helper terpusat `lib/productAliasHelper.ts` (`0ms` L1/L2 cache + `buildPurchaseComboboxItems()`), API `/api/products/aliases` & `/api/products/merge-alias`, Tab **Alias Pembelian** di `ProductModal.tsx`, serta integrasi di `PurchaseForm.tsx` & `ProductSelectCombobox.tsx`.
+- **Pengingat Wajib Sesi Berikutnya (Gelombang 2 — Fitur Produk B2B):**
+  - Saat user kembali membahas modul Produk atau Pembelian B2B, ingatkan untuk melanjutkan **Gelombang 2**: (1) konversi satuan beli `conversion_factor` di `PurchaseForm` & `receive_purchase_goods_v1`, (2) *auto-update* `last_unit_price` per vendor saat simpan PO, (3) dukungan merge produk yang memiliki varian (`product_variants`), serta (4) opsi alias sisi pelanggan B2B.

@@ -86,6 +86,32 @@ export type InvoiceRecord = {
   } | null
 }
 
+export const STANDARD_INVOICE_CHANNELS = [
+  'Invoice',
+  'WhatsApp',
+  'Instagram',
+  'Manual',
+  'Shopee',
+  'Tokopedia',
+  'TikTok',
+  'WooCommerce'
+]
+
+export const STANDARD_INVOICE_COURIERS = [
+  'JNE',
+  'J&T Express',
+  'SiCepat',
+  'AnterAja',
+  'Pos Indonesia',
+  'Tiki',
+  'Wahana',
+  'SPX',
+  'GoSend',
+  'GrabExpress',
+  'Lalamove',
+  'Ambil di Toko'
+]
+
 export const PAYMENT_TERMS_OPTIONS = [
   { id: 'due_on_receipt', label: 'Saat Diterima (COD)', days: 0 },
   { id: 'net-7', label: 'Net 7 (7 Hari)', days: 7 },
