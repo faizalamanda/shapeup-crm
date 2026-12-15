@@ -589,6 +589,7 @@ export default function ReceiptSettingsModal({
             onUpdatePrinters={handleUpdatePrinters}
             onActivateCashierPrinter={handleActivateCashierPrinter}
             modularStations={modularStations}
+            categories={loadedCategories}
             onStationsChanged={loadModularStationsAndCategories}
             sampleReceipt={sampleReceipt}
             isNativeAndroid={isNativeAndroid}

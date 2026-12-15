@@ -11,6 +11,8 @@ import { getStoredReceiptSettings } from './receiptSettings'
 
 export interface DevicePrinterRoles {
   receipt: boolean
+  kitchenTicket?: boolean
+  categoryIds?: string[]
   stationIds: string[]
 }
 
@@ -19,6 +21,7 @@ export interface DevicePrinterEntry {
   name: string
   connectionType: ConnectionType
   address?: string
+  agentPrinterName?: string
   lanIp?: string
   lanPort?: number
   paperSize: PaperSize

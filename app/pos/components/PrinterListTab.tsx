@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useState, useMemo } from 'react'
+import React, { useState, useMemo, useEffect, useCallback } from 'react'
 import {
   PaperSize,
   PaperAlignment,
@@ -14,6 +14,10 @@ import {
   type AndroidPairedPrinter,
   type ReceiptData
 } from '@/lib/pos/printerAdapter'
+import {
+  discoverLocalAgentPrinters,
+  type AgentPrinterInfo
+} from '@/lib/pos/localPrintAgent'
 import {
   type DevicePrinterEntry,
   detectDevicePlatformLabel,
@@ -41,12 +45,19 @@ const OS_PRINTER_PRESETS = [
   { label: 'EPSON TM-U220 (76mm)', paperSize: '76mm' as PaperSize }
 ]
 
+export interface PrinterCategoryOption {
+  id: string
+  name: string
+  production_station_id?: string | null
+}
+
 interface Props {
   businessId?: string
   printers: DevicePrinterEntry[]
   onUpdatePrinters: (next: DevicePrinterEntry[]) => void
   onActivateCashierPrinter: (printer: DevicePrinterEntry) => void
   modularStations: ProductionStation[]
+  categories: PrinterCategoryOption[]
   onStationsChanged: () => void
   sampleReceipt: ReceiptData
   isNativeAndroid: boolean
@@ -60,6 +71,7 @@ export default function PrinterListTab({
   onUpdatePrinters,
   onActivateCashierPrinter,
   modularStations,
+  categories,
   onStationsChanged,
   sampleReceipt,
   isNativeAndroid,
@@ -69,26 +81,50 @@ export default function PrinterListTab({
   const platformLabel = useMemo(() => detectDevicePlatformLabel(), [])
   const deviceId = useMemo(() => getOrCreatePrinterDeviceId(), [])
 
+  // Local Print Agent (PC Windows/Mac auto-discovery & silent printing)
+  const [agentOnline, setAgentOnline] = useState(false)
+  const [agentPrinters, setAgentPrinters] = useState<AgentPrinterInfo[]>([])
+  const [isCheckingAgent, setIsCheckingAgent] = useState(false)
+  const [showAgentGuide, setShowAgentGuide] = useState(false)
+
   // Add Printer Drawer State (inside Daftar Printer tab)
   const [showAddForm, setShowAddForm] = useState(false)
   const [addConnType, setAddConnType] = useState<ConnectionType>(isNativeAndroid ? 'bluetooth' : 'system')
   const [addName, setAddName] = useState('')
+  const [addAgentPrinterName, setAddAgentPrinterName] = useState<string | undefined>(undefined)
   const [addLanIp, setAddLanIp] = useState('')
   const [addLanPort, setAddLanPort] = useState('9100')
   const [addPaperSize, setAddPaperSize] = useState<PaperSize>('58mm')
   const [addRoleReceipt, setAddRoleReceipt] = useState(true)
-  const [addStationIds, setAddStationIds] = useState<string[]>([])
+  const [addRoleKitchen, setAddRoleKitchen] = useState(false)
+  const [addCategoryIds, setAddCategoryIds] = useState<string[]>([])
   const [showAllBtDevices, setShowAllBtDevices] = useState(false)
   const [selectedAndroidBt, setSelectedAndroidBt] = useState<AndroidPairedPrinter | null>(null)
   const [osDetectedPrinters, setOsDetectedPrinters] = useState<Array<{ name: string; isDefault?: boolean }>>([])
-  const [osScanNote, setOsScanNote] = useState<string | null>(null)
   const [isAddingBusy, setIsAddingBusy] = useState(false)
   const [addError, setAddError] = useState<string | null>(null)
 
-  // Card Calibration / Test State
+  // Card Calibration / Test / Category Expansion State
   const [editingPrinterId, setEditingPrinterId] = useState<string | null>(null)
   const [testingPrinterId, setTestingPrinterId] = useState<string | null>(null)
+  const [expandedKitchenId, setExpandedKitchenId] = useState<string | null>(null)
   const [statusFeedback, setStatusFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null)
+
+  const refreshLocalAgent = useCallback(async () => {
+    if (isNativeAndroid) return
+    setIsCheckingAgent(true)
+    try {
+      const res = await discoverLocalAgentPrinters()
+      setAgentOnline(res.connected)
+      setAgentPrinters(res.printers)
+    } finally {
+      setIsCheckingAgent(false)
+    }
+  }, [isNativeAndroid])
+
+  useEffect(() => {
+    refreshLocalAgent()
+  }, [refreshLocalAgent])
 
   const filteredAndroidBt = useMemo(() => {
     if (showAllBtDevices) return androidPairedList
@@ -98,24 +134,105 @@ export default function PrinterListTab({
   const openAddPanel = async () => {
     setAddError(null)
     setAddName('')
+    setAddAgentPrinterName(undefined)
     setAddLanIp('')
     setAddLanPort('9100')
     setSelectedAndroidBt(null)
     setAddRoleReceipt(printers.length === 0)
-    setAddStationIds([])
+    setAddRoleKitchen(false)
+    setAddCategoryIds([])
     setShowAddForm(true)
 
     if (isNativeAndroid) {
       onRefreshAndroidPaired()
     } else {
+      await refreshLocalAgent()
       const scan = await getSystemPrinters()
       if (scan.supported && scan.printers.length > 0) {
         setOsDetectedPrinters(scan.printers)
-        setOsScanNote(null)
       } else {
         setOsDetectedPrinters([])
-        setOsScanNote('Browser membatasi baca otomatis driver OS. Beri nama label atau pilih model di bawah.')
       }
+    }
+  }
+
+  /**
+   * Moka POS style: automatically upserts a Production Station for this printer
+   * and maps the selected product categories to it (no separate station wizard required).
+   */
+  const syncPrinterKitchenCategories = async (
+    printer: DevicePrinterEntry,
+    enabled: boolean,
+    categoryIds: string[]
+  ) => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (businessId) headers['x-business-id'] = businessId
+
+    const existingStation = modularStations.find(
+      (st) => st.printer_name === printer.name || printer.roles.stationIds.includes(st.id)
+    )
+
+    if (!enabled) {
+      if (existingStation) {
+        try {
+          await fetch('/api/pos/stations', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              action: 'save',
+              id: existingStation.id,
+              name: existingStation.name,
+              code: existingStation.code,
+              icon: existingStation.icon,
+              paper_size: existingStation.paper_size || '58mm',
+              printer_connection_type: 'same_as_cashier',
+              printer_name: null,
+              category_ids: []
+            })
+          })
+          onStationsChanged()
+        } catch {}
+      }
+      return
+    }
+
+    const conn = printer.connectionType === 'pdf' ? 'system' : printer.connectionType
+    try {
+      const res = await fetch('/api/pos/stations', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'save',
+          id: existingStation?.id,
+          name: existingStation?.name || printer.name,
+          code: existingStation?.code || printer.name.slice(0, 6).toUpperCase().replace(/[^A-Z0-9]/g, ''),
+          icon: existingStation?.icon || '🍳',
+          paper_size: printer.paperSize,
+          printer_connection_type: conn,
+          printer_name: printer.name,
+          category_ids: categoryIds
+        })
+      })
+      const data = await res.json().catch(() => null)
+      if (res.ok && data?.station?.id) {
+        const nextList = printers.map((p) =>
+          p.id === printer.id
+            ? {
+                ...p,
+                roles: {
+                  ...p.roles,
+                  kitchenTicket: true,
+                  categoryIds,
+                  stationIds: Array.from(new Set([...(p.roles.stationIds || []), data.station.id]))
+                }
+              }
+            : p
+        )
+        onUpdatePrinters(nextList)
+      }
+      onStationsChanged()
+    } catch {
+      // Non-blocking sync
     }
   }
 
@@ -139,7 +256,12 @@ export default function PrinterListTab({
           paperAlignment: 'auto',
           paperOffsetMm: 0,
           paperTopOffsetMm: 0,
-          roles: { receipt: addRoleReceipt, stationIds: addStationIds },
+          roles: {
+            receipt: addRoleReceipt,
+            kitchenTicket: addRoleKitchen,
+            categoryIds: addCategoryIds,
+            stationIds: []
+          },
           deviceId,
           deviceLabel: platformLabel,
           isDefaultCashier: addRoleReceipt,
@@ -169,7 +291,12 @@ export default function PrinterListTab({
           paperAlignment: 'auto',
           paperOffsetMm: 0,
           paperTopOffsetMm: 0,
-          roles: { receipt: addRoleReceipt, stationIds: addStationIds },
+          roles: {
+            receipt: addRoleReceipt,
+            kitchenTicket: addRoleKitchen,
+            categoryIds: addCategoryIds,
+            stationIds: []
+          },
           deviceId,
           deviceLabel: platformLabel,
           isDefaultCashier: addRoleReceipt,
@@ -199,7 +326,12 @@ export default function PrinterListTab({
         paperAlignment: 'auto',
         paperOffsetMm: 0,
         paperTopOffsetMm: 0,
-        roles: { receipt: addRoleReceipt, stationIds: addStationIds },
+        roles: {
+          receipt: addRoleReceipt,
+          kitchenTicket: addRoleKitchen,
+          categoryIds: addCategoryIds,
+          stationIds: []
+        },
         deviceId,
         deviceLabel: platformLabel,
         isDefaultCashier: addRoleReceipt,
@@ -210,17 +342,23 @@ export default function PrinterListTab({
     }
 
     // System / OS / USB
-    const labelName = addName.trim() || 'Printer Sistem (OS / USB)'
+    const labelName = addName.trim() || addAgentPrinterName || 'Printer Sistem (OS / USB)'
     const entry: DevicePrinterEntry = {
       id: `prt-${Date.now().toString(36)}`,
       name: labelName,
       connectionType: 'system',
-      address: 'Driver OS / USB',
+      address: addAgentPrinterName ? `PC Agent: ${addAgentPrinterName}` : 'Driver OS / USB',
+      agentPrinterName: addAgentPrinterName,
       paperSize: addPaperSize,
       paperAlignment: 'auto',
       paperOffsetMm: 0,
       paperTopOffsetMm: 0,
-      roles: { receipt: addRoleReceipt, stationIds: addStationIds },
+      roles: {
+        receipt: addRoleReceipt,
+        kitchenTicket: addRoleKitchen,
+        categoryIds: addCategoryIds,
+        stationIds: []
+      },
       deviceId,
       deviceLabel: platformLabel,
       isDefaultCashier: addRoleReceipt,
@@ -238,45 +376,11 @@ export default function PrinterListTab({
     if (entry.roles.receipt) {
       onActivateCashierPrinter(entry)
     }
-    if (entry.roles.stationIds.length > 0) {
-      syncStationsToPrinter(entry, entry.roles.stationIds)
+    if (entry.roles.kitchenTicket) {
+      void syncPrinterKitchenCategories(entry, true, entry.roles.categoryIds || [])
     }
     setShowAddForm(false)
     setStatusFeedback({ type: 'ok', msg: `Printer "${entry.name}" ditambahkan untuk perangkat ini.` })
-  }
-
-  const syncStationsToPrinter = async (
-    printer: DevicePrinterEntry,
-    stationIds: string[],
-    mode: 'assign' | 'unassign' = 'assign'
-  ) => {
-    const conn = printer.connectionType === 'pdf' ? 'system' : printer.connectionType
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-    if (businessId) headers['x-business-id'] = businessId
-
-    for (const stId of stationIds) {
-      const st = modularStations.find((s) => s.id === stId)
-      if (!st) continue
-      try {
-        await fetch('/api/pos/stations', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            action: 'save',
-            id: st.id,
-            name: st.name,
-            code: st.code,
-            icon: st.icon,
-            paper_size: mode === 'assign' ? printer.paperSize : (st.paper_size || '58mm'),
-            printer_connection_type: mode === 'assign' ? conn : 'same_as_cashier',
-            printer_name: mode === 'assign' ? printer.name : null
-          })
-        })
-      } catch {
-        // Non-blocking sync
-      }
-    }
-    onStationsChanged()
   }
 
   const handleToggleReceiptRole = (printer: DevicePrinterEntry) => {
@@ -290,20 +394,35 @@ export default function PrinterListTab({
     }))
     onUpdatePrinters(nextList)
     onActivateCashierPrinter({ ...printer, roles: { ...printer.roles, receipt: true }, isDefaultCashier: true })
-    setStatusFeedback({ type: 'ok', msg: `"${printer.name}" diaktifkan sebagai printer Struk Kasir.` })
+    setStatusFeedback({ type: 'ok', msg: `"${printer.name}" diaktifkan sebagai printer Struk Belanja.` })
   }
 
-  const handleToggleStationRole = (printer: DevicePrinterEntry, stationId: string) => {
-    const exists = printer.roles.stationIds.includes(stationId)
-    const nextStationIds = exists
-      ? printer.roles.stationIds.filter((id) => id !== stationId)
-      : [...printer.roles.stationIds, stationId]
-
+  const handleToggleKitchenRole = (printer: DevicePrinterEntry) => {
+    const nextEnabled = !printer.roles.kitchenTicket
+    const currentCats = printer.roles.categoryIds || []
     const nextList = printers.map((p) =>
-      p.id === printer.id ? { ...p, roles: { ...p.roles, stationIds: nextStationIds } } : p
+      p.id === printer.id ? { ...p, roles: { ...p.roles, kitchenTicket: nextEnabled } } : p
     )
     onUpdatePrinters(nextList)
-    syncStationsToPrinter(printer, [stationId], exists ? 'unassign' : 'assign')
+    if (nextEnabled) {
+      setExpandedKitchenId(printer.id)
+    }
+    void syncPrinterKitchenCategories(printer, nextEnabled, currentCats)
+  }
+
+  const handleTogglePrinterCategory = (printer: DevicePrinterEntry, categoryId: string) => {
+    const prevCats = printer.roles.categoryIds || []
+    const nextCats = prevCats.includes(categoryId)
+      ? prevCats.filter((id) => id !== categoryId)
+      : [...prevCats, categoryId]
+
+    const nextList = printers.map((p) =>
+      p.id === printer.id
+        ? { ...p, roles: { ...p.roles, kitchenTicket: true, categoryIds: nextCats } }
+        : p
+    )
+    onUpdatePrinters(nextList)
+    void syncPrinterKitchenCategories(printer, true, nextCats)
   }
 
   const handleUpdateCalibration = (printerId: string, patch: Partial<DevicePrinterEntry>) => {
@@ -349,6 +468,9 @@ export default function PrinterListTab({
         paperAlignment: printer.paperAlignment || 'auto',
         paperOffsetMm: printer.paperOffsetMm ?? 0,
         paperTopOffsetMm: printer.paperTopOffsetMm ?? 0,
+        agentPrinterName: printer.agentPrinterName,
+        lanIp: printer.lanIp,
+        lanPort: printer.lanPort,
         note: `TEST PRINT — ${printer.name} (${printer.paperSize})`
       }
       const res = await adapter.print(testReceipt, printer.paperSize)
@@ -379,17 +501,34 @@ export default function PrinterListTab({
 
   return (
     <div className="space-y-4">
-      {/* Top Device Context & + Tambah Printer Bar (Zoho POS Style) */}
+      {/* Top Device Context, Local Agent Status & + Tambah Printer Bar (Moka / Zoho POS Style) */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-gray-200">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-bold text-gray-900">Daftar Printer Perangkat</h3>
             <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
               {platformLabel}
             </span>
+            {!isNativeAndroid && (
+              <button
+                type="button"
+                onClick={() => (agentOnline ? refreshLocalAgent() : setShowAgentGuide((v) => !v))}
+                className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border cursor-pointer ${
+                  agentOnline
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : 'bg-amber-50 text-amber-700 border-amber-200'
+                }`}
+              >
+                {isCheckingAgent
+                  ? 'Mendeteksi PC Agent...'
+                  : agentOnline
+                  ? `● PC Agent Aktif (${agentPrinters.length} printer)`
+                  : '○ PC Agent Offline (Klik Panduan)'}
+              </button>
+            )}
           </div>
           <p className="text-xs text-gray-500 mt-0.5">
-            Atur printer di perangkat ini dan tentukan apa yang dicetak di masing-masing printer.
+            Pilih printer yang terhubung di perangkat ini, lalu tentukan tugas cetaknya (Struk / Tiket Pesanan per Kategori).
           </p>
         </div>
 
@@ -401,6 +540,36 @@ export default function PrinterListTab({
           {showAddForm ? 'Tutup Form Tambah' : '+ Tambah Printer'}
         </button>
       </div>
+
+      {/* Collapsible PC Local Print Agent Guide */}
+      {!isNativeAndroid && showAgentGuide && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900 space-y-1.5">
+          <div className="font-bold">Cara Deteksi Otomatis Printer Windows/Mac &amp; Silent Print Tanpa Dialog Chrome:</div>
+          <p>
+            Browser membatasi akses langsung ke daftar printer komputer. Jalankan{' '}
+            <strong>ShapeUp Print Agent</strong> di PC kasir agar seluruh printer USB/OS langsung muncul otomatis:
+          </p>
+          <code className="block bg-white px-2.5 py-1.5 rounded border border-amber-200 font-mono text-[11px] text-gray-800">
+            node scripts/shapeup-print-agent/agent.mjs
+          </code>
+          <div className="flex items-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={refreshLocalAgent}
+              className="px-2.5 py-1 rounded bg-amber-800 text-white text-[11px] font-semibold cursor-pointer"
+            >
+              Pindai Ulang Agent
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAgentGuide(false)}
+              className="px-2.5 py-1 rounded text-[11px] text-amber-800 hover:underline cursor-pointer"
+            >
+              Tutup
+            </button>
+          </div>
+        </div>
+      )}
 
       {statusFeedback && (
         <div
@@ -417,17 +586,15 @@ export default function PrinterListTab({
       {/* Inline "+ Tambah Printer" Panel */}
       {showAddForm && (
         <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-4">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-gray-900 uppercase tracking-wider">
-              Tambah Printer Baru ke Perangkat Ini
-            </span>
+          <div className="text-xs font-bold text-gray-900 uppercase tracking-wider">
+            Tambah Printer Baru ke Perangkat Ini
           </div>
 
           {/* Connection Type Selector */}
           <div className="grid grid-cols-3 gap-2">
             {(
               [
-                { id: 'system', label: 'USB / Sistem OS', desc: 'Driver PC / Kabel' },
+                { id: 'system', label: 'USB / Sistem OS', desc: agentOnline ? `${agentPrinters.length} printer PC` : 'Driver PC / Kabel' },
                 { id: 'bluetooth', label: 'Bluetooth', desc: 'Thermal Portable' },
                 { id: 'lan', label: 'WiFi / LAN', desc: 'IP & Port 9100' }
               ] as const
@@ -483,8 +650,8 @@ export default function PrinterListTab({
                   {filteredAndroidBt.length === 0 ? (
                     <p className="text-xs text-gray-500 py-2">
                       {androidPairedList.length === 0
-                        ? 'Belum ada perangkat Bluetooth ter-pair di Android. Pasangkan printer di Pengaturan Bluetooth dulu.'
-                        : 'Tidak ada perangkat yang terdeteksi sebagai printer. Coba tampilkan semua perangkat di bawah.'}
+                        ? 'Belum ada perangkat Bluetooth ter-pair di Android.'
+                        : 'Tidak ada perangkat yang terdeteksi sebagai printer. Aktifkan opsi tampilkan semua di bawah.'}
                     </p>
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto">
@@ -523,7 +690,7 @@ export default function PrinterListTab({
                 </>
               ) : (
                 <p className="text-xs text-gray-600">
-                  Klik <strong>Simpan &amp; Hubungkan</strong> di bawah untuk membuka pemilih perangkat Web Bluetooth Chrome.
+                  Klik <strong>Simpan Printer</strong> di bawah untuk membuka pemilih perangkat Web Bluetooth Chrome.
                 </p>
               )}
             </div>
@@ -531,7 +698,7 @@ export default function PrinterListTab({
 
           {addConnType === 'lan' && (
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white p-3 rounded-lg border border-gray-200">
-              <div className="sm:col-span-1">
+              <div>
                 <label className="block text-[11px] font-semibold text-gray-700 mb-1">Nama Printer</label>
                 <input
                   type="text"
@@ -561,17 +728,47 @@ export default function PrinterListTab({
                   className="w-full px-2.5 py-1.5 text-xs border border-gray-300 rounded-lg font-mono"
                 />
               </div>
-              <p className="sm:col-span-3 text-[11px] text-amber-700 bg-amber-50 px-2.5 py-1.5 rounded border border-amber-200">
-                Di PC PWA, pastikan driver printer network sudah terpasang di OS. Untuk cetak TCP 9100 langsung dari APK Android akan aktif pada update APK Tahap 2.
-              </p>
             </div>
           )}
 
           {addConnType === 'system' && (
             <div className="space-y-2.5 bg-white p-3 rounded-lg border border-gray-200">
-              {osDetectedPrinters.length > 0 && (
+              {agentOnline && agentPrinters.length > 0 && (
                 <div>
-                  <div className="text-[11px] font-semibold text-gray-700 mb-1">Terdeteksi dari Sistem OS:</div>
+                  <div className="text-[11px] font-bold text-emerald-700 mb-1.5">
+                    Printer Terdeteksi Otomatis di Komputer Ini (Klik untuk pilih):
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto">
+                    {agentPrinters.map((p) => {
+                      const active = addAgentPrinterName === p.name
+                      return (
+                        <button
+                          key={p.name}
+                          type="button"
+                          onClick={() => {
+                            setAddName(p.name)
+                            setAddAgentPrinterName(p.name)
+                          }}
+                          className={`p-2 rounded-lg border text-left text-xs cursor-pointer ${
+                            active
+                              ? 'border-emerald-600 bg-emerald-50 text-emerald-900 font-bold'
+                              : 'border-gray-200 hover:bg-gray-50 text-gray-800'
+                          }`}
+                        >
+                          <div className="truncate">
+                            {p.name} {p.isDefault ? '(Default OS)' : ''}
+                          </div>
+                          {p.portName && <div className="text-[10px] text-gray-500 font-mono">{p.portName}</div>}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {!agentOnline && osDetectedPrinters.length > 0 && (
+                <div>
+                  <div className="text-[11px] font-semibold text-gray-700 mb-1">Terdeteksi dari Browser:</div>
                   <div className="flex flex-wrap gap-1.5">
                     {osDetectedPrinters.map((p) => (
                       <button
@@ -586,32 +783,38 @@ export default function PrinterListTab({
                   </div>
                 </div>
               )}
+
               <div>
                 <label className="block text-[11px] font-semibold text-gray-700 mb-1">Nama Printer / Driver OS</label>
                 <input
                   type="text"
                   value={addName}
-                  onChange={(e) => setAddName(e.target.value)}
+                  onChange={(e) => {
+                    setAddName(e.target.value)
+                    setAddAgentPrinterName(undefined)
+                  }}
                   placeholder="Mis. Kasir USB - EPSON TM-T82"
                   className="w-full px-2.5 py-1.5 text-xs border border-gray-300 rounded-lg"
                 />
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {OS_PRINTER_PRESETS.map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => {
-                      setAddName(preset.label)
-                      setAddPaperSize(preset.paperSize)
-                    }}
-                    className="px-2 py-1 rounded bg-gray-100 hover:bg-gray-200 text-[11px] text-gray-700 cursor-pointer"
-                  >
-                    + {preset.label}
-                  </button>
-                ))}
-              </div>
-              {osScanNote && <p className="text-[11px] text-gray-500">{osScanNote}</p>}
+
+              {!agentOnline && (
+                <div className="flex flex-wrap gap-1.5">
+                  {OS_PRINTER_PRESETS.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        setAddName(preset.label)
+                        setAddPaperSize(preset.paperSize)
+                      }}
+                      className="px-2 py-1 rounded bg-gray-100 hover:bg-gray-200 text-[11px] text-gray-700 cursor-pointer"
+                    >
+                      + {preset.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -632,7 +835,7 @@ export default function PrinterListTab({
               </select>
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-gray-700 mb-1">Cetak Apa di Printer Ini?</label>
+              <label className="block text-[11px] font-semibold text-gray-700 mb-1">Cetak Apa di Printer Ini? (Moka Style)</label>
               <div className="space-y-1.5 pt-0.5">
                 <label className="flex items-center gap-2 text-xs text-gray-800 cursor-pointer">
                   <input
@@ -641,25 +844,42 @@ export default function PrinterListTab({
                     onChange={(e) => setAddRoleReceipt(e.target.checked)}
                     className="rounded border-gray-300"
                   />
-                  <span>Struk Kasir (Receipt Pelanggan)</span>
+                  <span>🧾 Struk Belanja (Receipt Pelanggan)</span>
                 </label>
-                {modularStations.map((st) => (
-                  <label key={st.id} className="flex items-center gap-2 text-xs text-gray-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={addStationIds.includes(st.id)}
-                      onChange={(e) =>
-                        setAddStationIds((prev) =>
-                          e.target.checked ? [...prev, st.id] : prev.filter((id) => id !== st.id)
-                        )
-                      }
-                      className="rounded border-gray-300"
-                    />
-                    <span>
-                      {st.icon || '🍳'} Tiket {st.name}
-                    </span>
-                  </label>
-                ))}
+                <label className="flex items-center gap-2 text-xs text-gray-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={addRoleKitchen}
+                    onChange={(e) => setAddRoleKitchen(e.target.checked)}
+                    className="rounded border-gray-300"
+                  />
+                  <span>🍳 Tiket Pesanan (Dapur / Bar)</span>
+                </label>
+                {addRoleKitchen && categories.length > 0 && (
+                  <div className="pl-5 pt-1 flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                    {categories.map((cat) => {
+                      const checked = addCategoryIds.includes(cat.id)
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() =>
+                            setAddCategoryIds((prev) =>
+                              checked ? prev.filter((id) => id !== cat.id) : [...prev, cat.id]
+                            )
+                          }
+                          className={`px-2 py-0.5 rounded-full text-[11px] border cursor-pointer ${
+                            checked
+                              ? 'bg-amber-600 text-white border-amber-600'
+                              : 'bg-gray-50 text-gray-700 border-gray-200'
+                          }`}
+                        >
+                          {cat.name}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -686,18 +906,20 @@ export default function PrinterListTab({
         </div>
       )}
 
-      {/* Registered Printers List (Moka POS Role Matrix) */}
+      {/* Registered Printers List (Moka POS Role Matrix + Direct Category Routing) */}
       <div className="space-y-3">
         {printers.map((printer) => {
           const isEditing = editingPrinterId === printer.id
+          const isKitchenEnabled = Boolean(printer.roles.kitchenTicket)
+          const isKitchenExpanded = expandedKitchenId === printer.id
           const dims = resolvePaperDimensions(printer.paperSize)
+          const selectedCats = printer.roles.categoryIds || []
+
           return (
             <div
               key={printer.id}
               className={`rounded-xl border p-4 transition-all ${
-                printer.roles.receipt
-                  ? 'bg-white border-gray-900 shadow-xs'
-                  : 'bg-white border-gray-200'
+                printer.roles.receipt ? 'bg-white border-gray-900 shadow-xs' : 'bg-white border-gray-200'
               }`}
             >
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -712,7 +934,12 @@ export default function PrinterListTab({
                     </span>
                     {printer.roles.receipt && (
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-600 text-white">
-                        Aktif: Struk Kasir
+                        Aktif: Struk Belanja
+                      </span>
+                    )}
+                    {isKitchenEnabled && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-600 text-white">
+                        Tiket Pesanan ({selectedCats.length} kategori)
                       </span>
                     )}
                   </div>
@@ -762,27 +989,62 @@ export default function PrinterListTab({
                       : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100'
                   }`}
                 >
-                  🧾 Struk Kasir
+                  🧾 Struk Belanja
                 </button>
-
-                {modularStations.map((st) => {
-                  const assigned = printer.roles.stationIds.includes(st.id)
-                  return (
-                    <button
-                      key={st.id}
-                      type="button"
-                      onClick={() => handleToggleStationRole(printer, st.id)}
-                      className={`px-2.5 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
-                        assigned
-                          ? 'bg-amber-600 text-white border-amber-600'
-                          : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100'
-                      }`}
-                    >
-                      {st.icon || '🍳'} {st.name}
-                    </button>
-                  )
-                })}
+                <button
+                  type="button"
+                  onClick={() => handleToggleKitchenRole(printer)}
+                  className={`px-2.5 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                    isKitchenEnabled
+                      ? 'bg-amber-600 text-white border-amber-600'
+                      : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100'
+                  }`}
+                >
+                  🍳 Tiket Pesanan (Dapur / Bar)
+                </button>
+                {isKitchenEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => setExpandedKitchenId(isKitchenExpanded ? null : printer.id)}
+                    className="px-2.5 py-1 rounded-full text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 hover:bg-amber-100 cursor-pointer"
+                  >
+                    {isKitchenExpanded ? 'Tutup Kategori ▲' : `Pilih Kategori Menu (${selectedCats.length}) ▼`}
+                  </button>
+                )}
               </div>
+
+              {/* Moka POS Direct Category Assignment inside Printer Card */}
+              {isKitchenEnabled && isKitchenExpanded && (
+                <div className="mt-3 pt-3 border-t border-amber-100 bg-amber-50/50 rounded-lg p-3 space-y-2">
+                  <div className="text-[11px] font-bold text-amber-900">
+                    Centang Kategori Produk yang Dicetak ke &ldquo;{printer.name}&rdquo;:
+                  </div>
+                  {categories.length === 0 ? (
+                    <p className="text-xs text-gray-500">Belum ada kategori produk.</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {categories.map((cat) => {
+                        const checked = selectedCats.includes(cat.id)
+                        return (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            onClick={() => handleTogglePrinterCategory(printer, cat.id)}
+                            className={`px-2.5 py-1 rounded-full text-xs font-medium border cursor-pointer transition-colors ${
+                              checked
+                                ? 'bg-amber-600 text-white border-amber-600'
+                                : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'
+                            }`}
+                          >
+                            {checked ? '✓ ' : ''}
+                            {cat.name}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Inline Calibration Panel (Per-Printer Paper & Margin Offset) */}
               {isEditing && (
@@ -857,4 +1119,3 @@ export default function PrinterListTab({
     </div>
   )
 }
-

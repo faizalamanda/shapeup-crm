@@ -1,4 +1,6 @@
 // ShapeUp POS Hardware-Agnostic Printer Abstraction Layer
+import { printViaLocalAgent } from './localPrintAgent'
+import { uint8ArrayToBase64 } from './imageDither'
 
 export type PaperWidthUnit = 'mm' | 'cm' | 'in' | 'px' | 'chars'
 export type PaperSizePreset = '58mm' | '76mm' | '80mm' | '104mm' | '120mm' | '140mm' | '241mm' | 'A4'
@@ -548,6 +550,9 @@ export interface ReceiptData {
   queueNumber?: string | number
   showQueueNumber?: boolean
   returnNumber?: string
+  agentPrinterName?: string
+  lanIp?: string
+  lanPort?: number
   originalOrderNumber?: string
   returnReason?: string
   refundBreakdown?: Array<{ method: string; amount: number }>
@@ -2797,6 +2802,57 @@ export class BrowserSystemPrinterAdapter implements PrinterAdapter {
       const btAdapter = new WebBluetoothPrinterAdapter()
       return btAdapter.print(receipt, size)
     }
+
+    // Try ShapeUp Local Print Agent if printer is configured for Agent/LAN
+    let targetPrinterName = receipt.agentPrinterName
+    let targetLanIp = receipt.lanIp
+    let targetLanPort = receipt.lanPort
+
+    if (!targetPrinterName && !targetLanIp && typeof window !== 'undefined') {
+      try {
+        const devId = localStorage.getItem('shapeup_pos_printer_device_id')
+        if (devId) {
+          const raw = localStorage.getItem(`shapeup_pos_device_printers_v1_${devId}`)
+          if (raw) {
+            const list = JSON.parse(raw) as Array<{
+              roles?: { receipt?: boolean }
+              connectionType?: string
+              agentPrinterName?: string
+              lanIp?: string
+              lanPort?: number
+            }>
+            const active = Array.isArray(list) ? list.find((p) => p?.roles?.receipt) : undefined
+            if (active?.lanIp) {
+              targetLanIp = active.lanIp
+              targetLanPort = active.lanPort || 9100
+            } else if (active?.agentPrinterName) {
+              targetPrinterName = active.agentPrinterName
+            }
+          }
+        }
+      } catch {}
+    }
+
+    if (targetLanIp || targetPrinterName) {
+      const escPos = encodeReceiptToEscPos(receipt, size)
+      const agentRes = await printViaLocalAgent({
+        rawBase64: uint8ArrayToBase64(escPos),
+        printerName: targetPrinterName,
+        lanIp: targetLanIp,
+        lanPort: targetLanPort
+      })
+      if (agentRes.success) {
+        return { success: true, message: agentRes.message }
+      }
+      // If user explicitly targeted a LAN IP and agent is offline, return clear error instead of silent wrong dialog
+      if (targetLanIp) {
+        return {
+          success: false,
+          message: agentRes.message || 'Local Print Agent PC belum berjalan. Jalankan agent.mjs untuk mencetak ke IP LAN.'
+        }
+      }
+    }
+
     return printReceiptViaIframe(receipt, size)
   }
 }
