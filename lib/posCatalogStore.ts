@@ -437,6 +437,7 @@ export async function fetchPosCatalog(
               .from('products')
               .select('id, business_id, name, sku, price, cost_price, stock_quantity, stock_type, category_id, type, prevent_below_hpp')
               .eq('business_id', businessId)
+              .is('archived_at', null)
               .order('name', { ascending: true })
               .order('id', { ascending: true })
               .range(from, to)
@@ -503,6 +504,7 @@ export async function searchPosCatalogServer(
       .from('products')
       .select('*')
       .eq('business_id', businessId)
+      .is('archived_at', null)
       .ilike('name', `%${firstToken}%`)
       .order('name', { ascending: true })
       .limit(120)
@@ -512,6 +514,7 @@ export async function searchPosCatalogServer(
           .from('products')
           .select('*')
           .eq('business_id', businessId)
+          .is('archived_at', null)
           .ilike('sku', `%${cleanQ}%`)
           .order('name', { ascending: true })
           .limit(60)
@@ -555,6 +558,7 @@ export async function searchPosCatalogServer(
           .from('products')
           .select('*')
           .eq('business_id', businessId)
+          .is('archived_at', null)
           .in('id', parentIds)
         for (const p of extraProds || []) {
           if (p?.id && !prodMap.has(p.id)) {

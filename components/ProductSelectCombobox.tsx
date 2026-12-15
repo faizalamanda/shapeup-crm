@@ -15,6 +15,11 @@ export type ProductComboboxItem = {
   stock_quantity?: number | null
   stock_type?: string | null
   is_variant?: boolean
+  is_alias?: boolean
+  alias_id?: string
+  target_product_name?: string
+  target_product_sku?: string | null
+  supplier_name?: string | null
 }
 
 const formatIDR = (value: number) => {
@@ -226,10 +231,11 @@ export function ProductSelectCombobox({
             {visibleProducts.length > 0 ? (
             <>
               {visibleProducts.map((p, idx) => {
-                const itemKey = p.variant_id ? `${p.id}_${p.variant_id}` : p.id
-                const isSelected =
-                  (selectedProductId === p.id && ((selectedVariantId && p.variant_id === selectedVariantId) || (!selectedVariantId && !p.variant_id))) ||
-                  (selectedProductName && (p.name || '').toLowerCase() === selectedProductName.toLowerCase())
+                const itemKey = p.alias_id ? `alias_${p.alias_id}` : p.variant_id ? `${p.id}_${p.variant_id}` : p.id
+                const isSelected = p.is_alias
+                  ? Boolean(selectedProductName && (p.name || '').toLowerCase() === selectedProductName.toLowerCase() && selectedProductId === p.id)
+                  : (selectedProductId === p.id && ((selectedVariantId && p.variant_id === selectedVariantId) || (!selectedVariantId && !p.variant_id)) && !products.some(a => a.is_alias && a.id === p.id && (a.name || '').toLowerCase() === (selectedProductName || '').toLowerCase())) ||
+                    Boolean(selectedProductName && (p.name || '').toLowerCase() === selectedProductName.toLowerCase())
                 const isHighlighted = idx === activeIndex
                 const displayPrice = showCostPrice ? (p.cost_price ?? p.price) : p.price
                 const isTracked = !p.stock_type || p.stock_type === 'tracked'
@@ -259,12 +265,24 @@ export function ProductSelectCombobox({
                     }`}
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="font-medium text-slate-800 leading-snug">{p.name}</div>
-                      {(p.sku || hasStockInfo) && (
+                      <div className="flex items-center flex-wrap gap-1.5">
+                        <span className="font-medium text-slate-800 leading-snug">{p.name}</span>
+                        {p.is_alias && p.target_product_name && (
+                          <span className="text-[10.5px] font-medium px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/70">
+                            → {p.target_product_name}
+                          </span>
+                        )}
+                      </div>
+                      {(p.sku || hasStockInfo || p.supplier_name) && (
                         <div className="flex items-center flex-wrap gap-1.5 mt-0.5">
                           {p.sku && (
                             <span className="text-[11px] font-mono text-slate-500">
                               SKU: {p.sku}
+                            </span>
+                          )}
+                          {p.supplier_name && (
+                            <span className="text-[11px] font-medium text-slate-500">
+                              Vendor: {p.supplier_name}
                             </span>
                           )}
                           {hasStockInfo && (

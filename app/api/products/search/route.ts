@@ -99,7 +99,7 @@ export async function GET(req: Request) {
 
     // Helper untuk menerapkan filter dropdown (category, type, stock_type) ke query builder
     const applyDropdownFilters = (qBuilder: any) => {
-      let qb = qBuilder.eq('business_id', businessId)
+      let qb = qBuilder.eq('business_id', businessId).is('archived_at', null)
       if (categoryId) qb = qb.eq('category_id', categoryId)
       if (productType) qb = qb.eq('type', productType)
       if (stockType) qb = qb.eq('stock_type', stockType)

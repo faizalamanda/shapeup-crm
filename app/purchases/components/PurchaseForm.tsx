@@ -8,6 +8,12 @@ import { PageLayout } from '@/components/ui/PageLayout'
 import { SupplierSelectCombobox } from '@/components/SupplierSelectCombobox'
 import { ProductSelectCombobox, ProductComboboxItem } from '@/components/ProductSelectCombobox'
 import { fetchAllBusinessProducts } from '@/lib/chunkedQueryHelper'
+import {
+  ProductAlias,
+  fetchProductAliases,
+  getCachedProductAliases,
+  buildPurchaseComboboxItems,
+} from '@/lib/productAliasHelper'
 import QuickAddSupplierModal from '@/components/QuickAddSupplierModal'
 import ProductModal, { SavedProductResult } from '@/components/ProductModal'
 import { useModalBackHandler } from '@/hooks/useModalBackHandler'
@@ -138,6 +144,7 @@ export function PurchaseForm({ purchaseId }: Props) {
 
   const [suppliers, setSuppliers] = useState<Supplier[]>([])
   const [products, setProducts] = useState<Product[]>([])
+  const [productAliases, setProductAliases] = useState<ProductAlias[]>([])
   const [accounts, setAccounts] = useState<Account[]>([])
   const [availableTaxes, setAvailableTaxes] = useState<BusinessTaxRate[]>([])
   const [loadingPurchase, setLoadingPurchase] = useState(isEdit)
@@ -362,10 +369,14 @@ export function PurchaseForm({ purchaseId }: Props) {
     if (cachedProducts && cachedProducts.length > 0) {
       setProducts(cachedProducts)
     }
+    const cachedAliases = getCachedProductAliases(activeBizId)
+    if (cachedAliases && cachedAliases.length > 0) {
+      setProductAliases(cachedAliases)
+    }
     let cancelled = false
     ;(async () => {
       try {
-        const [supRes, prodData, accRes, taxRes] = await Promise.all([
+        const [supRes, prodData, accRes, taxRes, aliasData] = await Promise.all([
           fetch(`/api/suppliers?business_id=${encodeURIComponent(activeBizId)}`),
           fetchAllBusinessProducts<Product>(supabase, activeBizId, {
             selectWithVariants:
@@ -377,7 +388,8 @@ export function PurchaseForm({ purchaseId }: Props) {
           supabase.from('accounts').select('id, code, name, type').eq('business_id', activeBizId).order('code', { ascending: true }),
           fetch(`/api/taxes?business_id=${encodeURIComponent(activeBizId)}`)
             .then(r => (r.ok ? r.json() : null))
-            .catch(() => null)
+            .catch(() => null),
+          fetchProductAliases(activeBizId)
         ])
         if (cancelled) return
         const nextSuppliers = supRes.ok ? await supRes.json() : cached?.suppliers || []
@@ -392,6 +404,9 @@ export function PurchaseForm({ purchaseId }: Props) {
         if (prodData) {
           setProducts(prodData)
           setCachedPurchaseProducts(activeBizId, prodData)
+        }
+        if (Array.isArray(aliasData)) {
+          setProductAliases(aliasData)
         }
         if (accRes.data) setAccounts(nextAccounts)
         if (taxRes?.taxes && Array.isArray(taxRes.taxes)) setAvailableTaxes(nextTaxes)
@@ -452,7 +467,20 @@ export function PurchaseForm({ purchaseId }: Props) {
         })
       }
     }
-    return list
+    return buildPurchaseComboboxItems(list, productAliases, supplierId) as ComboProduct[]
+  }, [products, productAliases, supplierId])
+
+  const internalProductNameMap = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const p of products) {
+      map.set(`${p.id}:`, p.name)
+      if (Array.isArray(p.product_variants)) {
+        for (const v of p.product_variants) {
+          map.set(`${p.id}:${v.id}`, `${p.name} - ${v.name}`)
+        }
+      }
+    }
+    return map
   }, [products])
 
   const paymentAccounts = useMemo(() => accounts.filter(a => a.type === 'ASSET' && a.code.startsWith('101')), [accounts])
@@ -1160,6 +1188,19 @@ export function PurchaseForm({ purchaseId }: Props) {
                             }
                       }
                     />
+                    {item.product_id && (() => {
+                      const targetName =
+                        internalProductNameMap.get(`${item.product_id}:${item.variant_id || ''}`) ||
+                        internalProductNameMap.get(`${item.product_id}:`)
+                      if (targetName && targetName.toLowerCase() !== (item.name || '').trim().toLowerCase()) {
+                        return (
+                          <div className="mt-1 text-[11px] text-indigo-600 font-medium">
+                            Stok masuk ke: {targetName}
+                          </div>
+                        )
+                      }
+                      return null
+                    })()}
                   </div>
 
                   <div className="grid grid-cols-2 gap-3">
@@ -1270,6 +1311,19 @@ export function PurchaseForm({ purchaseId }: Props) {
                                 }
                           }
                         />
+                        {item.product_id && (() => {
+                          const targetName =
+                            internalProductNameMap.get(`${item.product_id}:${item.variant_id || ''}`) ||
+                            internalProductNameMap.get(`${item.product_id}:`)
+                          if (targetName && targetName.toLowerCase() !== (item.name || '').trim().toLowerCase()) {
+                            return (
+                              <div className="mt-1 text-[11px] text-indigo-600 font-medium">
+                                Stok masuk ke: {targetName}
+                              </div>
+                            )
+                          }
+                          return null
+                        })()}
                       </td>
                       <td className="p-2 text-center">
                         <input

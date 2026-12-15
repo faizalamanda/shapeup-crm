@@ -12,6 +12,8 @@ import {
   normalizeWholesaleTiers,
   validateWholesaleTiers
 } from '@/lib/pricing/wholesalePricing'
+import { ProductAliasSection } from '@/components/ProductAliasSection'
+import { MergeProductAliasModal } from '@/components/MergeProductAliasModal'
 
 type Category = {
   id: string
@@ -86,7 +88,7 @@ type MatrixAttribute = {
   values: string
 }
 
-type ModalTab = 'general' | 'variants' | 'wholesale' | 'modifiers' | 'recipe'
+type ModalTab = 'general' | 'variants' | 'wholesale' | 'modifiers' | 'recipe' | 'aliases'
 
 export type SavedProductVariantResult = {
   id: string
@@ -262,6 +264,7 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
   const isSavingRef = useRef(false)
   const [mounted, setMounted] = useState(false)
   const [activeTab, setActiveTab] = useState<ModalTab>('general')
+  const [isMergeAliasOpen, setIsMergeAliasOpen] = useState(false)
   const [categories, setCategories] = useState<Category[]>([])
   const [availableProducts, setAvailableProducts] = useState<IngredientProductOption[]>([])
   const [loadingCategories, setLoadingCategories] = useState(false)
@@ -1472,6 +1475,19 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
                 </span>
               )}
             </button>
+
+            {product?.id && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('aliases')}
+                className={`px-4 py-2.5 rounded-t-xl text-xs font-extrabold transition border-b-2 flex items-center gap-2 whitespace-nowrap cursor-pointer ${activeTab === 'aliases'
+                  ? 'bg-slate-50 text-indigo-700 border-indigo-600'
+                  : 'text-slate-500 border-transparent hover:text-slate-800 hover:bg-slate-50/60'
+                  }`}
+              >
+                <span>Alias Pembelian</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -3196,6 +3212,18 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
                 </div>
               </div>
             )}
+
+            {activeTab === 'aliases' && product?.id && (
+              <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-6 shadow-2xs">
+                <ProductAliasSection
+                  businessId={businessId}
+                  productId={product.id}
+                  productName={product.name}
+                  variants={variantRows.map(v => ({ id: v.id, name: v.name }))}
+                  onOpenMergeModal={() => setIsMergeAliasOpen(true)}
+                />
+              </div>
+            )}
           </div>
         </form>
 
@@ -3238,6 +3266,24 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
           </div>
         </div>
       </div>
+      {product?.id && (
+        <MergeProductAliasModal
+          isOpen={isMergeAliasOpen}
+          businessId={businessId}
+          sourceProduct={{
+            id: product.id,
+            name: product.name,
+            sku: product.sku || null,
+            stock_quantity: Number(product.stock_quantity || 0),
+            cost_price: Number(product.cost_price || 0),
+          }}
+          onClose={() => setIsMergeAliasOpen(false)}
+          onSuccess={() => {
+            onSave()
+            onClose()
+          }}
+        />
+      )}
     </div>,
     document.body
   )

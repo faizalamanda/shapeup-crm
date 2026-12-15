@@ -387,7 +387,7 @@ export async function GET(req: Request) {
           .select('id, name, code, type, is_default')
           .eq('business_id', businessId)
           .neq('code', 'STORE-1'),
-        supabase.from('products').select('id, name, sku, unit, stock_quantity, cost_price').eq('business_id', businessId)
+        supabase.from('products').select('id, name, sku, unit, stock_quantity, cost_price').eq('business_id', businessId).is('archived_at', null)
       ])
 
       // Auto-cleanup legacy STORE-1 if present in DB
@@ -498,6 +498,7 @@ export async function GET(req: Request) {
         .from('products')
         .select('id, name, sku, stock_quantity, cost_price, category_id, product_variants(id, name, sku, stock_quantity, cost_price)')
         .eq('business_id', businessId)
+        .is('archived_at', null)
 
       statsQuery = applyCategoryFilter(statsQuery)
 
@@ -510,6 +511,7 @@ export async function GET(req: Request) {
           .from('products')
           .select('id, name, sku, stock_quantity, cost_price, category_id')
           .eq('business_id', businessId)
+          .is('archived_at', null)
         fallbackStatsQuery = applyCategoryFilter(fallbackStatsQuery)
         const fbRes = await fallbackStatsQuery
         prodStats = (fbRes.data as any) || []
