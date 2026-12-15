@@ -685,13 +685,6 @@ export function generateReceiptHtml(receipt: ReceiptData, paperSize?: PaperSize)
   const containerMargin = alignSpec.cssMargin
   const hasVisibleLogo = Boolean(receipt.showLogo && (receipt.logoBase64 || receipt.logoUrl))
   const isFullPageSheet = dims.isPageSheet && !dims.isDotMatrixContinuous
-  // Hardware Top-Margin Anti-Clip Guard for Epson LX-310 / System GDI Printers:
-  // Epson LX-310 has a 4.2mm (0.17") unprintable top margin zone near the tear-off perforation.
-  // When printing without a logo, ensure at least 5.5mm–6mm top padding so the store name on line 1 is never sliced in half.
-  const safeTopPaddingOverride = !hasVisibleLogo && !isFullPageSheet
-    ? (dims.isDotMatrixContinuous ? '6mm' : '5.5mm')
-    : null
-  const fontFamily = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif'
   // On 9-pin Impact Dot-Matrix printers (Epson LX-310 / TM-U220), gray colors (#444/#555) and #f7f7f7 shading
   // cause slow multi-pass pin dithering. Force 100% pure black (#000) & transparent background on dot-matrix sizes.
   const isAntiDither = Boolean(
@@ -699,6 +692,13 @@ export function generateReceiptHtml(receipt: ReceiptData, paperSize?: PaperSize)
     dims.rawPaperSize === '76mm' ||
     Math.abs(dims.widthMm - 76) < 1.5
   )
+  // Hardware Top-Margin Anti-Clip Guard for Epson LX-310 / 9-Pin Impact Printers:
+  // Epson LX-310 has a 4.2mm (0.17") unprintable top margin zone near the tear-off perforation.
+  // Apply ONLY to Dot-Matrix / Impact targets so standard 58mm/80mm thermal rolls keep clean compact padding.
+  const safeTopPaddingOverride = !hasVisibleLogo && !isFullPageSheet && isAntiDither
+    ? (dims.isDotMatrixContinuous ? '6mm' : '5.5mm')
+    : null
+  const fontFamily = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif'
   // SaaS Industry Standard (Accurate / Olsera / Jurnal) for LX-310 Half-Size Paper (>= 95mm printable width):
   // Use compact 1-line tabular item rows and tighter vertical spacing so 12-18 items fit inside a 5.5" (14cm) half-sheet.
   const isCompactHalfSheetLx310 = Boolean(dims.isDotMatrixContinuous && dims.printableWidthMm >= 95)
@@ -1012,7 +1012,7 @@ export function generateReceiptHtml(receipt: ReceiptData, paperSize?: PaperSize)
     }
     .receipt-container {
       width: ${containerWidth};
-      max-width: ${containerWidth};
+      max-width: 100%;
       margin: ${containerMargin};
       padding: ${containerPadding};${safeTopPaddingOverride ? `\n      padding-top: ${safeTopPaddingOverride};` : ''}
       box-sizing: border-box;

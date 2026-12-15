@@ -169,7 +169,7 @@ export async function POST(req: Request) {
       sound_buzzer = true,
       auto_cut = true,
       is_active = true,
-      category_ids = []
+      category_ids
     } = body
 
     const cleanName = String(name || '').trim()
