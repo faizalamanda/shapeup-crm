@@ -242,11 +242,13 @@ export function InvoiceForm({ mode, invoiceId }: InvoiceFormProps) {
   // Omnichannel Attribution & Shipping
   const [sourcePlatform, setSourcePlatform] = useState<string>('Invoice')
   const [customSourcePlatform, setCustomSourcePlatform] = useState<string>('')
+  const [isAddingCustomChannel, setIsAddingCustomChannel] = useState<boolean>(false)
   const [sourceOrderRef, setSourceOrderRef] = useState<string>('')
   const [utmSource, setUtmSource] = useState<string>('')
   const [utmCampaign, setUtmCampaign] = useState<string>('')
   const [courier, setCourier] = useState<string>('')
   const [customCourier, setCustomCourier] = useState<string>('')
+  const [isAddingCustomCourier, setIsAddingCustomCourier] = useState<boolean>(false)
   const [trackingNumber, setTrackingNumber] = useState<string>('')
 
   // Custom Styling
@@ -777,6 +779,81 @@ export function InvoiceForm({ mode, invoiceId }: InvoiceFormProps) {
       ? ' (11/12)'
       : ` (${Math.round((customRatioLine.dpp_ratio ?? 1) * 1000) / 10}%)`
     : ''
+
+  const commitCustomOption = useCallback((
+    rawValue: string,
+    standardList: string[],
+    existingCustomList: string[],
+    setCustomList: React.Dispatch<React.SetStateAction<string[]>>,
+    setSelectedValue: React.Dispatch<React.SetStateAction<string>>,
+    cacheKey: 'custom_channels' | 'custom_couriers'
+  ): boolean => {
+    const trimmed = rawValue.trim()
+    if (!trimmed) return false
+
+    const matched =
+      findCaseInsensitiveMatch(trimmed, standardList) ||
+      findCaseInsensitiveMatch(trimmed, existingCustomList)
+    if (matched) {
+      setSelectedValue(matched)
+      return true
+    }
+
+    const updated = [...existingCustomList, trimmed].sort((a, b) => a.localeCompare(b, 'id'))
+    setCustomList(updated)
+    setSelectedValue(trimmed)
+
+    if (businessId) {
+      const cached = getCachedInvoiceLookups(businessId)
+      if (cached) {
+        setCachedInvoiceLookups(businessId, {
+          ...cached,
+          customOptions: {
+            ...cached.customOptions,
+            [cacheKey]: updated
+          }
+        })
+      }
+      if (typeof window !== 'undefined') {
+        try {
+          const lsKey = `su_invoice_custom_opts_${businessId}`
+          const existingLs = JSON.parse(localStorage.getItem(lsKey) || '{}')
+          localStorage.setItem(lsKey, JSON.stringify({ ...existingLs, [cacheKey]: updated }))
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    return true
+  }, [businessId])
+
+  const handleConfirmCustomChannel = useCallback(() => {
+    if (commitCustomOption(
+      customSourcePlatform,
+      STANDARD_INVOICE_CHANNELS,
+      serverCustomChannels,
+      setServerCustomChannels,
+      setSourcePlatform,
+      'custom_channels'
+    )) {
+      setCustomSourcePlatform('')
+      setIsAddingCustomChannel(false)
+    }
+  }, [commitCustomOption, customSourcePlatform, serverCustomChannels])
+
+  const handleConfirmCustomCourier = useCallback(() => {
+    if (commitCustomOption(
+      customCourier,
+      STANDARD_INVOICE_COURIERS,
+      serverCustomCouriers,
+      setServerCustomCouriers,
+      setCourier,
+      'custom_couriers'
+    )) {
+      setCustomCourier('')
+      setIsAddingCustomCourier(false)
+    }
+  }, [commitCustomOption, customCourier, serverCustomCouriers])
 
   const handleSubmit = async (e?: React.FormEvent, overrideStatus?: InvoiceDocStatus) => {
     e?.preventDefault()
@@ -1469,10 +1546,31 @@ export function InvoiceForm({ mode, invoiceId }: InvoiceFormProps) {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
-                  <label className={labelCls}>Kanal Penjualan</label>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-xs font-medium text-slate-600">Kanal Penjualan</label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isAddingCustomChannel || sourcePlatform === 'Lainnya') {
+                          setIsAddingCustomChannel(false)
+                          setCustomSourcePlatform('')
+                          if (sourcePlatform === 'Lainnya') setSourcePlatform('Invoice')
+                        } else {
+                          setIsAddingCustomChannel(true)
+                        }
+                      }}
+                      className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 hover:underline cursor-pointer"
+                    >
+                      {isAddingCustomChannel || sourcePlatform === 'Lainnya' ? 'Batal' : '+ Tambah Kanal'}
+                    </button>
+                  </div>
                   <select
                     value={sourcePlatform}
-                    onChange={e => setSourcePlatform(e.target.value)}
+                    onChange={e => {
+                      const val = e.target.value
+                      setSourcePlatform(val)
+                      setIsAddingCustomChannel(val === 'Lainnya')
+                    }}
                     className={inputCls}
                   >
                     <optgroup label="Kanal Standar">
@@ -1483,16 +1581,33 @@ export function InvoiceForm({ mode, invoiceId }: InvoiceFormProps) {
                         {serverCustomChannels.map(ch => <option key={ch} value={ch}>{ch}</option>)}
                       </optgroup>
                     )}
-                    <option value="Lainnya">+ Kanal Lainnya...</option>
+                    <option value="Lainnya">+ Tambah Kanal Baru...</option>
                   </select>
-                  {sourcePlatform === 'Lainnya' && (
-                    <input
-                      type="text"
-                      placeholder="Nama kanal kustom (mis. Lazada)"
-                      value={customSourcePlatform}
-                      onChange={e => setCustomSourcePlatform(e.target.value)}
-                      className={inputCls + ' mt-2'}
-                    />
+                  {(isAddingCustomChannel || sourcePlatform === 'Lainnya') && (
+                    <div className="flex items-center gap-2 mt-2">
+                      <input
+                        type="text"
+                        placeholder="Nama kanal kustom (mis. Lazada)"
+                        value={customSourcePlatform}
+                        onChange={e => setCustomSourcePlatform(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            handleConfirmCustomChannel()
+                          }
+                        }}
+                        className={inputCls}
+                        autoFocus
+                      />
+                      <button
+                        type="button"
+                        onClick={handleConfirmCustomChannel}
+                        disabled={!customSourcePlatform.trim()}
+                        className="shrink-0 min-h-[38px] px-3.5 py-2 rounded-md text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 transition-colors cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        + Tambah
+                      </button>
+                    </div>
                   )}
                 </div>
                 <div>
@@ -1506,29 +1621,69 @@ export function InvoiceForm({ mode, invoiceId }: InvoiceFormProps) {
                   />
                 </div>
                 <div>
-                  <label className={labelCls}>Kurir / Pengiriman</label>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-xs font-medium text-slate-600">Kurir / Pengiriman</label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isAddingCustomCourier || courier === 'Lainnya') {
+                          setIsAddingCustomCourier(false)
+                          setCustomCourier('')
+                          if (courier === 'Lainnya') setCourier('')
+                        } else {
+                          setIsAddingCustomCourier(true)
+                        }
+                      }}
+                      className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 hover:underline cursor-pointer"
+                    >
+                      {isAddingCustomCourier || courier === 'Lainnya' ? 'Batal' : '+ Tambah Kurir'}
+                    </button>
+                  </div>
                   <select
                     value={courier}
-                    onChange={e => setCourier(e.target.value)}
+                    onChange={e => {
+                      const val = e.target.value
+                      setCourier(val)
+                      setIsAddingCustomCourier(val === 'Lainnya')
+                    }}
                     className={inputCls}
                   >
                     <option value="">— Pilih Kurir —</option>
-                    {STANDARD_INVOICE_COURIERS.map(c => <option key={c} value={c}>{c}</option>)}
+                    <optgroup label="Kurir Standar">
+                      {STANDARD_INVOICE_COURIERS.map(c => <option key={c} value={c}>{c}</option>)}
+                    </optgroup>
                     {serverCustomCouriers.length > 0 && (
                       <optgroup label="Kurir Kustom Bisnis Anda">
                         {serverCustomCouriers.map(c => <option key={c} value={c}>{c}</option>)}
                       </optgroup>
                     )}
-                    <option value="Lainnya">+ Kurir Lainnya...</option>
+                    <option value="Lainnya">+ Tambah Kurir Baru...</option>
                   </select>
-                  {courier === 'Lainnya' && (
-                    <input
-                      type="text"
-                      placeholder="Nama kurir..."
-                      value={customCourier}
-                      onChange={e => setCustomCourier(e.target.value)}
-                      className={inputCls + ' mt-2'}
-                    />
+                  {(isAddingCustomCourier || courier === 'Lainnya') && (
+                    <div className="flex items-center gap-2 mt-2">
+                      <input
+                        type="text"
+                        placeholder="Nama kurir baru (mis. Indah Cargo)"
+                        value={customCourier}
+                        onChange={e => setCustomCourier(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            handleConfirmCustomCourier()
+                          }
+                        }}
+                        className={inputCls}
+                        autoFocus
+                      />
+                      <button
+                        type="button"
+                        onClick={handleConfirmCustomCourier}
+                        disabled={!customCourier.trim()}
+                        className="shrink-0 min-h-[38px] px-3.5 py-2 rounded-md text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 transition-colors cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        + Tambah
+                      </button>
+                    </div>
                   )}
                 </div>
                 <div>
