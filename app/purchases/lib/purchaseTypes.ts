@@ -97,7 +97,7 @@ export type Purchase = {
   tax_total?: number | null
   tax_lines?: Record<string, unknown>[] | null
   created_at: string
-  suppliers?: { id: string; name: string } | null
+  suppliers?: { id: string; name: string; phone?: string | null; email?: string | null; address?: string | null } | null
 }
 
 /** List views (Zoho-style "View" dropdown). */

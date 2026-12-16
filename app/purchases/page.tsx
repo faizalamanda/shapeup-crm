@@ -9,6 +9,8 @@ import { Pagination } from '../components/Pagination'
 import { invalidateAccountingReportCache } from '../accounting/utils'
 import { FullScreenModal } from '@/components/ui/FullScreenModal'
 import { extractPurchaseTaxSummary } from '@/lib/taxEngine'
+import { exportPurchasesToFile } from './lib/purchaseExport'
+import { printPurchasePdf, type PurchasePdfMode } from './lib/purchasePdf'
 import { PurchaseDetailModal } from './components/PurchaseDetailModal'
 import { PaymentSuccessPayload, RecordPaymentModal } from './components/RecordPaymentModal'
 import { ReceiveGoodsModal, ReceiveSuccessPayload } from './components/ReceiveGoodsModal'
@@ -109,6 +111,18 @@ export default function PurchasesPage() {
   const [selectedPayments, setSelectedPayments] = useState<PurchasePaymentCacheRow[]>([])
   const [paymentsLoading, setPaymentsLoading] = useState(false)
   const [paymentRefreshKey, setPaymentRefreshKey] = useState(0)
+  const [exportMenuOpen, setExportMenuOpen] = useState(false)
+  const [isExporting, setIsExporting] = useState(false)
+
+  useEffect(() => {
+    if (!exportMenuOpen) return
+    const onDown = (e: MouseEvent) => {
+      if ((e.target as HTMLElement | null)?.closest('[data-purchase-export-menu="true"]')) return
+      setExportMenuOpen(false)
+    }
+    document.addEventListener('mousedown', onDown, true)
+    return () => document.removeEventListener('mousedown', onDown, true)
+  }, [exportMenuOpen])
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 1024px)')
@@ -431,6 +445,54 @@ export default function PurchasesPage() {
     }
   }
 
+  const handleExportList = async (format: 'xlsx' | 'csv') => {
+    setExportMenuOpen(false)
+    if (isExporting) return
+    setIsExporting(true)
+    try {
+      let rowsToExport = purchases
+      if (totalCount > purchases.length) {
+        const collected: Purchase[] = []
+        const batchLimit = 500
+        const totalPages = Math.ceil(totalCount / batchLimit)
+        for (let pg = 1; pg <= totalPages; pg++) {
+          const params = new URLSearchParams({
+            page: String(pg),
+            limit: String(batchLimit),
+            view,
+            today,
+            sortField,
+            sortOrder,
+            search: debouncedSearch.trim()
+          })
+          if (activeBizId) params.set('business_id', activeBizId)
+          const res = await fetch(`/api/purchases?${params.toString()}`)
+          if (!res.ok) throw new Error('Gagal mengambil data pembelian untuk diunduh')
+          const json = await res.json()
+          const batch: Purchase[] = json?.data || []
+          collected.push(...batch)
+          if (batch.length < batchLimit) break
+        }
+        rowsToExport = collected
+      }
+      if (rowsToExport.length === 0) {
+        alert('Tidak ada data pembelian untuk diunduh.')
+        return
+      }
+      await exportPurchasesToFile({
+        purchases: rowsToExport,
+        view,
+        today,
+        timezone,
+        format
+      })
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Gagal mengunduh daftar pembelian')
+    } finally {
+      setIsExporting(false)
+    }
+  }
+
   const pageTotals = useMemo(
     () =>
       purchases.reduce(
@@ -483,13 +545,51 @@ export default function PurchasesPage() {
       showBackButton={false}
       width="full"
       actions={
-        <button
-          onClick={() => router.push('/purchases/new')}
-          className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-medium text-[13px] rounded-md shadow-xs transition-colors cursor-pointer"
-        >
-          <PlusIcon />
-          <span>Baru</span>
-        </button>
+        <div className="flex items-center gap-2 w-full sm:w-auto">
+          <div className="relative" data-purchase-export-menu="true">
+            <button
+              type="button"
+              disabled={isExporting || totalCount === 0}
+              onClick={() => setExportMenuOpen(prev => !prev)}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-medium text-[13px] rounded-md shadow-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <svg className="w-3.5 h-3.5 text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" x2="12" y1="15" y2="3" />
+              </svg>
+              <span>{isExporting ? 'Mengunduh...' : 'Unduh'}</span>
+              <svg className="w-3 h-3 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+            {exportMenuOpen && (
+              <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1 w-52 bg-white border border-slate-200 rounded-lg shadow-lg py-1 z-30">
+                <button
+                  type="button"
+                  onClick={() => handleExportList('xlsx')}
+                  className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-blue-50 hover:text-blue-700 font-medium cursor-pointer"
+                >
+                  Unduh Excel (.xlsx)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExportList('csv')}
+                  className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-blue-50 hover:text-blue-700 font-medium cursor-pointer"
+                >
+                  Unduh CSV (.csv)
+                </button>
+              </div>
+            )}
+          </div>
+          <button
+            onClick={() => router.push('/purchases/new')}
+            className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-medium text-[13px] rounded-md shadow-xs transition-colors cursor-pointer"
+          >
+            <PlusIcon />
+            <span>Baru</span>
+          </button>
+        </div>
       }
     >
       <div className="space-y-4">
@@ -689,6 +789,7 @@ export default function PurchasesPage() {
           {splitMode && selected && (
             <PurchaseDetailPane
               purchase={selected}
+              businessName={activeBusiness?.name || 'Bisnis Saya'}
               accounts={accounts}
               payments={selectedPayments}
               paymentsLoading={paymentsLoading}
@@ -719,6 +820,7 @@ export default function PurchasesPage() {
         >
           <PurchaseDetailPane
             purchase={selected}
+            businessName={activeBusiness?.name || 'Bisnis Saya'}
             accounts={accounts}
             payments={selectedPayments}
             paymentsLoading={paymentsLoading}
@@ -799,6 +901,7 @@ type PaymentRow = {
 
 type PaneProps = {
   purchase: Purchase
+  businessName: string
   accounts: Account[]
   payments: PaymentRow[]
   paymentsLoading: boolean
@@ -818,9 +921,11 @@ type PaneProps = {
 
 function PurchaseDetailPane({
   purchase: p,
+  businessName,
   accounts,
   payments,
   paymentsLoading,
+  today,
   timezone,
   inModal = false,
   onClose,
@@ -833,6 +938,30 @@ function PurchaseDetailPane({
   onOpenFull,
   StatusBadge
 }: PaneProps) {
+  const [pdfMenuOpen, setPdfMenuOpen] = useState(false)
+
+  useEffect(() => {
+    if (!pdfMenuOpen) return
+    const onDown = (e: MouseEvent) => {
+      if ((e.target as HTMLElement | null)?.closest('[data-purchase-pdf-menu="true"]')) return
+      setPdfMenuOpen(false)
+    }
+    document.addEventListener('mousedown', onDown, true)
+    return () => document.removeEventListener('mousedown', onDown, true)
+  }, [pdfMenuOpen])
+
+  const handlePrintPdf = (mode: PurchasePdfMode) => {
+    setPdfMenuOpen(false)
+    printPurchasePdf({
+      purchase: p,
+      businessName,
+      timezone,
+      today,
+      accounts,
+      payments,
+      mode
+    })
+  }
   const balance = getPurchaseBalance(p)
   const items = Array.isArray(p.items_json) ? p.items_json : []
   const taxSummary = useMemo(() => extractPurchaseTaxSummary(p), [p])
@@ -893,6 +1022,41 @@ function PurchaseDetailPane({
               Retur Barang
             </button>
           )}
+          <div className="relative" data-purchase-pdf-menu="true">
+            <button
+              type="button"
+              onClick={() => setPdfMenuOpen(prev => !prev)}
+              className={`${btn} inline-flex items-center gap-1.5 text-slate-700 bg-white border-slate-200 hover:bg-slate-50`}
+            >
+              <svg className="w-3.5 h-3.5 text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <polyline points="6 9 6 2 18 2 18 9" />
+                <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+                <rect width="12" height="8" x="6" y="14" />
+              </svg>
+              <span>PDF / Print</span>
+              <svg className="w-3 h-3 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+            {pdfMenuOpen && (
+              <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1 w-56 bg-white border border-slate-200 rounded-lg shadow-lg py-1 z-30">
+                <button
+                  type="button"
+                  onClick={() => handlePrintPdf('bill')}
+                  className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-blue-50 hover:text-blue-700 font-medium cursor-pointer"
+                >
+                  Download PDF / Cetak Tagihan (Bill)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handlePrintPdf('po')}
+                  className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-blue-50 hover:text-blue-700 font-medium cursor-pointer"
+                >
+                  Download PDF / Cetak Purchase Order
+                </button>
+              </div>
+            )}
+          </div>
           <button onClick={onDuplicate} className={`${btn} text-slate-700 bg-white border-slate-200 hover:bg-slate-50`}>
             Duplikat
           </button>

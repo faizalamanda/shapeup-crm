@@ -107,7 +107,7 @@ export async function GET(req: Request) {
       if (isSlim) {
         const { data: purchase, error: fetchErr } = await supabase
           .from('purchases')
-          .select('*, suppliers(id, name)')
+          .select('*, suppliers(id, name, phone, email, address)')
           .eq('business_id', businessId)
           .eq('id', id)
           .single()
@@ -123,7 +123,7 @@ export async function GET(req: Request) {
           .from('purchases')
           .select(`
             *,
-            suppliers(id, name),
+            suppliers(id, name, phone, email, address),
             purchase_items(*),
             purchase_receipts(*, purchase_receipt_items(*)),
             purchase_returns(*, purchase_return_items(*))
@@ -153,7 +153,7 @@ export async function GET(req: Request) {
         .from('purchases')
         .select(`
           *,
-          suppliers(id, name)
+          suppliers(id, name, phone, email, address)
         `)
         .eq('business_id', businessId)
         .order('date', { ascending: false })
@@ -192,7 +192,7 @@ export async function GET(req: Request) {
       .from('purchases')
       .select(`
         *,
-        suppliers(id, name)
+        suppliers(id, name, phone, email, address)
       `, { count: 'exact' })
       .eq('business_id', businessId)
 
@@ -323,7 +323,7 @@ export async function POST(req: Request) {
       }
       const { data: purchase } = await supabase
         .from('purchases')
-        .select('*, suppliers(id, name)')
+        .select('*, suppliers(id, name, phone, email, address)')
         .eq('id', rpcRes.purchase_id)
         .single()
       return NextResponse.json(purchase)
@@ -361,7 +361,7 @@ export async function POST(req: Request) {
 
     const { data: purchase } = await supabase
       .from('purchases')
-      .select('*, suppliers(id, name)')
+      .select('*, suppliers(id, name, phone, email, address)')
       .eq('id', rpcRes.purchase_id)
       .single()
 
@@ -427,7 +427,7 @@ export async function PUT(req: Request) {
         })
         .eq('id', id)
         .eq('business_id', businessId)
-        .select('*, suppliers(id, name)')
+        .select('*, suppliers(id, name, phone, email, address)')
         .single()
 
       if (updErr) {
@@ -458,7 +458,7 @@ export async function PUT(req: Request) {
     invalidateHppCache()
     const { data: updatedPurchase } = await supabase
       .from('purchases')
-      .select('*, suppliers(id, name)')
+      .select('*, suppliers(id, name, phone, email, address)')
       .eq('id', id)
       .single()
     return NextResponse.json(updatedPurchase)
