@@ -35,7 +35,7 @@ import {
   KitchenStationId
 } from '@/lib/pos/kitchenSettings'
 import { resolvePosMode, PosModeResolution } from '@/lib/pos/posMode'
-import { ProductionStation } from '@/lib/pos/productionRoutingService'
+import { ProductionStation, syncProductionStationCache } from '@/lib/pos/productionRoutingService'
 import {
   type DevicePrinterEntry,
   loadDevicePrinters,
@@ -61,10 +61,42 @@ type Props = {
   onSave?: (settings: ReceiptSettings, kitchenSettings?: KitchenSettings) => void
 }
 
-const SETTINGS_TABS: SettingsModalTab[] = [
-  { id: 'printers', label: 'Daftar Printer', icon: '🖨️' },
-  { id: 'design', label: 'Tampilan Struk', icon: '🧾' },
-  { id: 'rules', label: 'Pengaturan Cetak', icon: '⚙️' }
+const buildSettingsTabs = (printerCount: number, stationCount: number): SettingsModalTab[] => [
+  {
+    id: 'printers',
+    group: 'Perangkat & Stasiun',
+    label: 'Printer & Stasiun',
+    subtitle: 'Hubungkan printer kasir, dapur, & bar',
+    badge: printerCount > 0 ? `${printerCount}` : undefined,
+    icon: (
+      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M6.72 13.829c-.24.03-.48.062-.72.096m.72-.096a42.415 42.415 0 0110.56 0m-10.56 0L6.34 18m10.94-4.171c.24.03.48.062.72.096m-.72-.096L17.66 18m0 0l.229 2.523a1.125 1.125 0 01-1.12 1.227H7.231c-.662 0-1.18-.568-1.12-1.227L6.34 18m11.318 0h1.091A2.25 2.25 0 0021 15.75V9.456c0-1.081-.768-2.015-1.837-2.175a48.055 48.055 0 00-1.913-.247M6.34 18H5.25A2.25 2.25 0 013 15.75V9.456c0-1.081.768-2.015 1.837-2.175a48.041 48.041 0 011.913-.247m10.5 0a48.536 48.536 0 00-10.5 0m10.5 0V3.375c0-.621-.504-1.125-1.125-1.125h-8.25c-.621 0-1.125.504-1.125 1.125v3.659M18 10.5h.008v.008H18V10.5zm-3 0h.008v.008H15V10.5z" />
+      </svg>
+    )
+  },
+  {
+    id: 'design',
+    group: 'Struk & Aturan Cetak',
+    label: 'Tampilan Struk',
+    subtitle: 'Logo, header toko, & pratinjau kertas',
+    icon: (
+      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M9 14.25l6-6m4.5-3.493V21.75l-3.75-1.5-3.75 1.5-3.75-1.5-3.75 1.5V4.757c0-1.108.806-2.057 1.907-2.185a48.507 48.507 0 0111.186 0c1.1.128 1.907 1.077 1.907 2.185z" />
+      </svg>
+    )
+  },
+  {
+    id: 'rules',
+    group: 'Struk & Aturan Cetak',
+    label: 'Aturan Cetak & Stasiun',
+    subtitle: 'Auto-print, buzzer, & stasiun lanjutan',
+    badge: stationCount > 0 ? `${stationCount}` : undefined,
+    icon: (
+      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 6h9.75M10.5 6a1.5 1.5 0 11-3 0m3 0a1.5 1.5 0 10-3 0M3.75 6H7.5m3 12h9.75m-9.75 0a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m-3.75 0H7.5m9-6h3.75m-3.75 0a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m-9.75 0h9.75" />
+      </svg>
+    )
+  }
 ]
 
 export default function ReceiptSettingsModal({
@@ -142,6 +174,7 @@ export default function ReceiptSettingsModal({
         if (Array.isArray(data.categories) && data.categories.length > 0) {
           setLoadedCategories(data.categories)
         }
+        syncProductionStationCache(data.stations || [], data.categories || [])
         if (data.posMode) {
           setCurrentPosMode(resolvePosMode(activeBusiness, data.posMode))
         }
@@ -553,28 +586,28 @@ export default function ReceiptSettingsModal({
         open={isOpen}
         onClose={onClose}
         title="Pengaturan Printer & Struk"
-        subtitle="Atur printer kasir, pesanan dapur, dan tampilan struk"
-        tabs={SETTINGS_TABS}
+        subtitle="Atur printer kasir, stasiun dapur/bar, dan tampilan struk"
+        tabs={buildSettingsTabs(devicePrinters.length, modularStations.length)}
         activeTab={activeTab}
         onTabChange={setActiveTab}
         onSubmit={handleSave}
         maxWidthClass="max-w-5xl"
         footer={
           <div className="flex items-center justify-between gap-3">
-            <div className="text-xs text-emerald-700 font-semibold">
-              {saveSuccess ? '✓ Pengaturan printer & struk tersimpan' : ''}
+            <div className="text-xs text-emerald-700 font-semibold truncate">
+              {saveSuccess ? '✓ Pengaturan tersimpan' : ''}
             </div>
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2.5 shrink-0">
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 rounded-lg text-xs font-semibold text-gray-700 bg-white border border-gray-300 hover:bg-gray-50 cursor-pointer"
+                className="px-4 py-2.5 sm:py-2 rounded-lg text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 cursor-pointer"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 rounded-lg text-xs font-bold bg-gray-900 hover:bg-gray-800 text-white cursor-pointer"
+                className="px-5 py-2.5 sm:py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-2xs cursor-pointer"
               >
                 Simpan Pengaturan
               </button>

@@ -14,6 +14,7 @@ import KitchenTicketPreviewModal from './KitchenTicketPreviewModal'
 import { getStoredKitchenSettings } from '@/lib/pos/kitchenSettings'
 import { buildKitchenTicketsFromItems, KitchenTicketData } from '@/lib/pos/kitchenTicketBuilder'
 import { dispatchAllKitchenTickets } from '@/lib/pos/kitchenPrinterDispatcher'
+import { syncProductionStationCache } from '@/lib/pos/productionRoutingService'
 import { resolvePosMode } from '@/lib/pos/posMode'
 import AddCustomerModal from '../../orders/pos/components/AddCustomerModal'
 import OrderHistoryModal from '../../orders/pos/components/OrderHistoryModal'
@@ -318,6 +319,29 @@ export default function POSWorkspace({
   useEffect(() => {
     setSalesType(posMode.mode === 'fnb' ? 'dine_in' : 'basic')
   }, [posMode.mode])
+
+  // Silent non-blocking sync of production stations & category -> station map for multi-printer routing
+  useEffect(() => {
+    const bizId = activeBusiness?.id || businessId
+    if (!bizId) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const res = await fetch('/api/pos/stations', {
+          headers: { 'x-business-id': bizId }
+        })
+        const data = res.ok ? await res.json().catch(() => null) : null
+        if (!cancelled && data) {
+          syncProductionStationCache(data.stations || [], data.categories || [])
+        }
+      } catch {
+        // Non-blocking background sync
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [activeBusiness?.id, businessId])
 
   // Sales Type Switcher in POS Cashier is strictly shown ONLY for F&B POS mode
   const showSalesTypeSwitcher = posMode.mode === 'fnb'

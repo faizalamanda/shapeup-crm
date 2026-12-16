@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useState, useEffect, useCallback } from 'react'
-import { ProductionStation } from '@/lib/pos/productionRoutingService'
+import { ProductionStation, syncProductionStationCache } from '@/lib/pos/productionRoutingService'
 import { PosMode } from '@/lib/pos/posMode'
 import { 
   PaperSize, 
@@ -139,7 +139,7 @@ export default function POSPrinterProductionManager({ isModal = false, onClose, 
         setPosMode(resolvedMode)
         if (typeof window !== 'undefined') {
           localStorage.setItem('shapeup_pos_mode', resolvedMode)
-          localStorage.setItem('shapeup_pos_stations', JSON.stringify(data.stations || []))
+          syncProductionStationCache(data.stations || [], data.categories || [])
         }
       }
 

@@ -1,0 +1,38 @@
+# Jurnal Arsitektur & Basis Pengetahuan: *Multi-Station Printer Routing & Moka/Zoho POS Printer Settings*
+
+---
+
+## 1. Latar Belakang & Akar Masalah (*5W Root Cause*)
+
+Pada outlet F&B / multi-stasiun yang memakai lebih dari satu printer (misal: Printer Kasir Bluetooth/USB, Printer Dapur LAN/Bluetooth, Printer Bar USB/Bluetooth), tiket stasiun produksi gagal tercetak ke printer masing-masing karena 3 celah:
+
+1. **`shapeup_pos_cat_map` tidak pernah ditulis ke `localStorage`:**
+   - `buildKitchenTicketsFromItems()` di [`lib/pos/kitchenTicketBuilder.ts`](file:///home/faiz-jazuli/shapeup-crm/lib/pos/kitchenTicketBuilder.ts) mensyaratkan `shapeup_pos_stations` **dan** `shapeup_pos_cat_map` agar routing modular per stasiun aktif. Sebelumnya hanya `shapeup_pos_stations` yang disimpan, sehingga tiket selalu jatuh ke fallback statis (`kitchen` & `bar` tanpa target printer).
+2. **`kitchenPrinterDispatcher.ts` hanya menangani `bluetooth` & iframe `system`:**
+   - Koneksi **`lan`** (`lanIp:9100`) dan **`system`** dengan `agentPrinterName` (printer USB spesifik di PC via Local Print Agent) dilewati dan jatuh ke dialog browser `window.print()`.
+3. **Resolusi `DevicePrinterRegistry` & UI terpecah:**
+   - Detail hardware lokal (`lanIp`, `lanPort`, `agentPrinterName`, MAC `address` Bluetooth) tersimpan di `DevicePrinterEntry` (`localStorage`), namun tidak di-resolve oleh dispatcher saat mencetak `KitchenTicketData`.
+   - Pengaturan terpecah antara `PrinterListTab` dan `ProductionStationsModal` serta modal `SettingsModal` di mobile belum full-screen drill-down.
+
+---
+
+## 2. Arsitektur Solusi & Peta Modul
+
+| Modul / File | Peran & Perubahan |
+| :--- | :--- |
+| [`lib/pos/productionRoutingService.ts`](file:///home/faiz-jazuli/shapeup-crm/lib/pos/productionRoutingService.ts) | Menambahkan `syncProductionStationCache(stations, categories)` untuk menulis `shapeup_pos_stations` dan `shapeup_pos_cat_map` secara atomik ke `localStorage`. |
+| [`lib/pos/kitchenPrinterDispatcher.ts`](file:///home/faiz-jazuli/shapeup-crm/lib/pos/kitchenPrinterDispatcher.ts) | Menambahkan `resolveLocalPrinterForTicket()` (matching by `stationIds`, `printerDeviceId`/`address`, `printerName`) serta dukungan penuh transport `lan` (`printViaLocalAgent`), `bluetooth` (target `address`/`name` via `bluetoothPool` & Android SPP), dan `system` (`agentPrinterName` fallback iframe). |
+| [`lib/pos/kitchenTicketBuilder.ts`](file:///home/faiz-jazuli/shapeup-crm/lib/pos/kitchenTicketBuilder.ts) | Menambahkan field opsional `printerLanIp`, `printerLanPort`, `agentPrinterName` pada `KitchenTicketData`. |
+| [`app/pos/components/POSWorkspace.tsx`](file:///home/faiz-jazuli/shapeup-crm/app/pos/components/POSWorkspace.tsx) | Menjalankan background sync `/api/pos/stations` saat workspace mount/ganti bisnis agar cache stasiun & kategori selalu terisi sebelum transaksi. |
+| [`app/pos/components/ReceiptSettingsModal.tsx`](file:///home/faiz-jazuli/shapeup-crm/app/pos/components/ReceiptSettingsModal.tsx) & [`app/pos/components/POSPrinterProductionManager.tsx`](file:///home/faiz-jazuli/shapeup-crm/app/pos/components/POSPrinterProductionManager.tsx) | Memanggil `syncProductionStationCache()` setiap kali data stasiun dimuat. |
+| [`app/pos/components/PrinterListTab.tsx`](file:///home/faiz-jazuli/shapeup-crm/app/pos/components/PrinterListTab.tsx) | Alur 3 langkah Moka POS dengan tampilan Zoho/Xero, kategori eksklusif per printer stasiun, tombol mobile `min-h-[40px]`, dan `handleTestPrint` Bluetooth yang menargetkan `printer.address` + `printer.name`. |
+| [`components/SettingsModal.tsx`](file:///home/faiz-jazuli/shapeup-crm/components/SettingsModal.tsx) | Mobile (`< 768px`): full-screen `100dvh` grouped list drill-down dengan `‹ Menu` & `useModalBackHandler` LIFO. Tablet/Desktop (`>= 768px`): *master-detail* kiri-kanan bergaya Zoho/Xero. |
+
+---
+
+## 3. Invarian Backward Compatibility (Zero Regression)
+
+1. **Kunci `localStorage` Lama Tidak Diubah:** `shapeup_pos_receipt_settings`, `shapeup_pos_kitchen_settings`, `shapeup_pos_bt_id`, `shapeup_pos_bt_name`, dan `shapeup_pos_device_printers_v1_<deviceId>` tetap dipertahankan 100%.
+2. **Fallback 1 Printer:** Stasiun dengan `printer_connection_type === 'same_as_cashier'` tetap memakai koneksi kasir default (`connectionType || getStoredReceiptSettings().connectionType`).
+3. **Kompatibilitas `SettingsModal`:** Properti baru pada `SettingsModalTab` (`group`, `subtitle`, `badge`) bersifat opsional sehingga pemanggil lain (`/settings/integrations`, `SalaryFormModal`) tetap berjalan normal.
+

@@ -11,9 +11,12 @@ import {
   getSystemPrinters,
   getPrinterAdapter,
   resolvePaperDimensions,
+  encodeReceiptToEscPos,
+  sendBluetoothRawBytes,
   type AndroidPairedPrinter,
   type ReceiptData
 } from '@/lib/pos/printerAdapter'
+import { uint8ArrayToBase64 } from '@/lib/pos/imageDither'
 import {
   discoverLocalAgentPrinters,
   type AgentPrinterInfo
@@ -429,15 +432,27 @@ export default function PrinterListTab({
 
   const handleTogglePrinterCategory = (printer: DevicePrinterEntry, categoryId: string) => {
     const prevCats = printer.roles.categoryIds || []
-    const nextCats = prevCats.includes(categoryId)
-      ? prevCats.filter((id) => id !== categoryId)
-      : [...prevCats, categoryId]
+    const isAdding = !prevCats.includes(categoryId)
+    const nextCats = isAdding
+      ? [...prevCats, categoryId]
+      : prevCats.filter((id) => id !== categoryId)
 
-    const nextList = printers.map((p) =>
-      p.id === printer.id
-        ? { ...p, roles: { ...p.roles, kitchenTicket: true, categoryIds: nextCats } }
-        : p
-    )
+    // Ensure a category belongs to at most 1 station printer in local UI state
+    const nextList = printers.map((p) => {
+      if (p.id === printer.id) {
+        return { ...p, roles: { ...p.roles, kitchenTicket: true, categoryIds: nextCats } }
+      }
+      if (isAdding && p.roles.categoryIds?.includes(categoryId)) {
+        return {
+          ...p,
+          roles: {
+            ...p.roles,
+            categoryIds: p.roles.categoryIds.filter((id) => id !== categoryId)
+          }
+        }
+      }
+      return p
+    })
     onUpdatePrinters(nextList)
     void syncPrinterKitchenCategories(printer, true, nextCats)
   }
@@ -478,7 +493,6 @@ export default function PrinterListTab({
       if (printer.connectionType === 'bluetooth' && isNativeAndroid && printer.address) {
         selectAndroidPairedPrinter({ name: printer.name, address: printer.address })
       }
-      const adapter = getPrinterAdapter(printer.connectionType)
       const testReceipt: ReceiptData = {
         ...sampleReceipt,
         paperSize: printer.paperSize,
@@ -490,14 +504,23 @@ export default function PrinterListTab({
         lanPort: printer.lanPort,
         note: `TEST PRINT — ${printer.name} (${printer.paperSize})`
       }
-      const res = await adapter.print(testReceipt, printer.paperSize)
-      if (res.success) {
-        setStatusFeedback({ type: 'ok', msg: `Test print berhasil dikirim ke "${printer.name}".` })
+
+      let res
+      if (printer.connectionType === 'bluetooth') {
+        const payload = encodeReceiptToEscPos(testReceipt, printer.paperSize)
+        res = await sendBluetoothRawBytes(payload, printer.address || undefined, printer.name)
       } else {
-        setStatusFeedback({ type: 'err', msg: res.message || `Gagal test print ke "${printer.name}".` })
+        const adapter = getPrinterAdapter(printer.connectionType)
+        res = await adapter.print(testReceipt, printer.paperSize)
+      }
+
+      if (res.success) {
+        setStatusFeedback({ type: 'ok', msg: `✓ Uji cetak berhasil dikirim ke "${printer.name}".` })
+      } else {
+        setStatusFeedback({ type: 'err', msg: res.message || `Gagal uji cetak ke "${printer.name}".` })
       }
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : 'Gagal menjalankan test print.'
+      const msg = e instanceof Error ? e.message : 'Gagal menjalankan uji cetak.'
       setStatusFeedback({ type: 'err', msg })
     } finally {
       setTestingPrinterId(null)
@@ -519,42 +542,42 @@ export default function PrinterListTab({
   return (
     <div className="space-y-4">
       {/* Top Device Context, Local Agent Status & + Tambah Printer Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-gray-200">
-        <div>
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-bold text-gray-900">Printer di Perangkat Ini</h3>
-            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+            <h3 className="text-sm font-bold text-slate-900">Printer di Perangkat Ini</h3>
+            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
               {platformLabel}
             </span>
             {!isNativeAndroid && (
               <button
                 type="button"
                 onClick={() => (agentOnline ? refreshLocalAgent() : setShowAgentGuide((v) => !v))}
-                className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border cursor-pointer ${
+                className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border cursor-pointer ${
                   agentOnline
                     ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                    : 'bg-amber-50 text-amber-700 border-amber-200'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                 }`}
               >
                 {isCheckingAgent
                   ? 'Memeriksa printer komputer...'
                   : agentOnline
-                  ? `● Terhubung ke Komputer (${agentPrinters.length} printer)`
-                  : '○ Hubungkan Otomatis ke Komputer'}
+                  ? `Agent Aktif (${agentPrinters.length} printer)`
+                  : 'Hubungkan Printer Komputer'}
               </button>
             )}
           </div>
-          <p className="text-xs text-gray-500 mt-0.5">
-            Pilih printer yang digunakan di perangkat ini, lalu tentukan tugas cetaknya.
+          <p className="text-xs text-slate-500 mt-1">
+            Alur Moka POS: Tambah printer, centang tugasnya (Struk Kasir / Tiket Dapur &amp; Bar), lalu uji cetak.
           </p>
         </div>
 
         <button
           type="button"
           onClick={() => (showAddForm ? setShowAddForm(false) : openAddPanel())}
-          className="px-3.5 py-2 rounded-lg text-xs font-bold bg-gray-900 hover:bg-gray-800 text-white transition-colors cursor-pointer shrink-0"
+          className="w-full sm:w-auto min-h-[40px] px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors cursor-pointer shrink-0 shadow-2xs"
         >
-          {showAddForm ? 'Tutup' : '+ Tambah Printer'}
+          {showAddForm ? 'Tutup Form' : '+ Tambah Printer'}
         </button>
       </div>
 
@@ -616,7 +639,7 @@ export default function PrinterListTab({
           </div>
 
           {/* Connection Type Selector */}
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             {(
               [
                 { id: 'system', label: 'Kabel USB / Komputer', desc: agentOnline ? `${agentPrinters.length} printer tersedia` : 'Printer terpasang di PC' },
@@ -631,14 +654,14 @@ export default function PrinterListTab({
                   setAddConnType(opt.id)
                   setAddError(null)
                 }}
-                className={`p-2.5 rounded-lg border text-left transition-all cursor-pointer ${
+                className={`p-3 min-h-[48px] rounded-lg border text-left transition-all cursor-pointer ${
                   addConnType === opt.id
-                    ? 'bg-white border-gray-900 ring-1 ring-gray-900'
-                    : 'bg-white/60 border-gray-200 hover:bg-white'
+                    ? 'bg-blue-50/60 border-blue-600 ring-1 ring-blue-600'
+                    : 'bg-white border-slate-200 hover:bg-slate-50'
                 }`}
               >
-                <div className="text-xs font-bold text-gray-900">{opt.label}</div>
-                <div className="text-[11px] text-gray-500">{opt.desc}</div>
+                <div className="text-xs font-bold text-slate-900">{opt.label}</div>
+                <div className="text-[11px] text-slate-500">{opt.desc}</div>
               </button>
             ))}
           </div>
@@ -943,57 +966,57 @@ export default function PrinterListTab({
           return (
             <div
               key={printer.id}
-              className={`rounded-xl border p-4 transition-all ${
-                printer.roles.receipt ? 'bg-white border-gray-900 shadow-xs' : 'bg-white border-gray-200'
+              className={`rounded-xl border p-4 transition-all bg-white ${
+                printer.roles.receipt ? 'border-blue-500/70 ring-1 ring-blue-500/15 shadow-2xs' : 'border-slate-200'
               }`}
             >
-              <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-bold text-gray-900 truncate">{printer.name}</span>
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${connBadge(printer.connectionType)}`}>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-sm font-bold text-slate-900 truncate">{printer.name}</span>
+                    <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${connBadge(printer.connectionType)}`}>
                       {connLabel(printer.connectionType)}
                     </span>
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-gray-100 text-gray-700 border border-gray-200">
+                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
                       {dims.displayLabel}
                     </span>
                     {printer.roles.receipt && (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-600 text-white">
-                        Aktif: Struk Belanja
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-600 text-white">
+                        Struk Kasir
                       </span>
                     )}
                     {isKitchenEnabled && (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-600 text-white">
-                        Tiket Pesanan ({selectedCats.length} kategori)
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-600 text-white">
+                        Stasiun ({selectedCats.length} kategori)
                       </span>
                     )}
                   </div>
                   {printer.address && (
-                    <div className="text-[11px] text-gray-500 font-mono mt-0.5">{printer.address}</div>
+                    <div className="text-[11px] text-slate-500 font-mono mt-1 truncate">{printer.address}</div>
                   )}
                 </div>
 
-                {/* Quick Actions */}
-                <div className="flex items-center gap-1.5 shrink-0">
+                {/* Quick Actions (Mobile touch-friendly >= 40px) */}
+                <div className="grid grid-cols-3 sm:flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     disabled={testingPrinterId === printer.id}
                     onClick={() => handleTestPrint(printer)}
-                    className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-gray-300 text-gray-700 hover:bg-gray-50 cursor-pointer disabled:opacity-50"
+                    className="min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
                   >
                     {testingPrinterId === printer.id ? 'Mencetak...' : 'Uji Cetak'}
                   </button>
                   <button
                     type="button"
                     onClick={() => setEditingPrinterId(isEditing ? null : printer.id)}
-                    className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-gray-300 text-gray-700 hover:bg-gray-50 cursor-pointer"
+                    className="min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer"
                   >
                     {isEditing ? 'Tutup' : 'Atur Kertas'}
                   </button>
                   <button
                     type="button"
                     onClick={() => handleDeletePrinter(printer.id)}
-                    className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-rose-600 hover:bg-rose-50 cursor-pointer"
+                    className="min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-semibold border border-rose-200 sm:border-transparent text-rose-600 hover:bg-rose-50 cursor-pointer"
                   >
                     Hapus
                   </button>
@@ -1001,53 +1024,53 @@ export default function PrinterListTab({
               </div>
 
               {/* Moka POS Style: "Ngeprint Apa di Mana" */}
-              <div className="mt-3 pt-3 border-t border-gray-100 flex flex-wrap items-center gap-2">
-                <span className="text-[11px] font-bold text-gray-500 uppercase tracking-wide mr-1">
-                  Cetak:
+              <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wide mr-1">
+                  Tugas:
                 </span>
                 <button
                   type="button"
                   onClick={() => handleToggleReceiptRole(printer)}
-                  className={`px-2.5 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                  className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
                     printer.roles.receipt
-                      ? 'bg-gray-900 text-white border-gray-900'
-                      : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100'
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                   }`}
                 >
-                  🧾 Struk Belanja
+                  {printer.roles.receipt ? '✓ Struk Kasir' : 'Struk Kasir'}
                 </button>
                 <button
                   type="button"
                   onClick={() => handleToggleKitchenRole(printer)}
-                  className={`px-2.5 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                  className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
                     isKitchenEnabled
-                      ? 'bg-amber-600 text-white border-amber-600'
-                      : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100'
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                   }`}
                 >
-                  🍳 Tiket Pesanan (Dapur / Bar)
+                  {isKitchenEnabled ? '✓ Tiket Dapur / Bar' : 'Tiket Dapur / Bar'}
                 </button>
                 {isKitchenEnabled && (
                   <button
                     type="button"
                     onClick={() => setExpandedKitchenId(isKitchenExpanded ? null : printer.id)}
-                    className="px-2.5 py-1 rounded-full text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 hover:bg-amber-100 cursor-pointer"
+                    className="min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 cursor-pointer"
                   >
-                    {isKitchenExpanded ? 'Tutup Kategori ▲' : `Pilih Kategori Menu (${selectedCats.length}) ▼`}
+                    {isKitchenExpanded ? 'Tutup Kategori ▲' : `Atur Kategori (${selectedCats.length}) ▼`}
                   </button>
                 )}
               </div>
 
               {/* Moka POS Direct Category Assignment inside Printer Card */}
               {isKitchenEnabled && isKitchenExpanded && (
-                <div className="mt-3 pt-3 border-t border-amber-100 bg-amber-50/50 rounded-lg p-3 space-y-2">
-                  <div className="text-[11px] font-bold text-amber-900">
-                    Centang Kategori Produk yang Dicetak ke &ldquo;{printer.name}&rdquo;:
+                <div className="mt-3 pt-3 border-t border-emerald-100 bg-emerald-50/40 rounded-lg p-3 space-y-2">
+                  <div className="text-[11px] font-semibold text-emerald-900">
+                    Pilih kategori produk yang dicetak ke &ldquo;{printer.name}&rdquo;:
                   </div>
                   {categories.length === 0 ? (
-                    <p className="text-xs text-gray-500">Belum ada kategori produk.</p>
+                    <p className="text-xs text-slate-500">Belum ada kategori produk.</p>
                   ) : (
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-wrap gap-2">
                       {categories.map((cat) => {
                         const checked = selectedCats.includes(cat.id)
                         return (
@@ -1055,10 +1078,10 @@ export default function PrinterListTab({
                             key={cat.id}
                             type="button"
                             onClick={() => handleTogglePrinterCategory(printer, cat.id)}
-                            className={`px-2.5 py-1 rounded-full text-xs font-medium border cursor-pointer transition-colors ${
+                            className={`min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer transition-colors ${
                               checked
-                                ? 'bg-amber-600 text-white border-amber-600'
-                                : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                             }`}
                           >
                             {checked ? '✓ ' : ''}

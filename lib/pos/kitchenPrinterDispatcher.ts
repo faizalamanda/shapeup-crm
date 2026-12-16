@@ -1,5 +1,13 @@
 // ShapeUp POS Kitchen Multi-Station Printer Dispatcher
-import { ConnectionType, PrintResult, PaperSize } from './printerAdapter'
+import {
+  ConnectionType,
+  PrintResult,
+  hasPairedBluetoothPrinter,
+  requestAndConnectBluetoothPrinter,
+  ensureBluetoothPrinterConnection,
+  sendBluetoothRawBytes,
+  isAndroidApp
+} from './printerAdapter'
 import {
   KitchenTicketData,
   generateKitchenTicketHtml,
@@ -9,17 +17,57 @@ import {
   getStoredKitchenSettings,
   KitchenSettings
 } from './kitchenSettings'
-import {
-  hasPairedBluetoothPrinter,
-  requestAndConnectBluetoothPrinter,
-  ensureBluetoothPrinterConnection,
-  sendBluetoothRawBytes,
-  isAndroidApp
-} from './printerAdapter'
 import { getStoredReceiptSettings } from './receiptSettings'
+import { loadDevicePrinters, type DevicePrinterEntry } from './devicePrinterRegistry'
+import { printViaLocalAgent } from './localPrintAgent'
+import { uint8ArrayToBase64 } from './imageDither'
 
 // Dynamic reference to active BLE write characteristic from printerAdapter
 declare const window: any
+
+/**
+ * Resolves a local DevicePrinterEntry for a given KitchenTicketData so LAN IP,
+ * Local Print Agent USB printer name, and Bluetooth MAC/deviceId are honored per station.
+ */
+function resolveLocalPrinterForTicket(ticket: KitchenTicketData): DevicePrinterEntry | undefined {
+  if (typeof window === 'undefined') return undefined
+  try {
+    const printers = loadDevicePrinters()
+    if (!printers || printers.length === 0) return undefined
+
+    const stId = String(ticket.stationId || '')
+    // 1. Match by explicit stationId in printer roles
+    const byStation = printers.find((p) => p.roles?.stationIds?.includes(stId))
+    if (byStation) return byStation
+
+    // 2. Match by printerDeviceId (local entry id or Bluetooth MAC/deviceId)
+    if (ticket.printerDeviceId) {
+      const byDevId = printers.find(
+        (p) => p.id === ticket.printerDeviceId || p.address === ticket.printerDeviceId
+      )
+      if (byDevId) return byDevId
+    }
+
+    // 3. Match by printerName
+    if (ticket.printerName) {
+      const targetName = ticket.printerName.trim().toLowerCase()
+      const byName = printers.find(
+        (p) =>
+          p.name.trim().toLowerCase() === targetName ||
+          (p.agentPrinterName && p.agentPrinterName.trim().toLowerCase() === targetName)
+      )
+      if (byName) return byName
+    }
+
+    // 4. If station explicitly uses cashier printer, match default receipt printer
+    if (!ticket.printerConnectionType || ticket.printerConnectionType === 'same_as_cashier') {
+      return printers.find((p) => p.roles?.receipt || p.isDefaultCashier)
+    }
+  } catch {
+    // Non-blocking fallback
+  }
+  return undefined
+}
 
 export function printKitchenTicketViaIframe(ticket: KitchenTicketData): Promise<PrintResult> {
   return new Promise((resolve) => {
@@ -77,33 +125,72 @@ export async function printSingleKitchenTicket(
   settings?: KitchenSettings
 ): Promise<PrintResult> {
   const kSettings = settings || getStoredKitchenSettings(ticket.paperSize)
-  
-  // Resolve station printer connection: specific station preference overrides global cashier connection
-  let effectiveConn: ConnectionType = 'system'
-  if (isAndroidApp() || ticket.printerConnectionType === 'bluetooth') {
-    effectiveConn = 'bluetooth'
-  } else if (ticket.printerConnectionType === 'system') {
-    effectiveConn = 'system'
-  } else {
-    // 'same_as_cashier' fallback to cashier settings
-    effectiveConn = connectionType || getStoredReceiptSettings().connectionType
+  const localPrinter = resolveLocalPrinterForTicket(ticket)
+
+  // Effective ticket with local paper size if station didn't override
+  const effectiveTicket: KitchenTicketData = {
+    ...ticket,
+    paperSize: ticket.paperSize || localPrinter?.paperSize || '58mm'
   }
 
+  // Resolve station printer connection: specific station preference overrides global cashier connection
+  let effectiveConn: ConnectionType = 'system'
+  if (ticket.printerConnectionType === 'lan') {
+    effectiveConn = 'lan'
+  } else if (ticket.printerConnectionType === 'bluetooth') {
+    effectiveConn = 'bluetooth'
+  } else if (ticket.printerConnectionType === 'system') {
+    effectiveConn = isAndroidApp() ? 'bluetooth' : 'system'
+  } else {
+    // 'same_as_cashier' fallback to cashier settings (preserving 100% existing 1-printer behavior)
+    effectiveConn = isAndroidApp()
+      ? 'bluetooth'
+      : (localPrinter?.connectionType || connectionType || getStoredReceiptSettings().connectionType)
+  }
+
+  // 1. LAN / WiFi Thermal Printer (Direct ESC/POS via Local Print Agent TCP:9100)
+  if (effectiveConn === 'lan') {
+    const lanIp = ticket.printerLanIp || localPrinter?.lanIp
+    const lanPort = ticket.printerLanPort || localPrinter?.lanPort || 9100
+    if (!lanIp) {
+      return {
+        success: false,
+        message: `Printer ${effectiveTicket.stationName} belum memiliki alamat IP LAN.`
+      }
+    }
+    const payload = encodeKitchenTicketToEscPos(effectiveTicket, {
+      soundBuzzer: effectiveTicket.soundBuzzer ?? kSettings.soundBuzzer,
+      autoCut: effectiveTicket.autoCut ?? kSettings.autoCutPaper
+    })
+    const agentRes = await printViaLocalAgent({
+      rawBase64: uint8ArrayToBase64(payload),
+      lanIp,
+      lanPort
+    })
+    if (agentRes.success) {
+      return { success: true, message: `✓ Nota ${effectiveTicket.stationName} dikirim ke LAN (${lanIp}).` }
+    }
+    return {
+      success: false,
+      message: agentRes.message || `Gagal mencetak ke LAN ${lanIp}. Pastikan Penghubung Printer PC berjalan.`
+    }
+  }
+
+  // 2. Bluetooth Thermal Printer (Multi-device Web Bluetooth Pool & Android SPP Bridge)
   if (effectiveConn === 'bluetooth') {
     try {
-      const targetDeviceId = ticket.printerDeviceId || undefined
-      const targetDeviceName = ticket.printerName || undefined
+      const targetDeviceId = localPrinter?.address || effectiveTicket.printerDeviceId || undefined
+      const targetDeviceName = localPrinter?.name || effectiveTicket.printerName || undefined
 
       const hasPaired = hasPairedBluetoothPrinter()
-      if (!hasPaired) {
+      if (!hasPaired && !targetDeviceId && !targetDeviceName) {
         const pairRes = await requestAndConnectBluetoothPrinter()
         if (!pairRes.success) {
           if (isAndroidApp()) {
             return { success: false, message: pairRes.error || 'Printer Bluetooth belum dipasangkan.' }
           }
-          // Fallback to system print if bluetooth fails on web/desktop
           console.warn('[KitchenPrinter] Bluetooth pairing cancelled, falling back to system print.')
-          return printKitchenTicketViaIframe(ticket)
+          return printKitchenTicketViaIframe(effectiveTicket)
         }
       }
 
@@ -113,32 +200,52 @@ export async function printSingleKitchenTicket(
           return { success: false, message: connRes.error || 'Printer Bluetooth tidak terhubung.' }
         }
         console.warn('[KitchenPrinter] Silent reconnect failed, falling back to system print.')
-        return printKitchenTicketViaIframe(ticket)
+        return printKitchenTicketViaIframe(effectiveTicket)
       }
 
       // Encode ESC/POS payload with buzzer & cut options
-      const payload = encodeKitchenTicketToEscPos(ticket, {
-        soundBuzzer: ticket.soundBuzzer ?? kSettings.soundBuzzer,
-        autoCut: ticket.autoCut ?? kSettings.autoCutPaper
+      const payload = encodeKitchenTicketToEscPos(effectiveTicket, {
+        soundBuzzer: effectiveTicket.soundBuzzer ?? kSettings.soundBuzzer,
+        autoCut: effectiveTicket.autoCut ?? kSettings.autoCutPaper
       })
 
-      // Send ESC/POS bytes directly over Web Bluetooth (to target station printer, or fallback)
+      // Send ESC/POS bytes directly over Web Bluetooth / Android SPP to target station printer
       const sendRes = await sendBluetoothRawBytes(payload, targetDeviceId, targetDeviceName)
       if (sendRes.success || isAndroidApp()) {
         return sendRes
       }
       console.warn('[KitchenPrinter] Direct bluetooth transmission failed, falling back to iframe print:', sendRes.message)
-      return printKitchenTicketViaIframe(ticket)
+      return printKitchenTicketViaIframe(effectiveTicket)
     } catch (err: any) {
       if (isAndroidApp()) {
         return { success: false, message: err.message || 'Gagal mencetak nota dapur via Bluetooth.' }
       }
       console.warn('[KitchenPrinter] Bluetooth exception, falling back to iframe:', err)
-      return printKitchenTicketViaIframe(ticket)
+      return printKitchenTicketViaIframe(effectiveTicket)
     }
   }
 
-  return printKitchenTicketViaIframe(ticket)
+  // 3. System / USB / OS Driver: Try Local Print Agent first if a specific OS printer name is configured
+  const targetAgentPrinter =
+    effectiveTicket.agentPrinterName ||
+    localPrinter?.agentPrinterName ||
+    (effectiveTicket.printerConnectionType === 'system' ? effectiveTicket.printerName : undefined)
+
+  if (targetAgentPrinter) {
+    const payload = encodeKitchenTicketToEscPos(effectiveTicket, {
+      soundBuzzer: effectiveTicket.soundBuzzer ?? kSettings.soundBuzzer,
+      autoCut: effectiveTicket.autoCut ?? kSettings.autoCutPaper
+    })
+    const agentRes = await printViaLocalAgent({
+      rawBase64: uint8ArrayToBase64(payload),
+      printerName: targetAgentPrinter
+    })
+    if (agentRes.success) {
+      return { success: true, message: `✓ Nota ${effectiveTicket.stationName} dikirim ke ${targetAgentPrinter}.` }
+    }
+  }
+
+  return printKitchenTicketViaIframe(effectiveTicket)
 }
 
 export interface DispatchKitchenResult {

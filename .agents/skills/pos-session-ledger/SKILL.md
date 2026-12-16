@@ -1413,3 +1413,18 @@ $$\text{POSWorkspace (Keranjang)} \xrightarrow{\text{Enter / NumpadEnter}} \text
   - Listener keyboard memakai `onCloseRef`, `hasPrintedRef`, `isVoidingRef`, dan `handlePrintRef`, mendukung `NumpadEnter`, mengabaikan `e.repeat` serta `isVoidingRef || isPrintingRef`, memanggil `e.preventDefault()` di awal cabang `Enter`, dan menerapkan *grace window* `250ms` setelah buka (`openedAtRef`) maupun setelah cetak (`printedAtRef`).
   - **Invarian Wajib:** Dependency array `useEffect` inisialisasi/auto-print (`[isOpen, receipt, checkoutKey, isSyncingOrderNumber, posMode.enableProductionTickets]`) **dilarang keras diubah** agar `hasPrinted` tidak ter-reset dan auto-print tidak terpicu dua kali; seluruh hook/ref tetap dideklarasikan sebelum early return (`Unconditional Hooks Invariant`).
 
+---
+
+## 34. Multi-Station Printer Routing & Moka/Zoho Printer Settings
+
+- **Sinkronisasi Cache Stasiun & Peta Kategori (`syncProductionStationCache`):**
+  - Setiap kali data `/api/pos/stations` dimuat (di `POSWorkspace`, `ReceiptSettingsModal`, `POSPrinterProductionManager`), sistem **wajib** menyinkronkan `shapeup_pos_stations` sekaligus `shapeup_pos_cat_map` (`category_id -> station_id`) ke `localStorage`. Tanpa `shapeup_pos_cat_map`, `buildKitchenTicketsFromItems()` akan jatuh ke fallback statis tanpa target printer stasiun.
+- **Multi-Transport Station Dispatcher (`lib/pos/kitchenPrinterDispatcher.ts`):**
+  - `printSingleKitchenTicket()` wajib me-resolve `DevicePrinterEntry` lokal via `resolveLocalPrinterForTicket(ticket)` sebelum memilih transport:
+    - `lan` → kirim ESC/POS via `printViaLocalAgent({ lanIp, lanPort })`
+    - `bluetooth` → kirim via `sendBluetoothRawBytes(payload, targetDeviceId, targetDeviceName)` (mendukung multi-perangkat `bluetoothPool` & Android SPP)
+    - `system` → kirim ke `agentPrinterName` via Local Print Agent bila tersedia, atau fallback ke `printKitchenTicketViaIframe`.
+    - `same_as_cashier` → tetap menjaga perilaku 1 printer eksisting tanpa perubahan.
+- **Pelestarian Pengaturan Eksisting:** Kunci penyimpanan `shapeup_pos_receipt_settings`, `shapeup_pos_kitchen_settings`, `shapeup_pos_bt_id`, `shapeup_pos_bt_name`, dan `shapeup_pos_device_printers_v1_<deviceId>` **dilarang diubah atau di-reset** agar pengguna lama tetap langsung bisa mencetak.
+- Untuk detail lengkap, baca [knowledge multi-station printer routing](../../knowledge/pos-multi-station-printer-routing.md).
+

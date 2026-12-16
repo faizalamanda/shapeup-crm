@@ -87,4 +87,13 @@ Semua modal fitur yang berfungsi sebagai layar kerja/detail (misal: Detail Pesan
 
 ---
 
+## 3. Grouped Settings Modal (`SettingsModal` — Mobile Drill-Down & Tablet Master-Detail)
+
+Untuk modal pengaturan multi-bagian (`@/components/SettingsModal`), gunakan pola adaptif berikut:
+- **Mobile (`< 768px`):** Tampil full-screen (`h-[100dvh]`) dengan tampilan awal berupa daftar menu kartu putih berkelompok (*grouped list* ala iOS/Zoho) yang memiliki ikon, label, subjudul opsional, badge, dan chevron `>`. Mengetuk item membuka panel detail dengan tombol `‹ Menu` di header, dan wajib mendaftarkan `useModalBackHandler` bertingkat (Back pertama kembali ke daftar menu, Back kedua menutup modal).
+- **Tablet & Desktop (`>= 768px`):** Tampil sebagai *master-detail* kiri-kanan (`md:w-64` sidebar menu berkelompok di kiri + panel konten di kanan).
+- Properti tambahan `SettingsModalTab` (`group`, `subtitle`, `badge`) bersifat opsional agar tetap 100% kompatibel dengan seluruh modul pemanggil.
+
+---
+
 Untuk contoh implementasi lengkap, batasan, dan studi kasus, baca [knowledge mobile modal UX](../../knowledge/mobile-modal-ux.md).

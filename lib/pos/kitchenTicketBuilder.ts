@@ -40,6 +40,9 @@ export interface KitchenTicketData {
   printerDeviceId?: string | null
   printerConnectionType?: 'same_as_cashier' | 'system' | 'bluetooth' | 'lan'
   printerName?: string | null
+  printerLanIp?: string | null
+  printerLanPort?: number | null
+  agentPrinterName?: string | null
   soundBuzzer?: boolean
   autoCut?: boolean
 }

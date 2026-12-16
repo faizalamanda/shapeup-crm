@@ -23,6 +23,29 @@ export interface ProductionStation {
   categoryIds?: string[]
 }
 
+/**
+ * Syncs production stations and category -> station mapping to localStorage
+ * so POS checkout & hold order routing always has up-to-date station targets.
+ */
+export function syncProductionStationCache(
+  stations: ProductionStation[],
+  categories: Array<{ id: string; production_station_id?: string | null }>
+): void {
+  if (typeof window === 'undefined') return
+  try {
+    localStorage.setItem('shapeup_pos_stations', JSON.stringify(stations || []))
+    const catMap: Record<string, string> = {}
+    for (const cat of categories || []) {
+      if (cat?.id && cat?.production_station_id) {
+        catMap[cat.id] = cat.production_station_id
+      }
+    }
+    localStorage.setItem('shapeup_pos_cat_map', JSON.stringify(catMap))
+  } catch (err) {
+    console.warn('[ProductionRouting] Failed syncing station cache:', err)
+  }
+}
+
 export interface RouteOrderOptions {
   businessName?: string
   cashierName?: string
