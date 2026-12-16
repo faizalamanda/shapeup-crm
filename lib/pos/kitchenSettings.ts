@@ -37,6 +37,9 @@ export interface KitchenSettings {
   autoCutPaper: boolean
   showTableNumber: boolean
   showItemNumbering: boolean
+  enableTableSelection?: boolean
+  tableCount?: number
+  customTables?: string[]
 }
 
 export const KITCHEN_SETTINGS_STORAGE_KEY = 'shapeup_pos_kitchen_settings'
@@ -50,7 +53,10 @@ export const DEFAULT_KITCHEN_SETTINGS: KitchenSettings = {
   soundBuzzer: true,
   autoCutPaper: true,
   showTableNumber: true,
-  showItemNumbering: true
+  showItemNumbering: true,
+  enableTableSelection: true,
+  tableCount: 12,
+  customTables: []
 }
 
 export function getStoredKitchenSettings(fallbackPaperSize: PaperSize = '58mm'): KitchenSettings {
@@ -75,7 +81,12 @@ export function getStoredKitchenSettings(fallbackPaperSize: PaperSize = '58mm'):
         soundBuzzer: parsed.soundBuzzer !== undefined ? Boolean(parsed.soundBuzzer) : true,
         autoCutPaper: parsed.autoCutPaper !== undefined ? Boolean(parsed.autoCutPaper) : true,
         showTableNumber: parsed.showTableNumber !== undefined ? Boolean(parsed.showTableNumber) : true,
-        showItemNumbering: parsed.showItemNumbering !== undefined ? Boolean(parsed.showItemNumbering) : true
+        showItemNumbering: parsed.showItemNumbering !== undefined ? Boolean(parsed.showItemNumbering) : true,
+        enableTableSelection: parsed.enableTableSelection !== undefined ? Boolean(parsed.enableTableSelection) : true,
+        tableCount: Number.isFinite(Number(parsed.tableCount)) ? Math.max(0, Math.min(100, Number(parsed.tableCount))) : 12,
+        customTables: Array.isArray(parsed.customTables)
+          ? parsed.customTables.map((t: unknown) => String(t).trim()).filter(Boolean)
+          : []
       }
     }
   } catch (e) {
@@ -95,6 +106,16 @@ export function saveStoredKitchenSettings(settings: KitchenSettings): void {
   } catch (e) {
     console.warn('[KitchenSettings] Failed saving settings to localStorage:', e)
   }
+}
+
+export function buildTableOptions(settings?: Pick<KitchenSettings, 'tableCount' | 'customTables'>): string[] {
+  const count = settings?.tableCount !== undefined ? Math.max(0, Math.min(100, Number(settings.tableCount))) : 12
+  const numbered: string[] = []
+  for (let i = 1; i <= count; i++) {
+    numbered.push(`Meja ${i < 10 ? `0${i}` : i}`)
+  }
+  const custom = (settings?.customTables || []).map((t) => t.trim()).filter(Boolean)
+  return Array.from(new Set([...numbered, ...custom]))
 }
 
 const BAR_KEYWORDS = [

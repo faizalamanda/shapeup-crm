@@ -1426,5 +1426,6 @@ $$\text{POSWorkspace (Keranjang)} \xrightarrow{\text{Enter / NumpadEnter}} \text
     - `system` → kirim ke `agentPrinterName` via Local Print Agent bila tersedia, atau fallback ke `printKitchenTicketViaIframe`.
     - `same_as_cashier` → tetap menjaga perilaku 1 printer eksisting tanpa perubahan.
 - **Pelestarian Pengaturan Eksisting:** Kunci penyimpanan `shapeup_pos_receipt_settings`, `shapeup_pos_kitchen_settings`, `shapeup_pos_bt_id`, `shapeup_pos_bt_name`, dan `shapeup_pos_device_printers_v1_<deviceId>` **dilarang diubah atau di-reset** agar pengguna lama tetap langsung bisa mencetak.
+- **Unified Mode POS & Anti-Kebocoran Tiket Dapur:** Mode POS (`Ritel` vs `F&B`) dikelola langsung di dalam `ReceiptSettingsModal` (`PrinterListTab`) tanpa modal bersarang terpisah, menyinkronkan `x-business-id` dan event `shapeup:pos-mode-changed`. `PaymentSuccessView` wajib mem-blok `handlePrintKitchen` saat `!posMode.enableProductionTickets` dan hanya meneruskan `receipt.orderNote` (bukan `receipt.note` / `footerNote`), serta `extractTableNumber()` wajib memakai word boundary `\b`.
 - Untuk detail lengkap, baca [knowledge multi-station printer routing](../../knowledge/pos-multi-station-printer-routing.md).
 

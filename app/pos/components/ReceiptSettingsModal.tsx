@@ -42,7 +42,6 @@ import {
   saveDevicePrinters
 } from '@/lib/pos/devicePrinterRegistry'
 import PrinterListTab from './PrinterListTab'
-import ProductionStationsModal from './ProductionStationsModal'
 
 export { type ReceiptSettings, getStoredReceiptSettings }
 
@@ -111,7 +110,6 @@ export default function ReceiptSettingsModal({
   const targetBizId = businessId || activeBusiness?.id
   const [currentPosMode, setCurrentPosMode] = useState<PosModeResolution>(() => resolvePosMode(activeBusiness))
   const posMode = currentPosMode
-  const [showStationsModal, setShowStationsModal] = useState(false)
   const [modularStations, setModularStations] = useState<ProductionStation[]>([])
 
   const [activeTab, setActiveTab] = useState<string>('printers')
@@ -160,6 +158,9 @@ export default function ReceiptSettingsModal({
   const [kitchenSeparateStations, setKitchenSeparateStations] = useState(true)
   const [kitchenSoundBuzzer, setKitchenSoundBuzzer] = useState(true)
   const [kitchenAutoCut, setKitchenAutoCut] = useState(true)
+  const [enableTableSelection, setEnableTableSelection] = useState(true)
+  const [tableCount, setTableCount] = useState<string>('12')
+  const [customTablesInput, setCustomTablesInput] = useState('')
   const [categoryStationMap, setCategoryStationMap] = useState<Record<string, KitchenStationId>>({})
   const [loadedCategories, setLoadedCategories] = useState<CategoryItem[]>(categories || [])
 
@@ -175,7 +176,10 @@ export default function ReceiptSettingsModal({
           setLoadedCategories(data.categories)
         }
         syncProductionStationCache(data.stations || [], data.categories || [])
-        if (data.posMode) {
+        const savedLocalMode = typeof window !== 'undefined' ? localStorage.getItem('shapeup_pos_mode') : null
+        if (savedLocalMode === 'retail' || savedLocalMode === 'fnb') {
+          setCurrentPosMode(resolvePosMode(activeBusiness, savedLocalMode))
+        } else if (data.posMode) {
           setCurrentPosMode(resolvePosMode(activeBusiness, data.posMode))
         }
       }
@@ -261,6 +265,9 @@ export default function ReceiptSettingsModal({
       setKitchenSeparateStations(ks.separateStations)
       setKitchenSoundBuzzer(ks.soundBuzzer)
       setKitchenAutoCut(ks.autoCutPaper)
+      setEnableTableSelection(ks.enableTableSelection !== false)
+      setTableCount(String(ks.tableCount ?? 12))
+      setCustomTablesInput((ks.customTables || []).join(', '))
       setCategoryStationMap(ks.categoryStationMap || {})
 
       if (targetBizId) {
@@ -311,37 +318,44 @@ export default function ReceiptSettingsModal({
     )
   }
 
-  const handleSwitchToFnb = async () => {
-    setCurrentPosMode(resolvePosMode(activeBusiness, 'fnb'))
+  const handleChangePosMode = async (newMode: 'retail' | 'fnb') => {
+    setCurrentPosMode(resolvePosMode(activeBusiness, newMode))
     if (typeof window !== 'undefined') {
-      localStorage.setItem('shapeup_pos_mode', 'fnb')
+      localStorage.setItem('shapeup_pos_mode', newMode)
       try {
         const raw = localStorage.getItem('su_cached_active_biz')
         if (raw) {
           const parsed = JSON.parse(raw)
-          parsed.pos_mode = 'fnb'
+          parsed.pos_mode = newMode
           localStorage.setItem('su_cached_active_biz', JSON.stringify(parsed))
         }
       } catch {}
+      window.dispatchEvent(new CustomEvent('shapeup:pos-mode-changed', { detail: { mode: newMode } }))
     }
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (targetBizId) headers['x-business-id'] = targetBizId
       await fetch('/api/pos/stations', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'update_pos_mode', pos_mode: 'fnb' })
+        headers,
+        body: JSON.stringify({ action: 'update_pos_mode', pos_mode: newMode })
       })
     } catch {}
   }
 
   const handleCategoryStationChange = async (categoryId: string, stationId: string) => {
     const targetStationId = stationId || null
-    setLoadedCategories((prev) =>
-      prev.map((c) => (c.id === categoryId ? { ...c, production_station_id: targetStationId } : c))
+    const updatedCats = loadedCategories.map((c) =>
+      c.id === categoryId ? { ...c, production_station_id: targetStationId } : c
     )
+    setLoadedCategories(updatedCats)
+    syncProductionStationCache(modularStations, updatedCats)
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (targetBizId) headers['x-business-id'] = targetBizId
       await fetch('/api/pos/stations', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           action: 'update_category_station',
           category_id: categoryId,
@@ -540,6 +554,12 @@ export default function ReceiptSettingsModal({
       logoEscPosData
     }
 
+    const parsedTableCount = Math.max(0, Math.min(100, parseInt(tableCount, 10) || 0))
+    const parsedCustomTables = customTablesInput
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+
     const kSettings: KitchenSettings = {
       enabled: kitchenEnabled,
       autoPrintOnPayment: kitchenAutoPrintPay,
@@ -550,12 +570,18 @@ export default function ReceiptSettingsModal({
       soundBuzzer: kitchenSoundBuzzer,
       autoCutPaper: kitchenAutoCut,
       showTableNumber: true,
-      showItemNumbering: true
+      showItemNumbering: true,
+      enableTableSelection,
+      tableCount: parsedTableCount,
+      customTables: parsedCustomTables
     }
 
     try {
       localStorage.setItem(RECEIPT_SETTINGS_STORAGE_KEY, JSON.stringify(settings))
       saveStoredKitchenSettings(kSettings)
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('shapeup:kitchen-settings-changed'))
+      }
       if (devicePrinters.length > 0) {
         const syncedPrinters = devicePrinters.map((p) =>
           p.roles.receipt
@@ -624,6 +650,8 @@ export default function ReceiptSettingsModal({
             modularStations={modularStations}
             categories={loadedCategories}
             onStationsChanged={loadModularStationsAndCategories}
+            posMode={posMode}
+            onChangePosMode={handleChangePosMode}
             sampleReceipt={sampleReceipt}
             isNativeAndroid={isNativeAndroid}
             androidPairedList={androidPairedList}
@@ -837,119 +865,149 @@ export default function ReceiptSettingsModal({
             </div>
 
             {/* Kitchen / Production Ticket Rules */}
-            <div className="bg-white border border-gray-200 rounded-xl p-4 space-y-3">
+            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h4 className="text-xs font-bold text-gray-900 uppercase tracking-wider">
+                  <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
                     Tiket Dapur &amp; Stasiun Produksi
                   </h4>
-                  <p className="text-[11px] text-gray-500">
-                    Mode POS: <strong>{posMode.mode.toUpperCase()}</strong>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Mode aktif: <strong className="text-slate-700">{posMode.isRetail ? 'Ritel & Fashion' : 'Resto, Kafe & F&B'}</strong>
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
-                  {posMode.mode !== 'fnb' && (
-                    <button
-                      type="button"
-                      onClick={handleSwitchToFnb}
-                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-100 text-amber-800 hover:bg-amber-200 cursor-pointer"
-                    >
-                      Aktifkan Mode F&amp;B
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setShowStationsModal(true)}
-                    className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-gray-300 hover:bg-gray-50 cursor-pointer"
-                  >
-                    Kelola Stasiun ({modularStations.length})
-                  </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('printers')}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold text-blue-600 bg-blue-50 hover:bg-blue-100 border border-blue-200 cursor-pointer"
+                >
+                  Atur di Printer &amp; Stasiun
+                </button>
+              </div>
+
+              {posMode.isRetail ? (
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600">
+                  Mode <strong>Ritel &amp; Fashion</strong> aktif. Cetak tiket dapur/bar otomatis disembunyikan agar kasir tetap ringkas. Ubah ke mode <strong>Resto &amp; F&amp;B</strong> di menu <em>Printer &amp; Stasiun</em> bila membutuhkan tiket dapur.
                 </div>
-              </div>
-
-              <div className="space-y-2 text-xs text-gray-800">
-                <label className="flex items-center justify-between cursor-pointer">
-                  <span>Aktifkan Cetak Tiket Produksi / Dapur</span>
-                  <input type="checkbox" checked={kitchenEnabled} onChange={(e) => setKitchenEnabled(e.target.checked)} />
-                </label>
-                <label className="flex items-center justify-between cursor-pointer">
-                  <span>Auto-Cetak Tiket Produksi Saat Bayar Lunas</span>
-                  <input
-                    type="checkbox"
-                    checked={kitchenAutoPrintPay}
-                    onChange={(e) => setKitchenAutoPrintPay(e.target.checked)}
-                  />
-                </label>
-                <label className="flex items-center justify-between cursor-pointer">
-                  <span>Auto-Cetak Tiket Produksi Saat Simpan/Hold Pesanan</span>
-                  <input
-                    type="checkbox"
-                    checked={kitchenAutoPrintHold}
-                    onChange={(e) => setKitchenAutoPrintHold(e.target.checked)}
-                  />
-                </label>
-                <label className="flex items-center justify-between cursor-pointer">
-                  <span>Pisahkan Struk per Stasiun</span>
-                  <input
-                    type="checkbox"
-                    checked={kitchenSeparateStations}
-                    onChange={(e) => setKitchenSeparateStations(e.target.checked)}
-                  />
-                </label>
-                <label className="flex items-center justify-between cursor-pointer">
-                  <span>Bunyi Buzzer Printer Dapur</span>
-                  <input
-                    type="checkbox"
-                    checked={kitchenSoundBuzzer}
-                    onChange={(e) => setKitchenSoundBuzzer(e.target.checked)}
-                  />
-                </label>
-                <label className="flex items-center justify-between cursor-pointer">
-                  <span>Auto-Cut Kertas Setelah Cetak Tiket</span>
-                  <input type="checkbox" checked={kitchenAutoCut} onChange={(e) => setKitchenAutoCut(e.target.checked)} />
-                </label>
-              </div>
-
-              {/* Category -> Station Mapping */}
-              {modularStations.length > 0 && loadedCategories.length > 0 && (
-                <div className="pt-3 border-t border-gray-100 space-y-2">
-                  <div className="text-[11px] font-bold text-gray-600 uppercase">Pemetaan Kategori Menu ke Stasiun</div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-44 overflow-y-auto pr-1">
-                    {loadedCategories.map((cat) => (
-                      <div key={cat.id} className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-50 border border-slate-200">
-                        <span className="text-xs font-medium text-gray-800 truncate">{cat.name}</span>
-                        <select
-                          value={cat.production_station_id || ''}
-                          onChange={(e) => handleCategoryStationChange(cat.id, e.target.value)}
-                          className="px-2 py-1 text-[11px] border border-gray-300 rounded bg-white"
-                        >
-                          <option value="">-- Tidak Dipetakan --</option>
-                          {modularStations.map((st) => (
-                            <option key={st.id} value={st.id}>
-                              {st.icon || '🍳'} {st.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    ))}
+              ) : (
+                <>
+                  <div className="space-y-2.5 text-xs text-slate-800">
+                    <label className="flex items-center justify-between cursor-pointer">
+                      <span>Aktifkan Cetak Tiket Produksi / Dapur</span>
+                      <input type="checkbox" checked={kitchenEnabled} onChange={(e) => setKitchenEnabled(e.target.checked)} />
+                    </label>
+                    <label className="flex items-center justify-between cursor-pointer">
+                      <span>Auto-Cetak Tiket Produksi Saat Bayar Lunas</span>
+                      <input
+                        type="checkbox"
+                        checked={kitchenAutoPrintPay}
+                        onChange={(e) => setKitchenAutoPrintPay(e.target.checked)}
+                      />
+                    </label>
+                    <label className="flex items-center justify-between cursor-pointer">
+                      <span>Auto-Cetak Tiket Produksi Saat Simpan/Hold Pesanan</span>
+                      <input
+                        type="checkbox"
+                        checked={kitchenAutoPrintHold}
+                        onChange={(e) => setKitchenAutoPrintHold(e.target.checked)}
+                      />
+                    </label>
+                    <label className="flex items-center justify-between cursor-pointer">
+                      <span>Pisahkan Struk per Stasiun</span>
+                      <input
+                        type="checkbox"
+                        checked={kitchenSeparateStations}
+                        onChange={(e) => setKitchenSeparateStations(e.target.checked)}
+                      />
+                    </label>
+                    <label className="flex items-center justify-between cursor-pointer">
+                      <span>Bunyi Buzzer Printer Dapur</span>
+                      <input
+                        type="checkbox"
+                        checked={kitchenSoundBuzzer}
+                        onChange={(e) => setKitchenSoundBuzzer(e.target.checked)}
+                      />
+                    </label>
+                    <label className="flex items-center justify-between cursor-pointer">
+                      <span>Auto-Cut Kertas Setelah Cetak Tiket</span>
+                      <input type="checkbox" checked={kitchenAutoCut} onChange={(e) => setKitchenAutoCut(e.target.checked)} />
+                    </label>
                   </div>
-                </div>
+
+                  {/* Table Number Selection Settings (F&B) */}
+                  <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="text-[11px] font-bold text-slate-700 uppercase">Pemilihan Nomor Meja (F&amp;B)</div>
+                        <p className="text-[11px] text-slate-500">Tampilkan tombol pilih nomor meja di kasir saat mode Resto/F&amp;B.</p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={enableTableSelection}
+                        onChange={(e) => setEnableTableSelection(e.target.checked)}
+                      />
+                    </div>
+                    {enableTableSelection && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Jumlah Meja Bernomor (01 – N)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            value={tableCount}
+                            onChange={(e) => setTableCount(e.target.value)}
+                            className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Meja Tambahan (opsional, pisah koma)
+                          </label>
+                          <input
+                            type="text"
+                            value={customTablesInput}
+                            onChange={(e) => setCustomTablesInput(e.target.value)}
+                            placeholder="VIP 1, VIP 2, Outdoor 1"
+                            className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Category -> Station Mapping */}
+                  {modularStations.length > 0 && loadedCategories.length > 0 && (
+                    <div className="pt-3 border-t border-slate-100 space-y-2">
+                      <div className="text-[11px] font-bold text-slate-600 uppercase">Pemetaan Kategori Menu ke Stasiun</div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
+                        {loadedCategories.map((cat) => (
+                          <div key={cat.id} className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-50 border border-slate-200">
+                            <span className="text-xs font-medium text-slate-800 truncate">{cat.name}</span>
+                            <select
+                              value={cat.production_station_id || ''}
+                              onChange={(e) => handleCategoryStationChange(cat.id, e.target.value)}
+                              className="px-2 py-1 text-[11px] border border-slate-300 rounded bg-white"
+                            >
+                              <option value="">-- Tidak Dipetakan --</option>
+                              {modularStations.map((st) => (
+                                <option key={st.id} value={st.id}>
+                                  {st.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>
         )}
       </SettingsModal>
-
-      {showStationsModal && (
-        <ProductionStationsModal
-          isOpen={showStationsModal}
-          onClose={() => {
-            setShowStationsModal(false)
-            loadModularStationsAndCategories()
-          }}
-          onStationsUpdated={loadModularStationsAndCategories}
-        />
-      )}
     </>
   )
 }

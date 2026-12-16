@@ -28,6 +28,7 @@ import {
   isLikelyPrinterBluetoothDevice
 } from '@/lib/pos/devicePrinterRegistry'
 import { ProductionStation } from '@/lib/pos/productionRoutingService'
+import { type PosModeResolution } from '@/lib/pos/posMode'
 
 const PAPER_SIZE_OPTIONS: Array<{ value: PaperSize; label: string }> = [
   { value: '58mm', label: 'Thermal 58mm' },
@@ -62,6 +63,8 @@ interface Props {
   modularStations: ProductionStation[]
   categories: PrinterCategoryOption[]
   onStationsChanged: () => void
+  posMode?: PosModeResolution
+  onChangePosMode?: (mode: 'retail' | 'fnb') => void
   sampleReceipt: ReceiptData
   isNativeAndroid: boolean
   androidPairedList: AndroidPairedPrinter[]
@@ -76,11 +79,14 @@ export default function PrinterListTab({
   modularStations,
   categories,
   onStationsChanged,
+  posMode,
+  onChangePosMode,
   sampleReceipt,
   isNativeAndroid,
   androidPairedList,
   onRefreshAndroidPaired
 }: Props) {
+  const isFnbMode = posMode ? !posMode.isRetail : true
   const platformLabel = useMemo(() => detectDevicePlatformLabel(), [])
   const deviceId = useMemo(() => getOrCreatePrinterDeviceId(), [])
 
@@ -541,6 +547,57 @@ export default function PrinterListTab({
 
   return (
     <div className="space-y-4">
+      {/* Unified POS Mode Switcher (No Separate Modal) */}
+      {onChangePosMode && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Mode Operasional POS</h4>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Pilih mode kasir sesuai jenis usaha Anda.
+              </p>
+            </div>
+            <span
+              className={`text-[10px] font-semibold px-2.5 py-0.5 rounded-full ${
+                isFnbMode ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-blue-50 text-blue-700 border border-blue-200'
+              }`}
+            >
+              {isFnbMode ? 'Resto & F&B Aktif' : 'Ritel & Fashion Aktif'}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => onChangePosMode('retail')}
+              className={`p-3 min-h-[48px] rounded-lg border text-left transition-all cursor-pointer ${
+                !isFnbMode
+                  ? 'bg-blue-50/70 border-blue-600 ring-1 ring-blue-600'
+                  : 'bg-white border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <div className="text-xs font-bold text-slate-900">Ritel &amp; Fashion</div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                Fokus barcode &amp; struk kasir. Tiket dapur disembunyikan.
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangePosMode('fnb')}
+              className={`p-3 min-h-[48px] rounded-lg border text-left transition-all cursor-pointer ${
+                isFnbMode
+                  ? 'bg-emerald-50/70 border-emerald-600 ring-1 ring-emerald-600'
+                  : 'bg-white border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <div className="text-xs font-bold text-slate-900">Resto, Kafe &amp; F&amp;B</div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                Aktifkan stasiun dapur/bar &amp; cetak kategori ke printer berbeda.
+              </div>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Top Device Context, Local Agent Status & + Tambah Printer Bar */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
@@ -894,39 +951,43 @@ export default function PrinterListTab({
                   />
                   <span>🧾 Struk Pembayaran Kasir</span>
                 </label>
-                <label className="flex items-center gap-2 text-xs text-gray-800 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={addRoleKitchen}
-                    onChange={(e) => setAddRoleKitchen(e.target.checked)}
-                    className="rounded border-gray-300"
-                  />
-                  <span>🍳 Pesanan Dapur / Bar</span>
-                </label>
-                {addRoleKitchen && categories.length > 0 && (
-                  <div className="pl-5 pt-1 flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
-                    {categories.map((cat) => {
-                      const checked = addCategoryIds.includes(cat.id)
-                      return (
-                        <button
-                          key={cat.id}
-                          type="button"
-                          onClick={() =>
-                            setAddCategoryIds((prev) =>
-                              checked ? prev.filter((id) => id !== cat.id) : [...prev, cat.id]
-                            )
-                          }
-                          className={`px-2 py-0.5 rounded-full text-[11px] border cursor-pointer ${
-                            checked
-                              ? 'bg-amber-600 text-white border-amber-600'
-                              : 'bg-gray-50 text-gray-700 border-gray-200'
-                          }`}
-                        >
-                          {cat.name}
-                        </button>
-                      )
-                    })}
-                  </div>
+                {isFnbMode && (
+                  <>
+                    <label className="flex items-center gap-2 text-xs text-gray-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={addRoleKitchen}
+                        onChange={(e) => setAddRoleKitchen(e.target.checked)}
+                        className="rounded border-gray-300"
+                      />
+                      <span>Tiket Produksi (Dapur / Bar)</span>
+                    </label>
+                    {addRoleKitchen && categories.length > 0 && (
+                      <div className="pl-5 pt-1 flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                        {categories.map((cat) => {
+                          const checked = addCategoryIds.includes(cat.id)
+                          return (
+                            <button
+                              key={cat.id}
+                              type="button"
+                              onClick={() =>
+                                setAddCategoryIds((prev) =>
+                                  checked ? prev.filter((id) => id !== cat.id) : [...prev, cat.id]
+                                )
+                              }
+                              className={`px-2 py-0.5 rounded-full text-[11px] border cursor-pointer ${
+                                checked
+                                  ? 'bg-emerald-600 text-white border-emerald-600'
+                                  : 'bg-gray-50 text-gray-700 border-gray-200'
+                              }`}
+                            >
+                              {cat.name}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -985,7 +1046,7 @@ export default function PrinterListTab({
                         Struk Kasir
                       </span>
                     )}
-                    {isKitchenEnabled && (
+                    {isFnbMode && isKitchenEnabled && (
                       <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-600 text-white">
                         Stasiun ({selectedCats.length} kategori)
                       </span>
@@ -1039,30 +1100,34 @@ export default function PrinterListTab({
                 >
                   {printer.roles.receipt ? '✓ Struk Kasir' : 'Struk Kasir'}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleToggleKitchenRole(printer)}
-                  className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                    isKitchenEnabled
-                      ? 'bg-emerald-600 text-white border-emerald-600'
-                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                  }`}
-                >
-                  {isKitchenEnabled ? '✓ Tiket Dapur / Bar' : 'Tiket Dapur / Bar'}
-                </button>
-                {isKitchenEnabled && (
-                  <button
-                    type="button"
-                    onClick={() => setExpandedKitchenId(isKitchenExpanded ? null : printer.id)}
-                    className="min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 cursor-pointer"
-                  >
-                    {isKitchenExpanded ? 'Tutup Kategori ▲' : `Atur Kategori (${selectedCats.length}) ▼`}
-                  </button>
+                {isFnbMode && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleKitchenRole(printer)}
+                      className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                        isKitchenEnabled
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {isKitchenEnabled ? '✓ Tiket Dapur / Bar' : 'Tiket Dapur / Bar'}
+                    </button>
+                    {isKitchenEnabled && (
+                      <button
+                        type="button"
+                        onClick={() => setExpandedKitchenId(isKitchenExpanded ? null : printer.id)}
+                        className="min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 cursor-pointer"
+                      >
+                        {isKitchenExpanded ? 'Tutup Kategori ▲' : `Atur Kategori (${selectedCats.length}) ▼`}
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
 
               {/* Moka POS Direct Category Assignment inside Printer Card */}
-              {isKitchenEnabled && isKitchenExpanded && (
+              {isFnbMode && isKitchenEnabled && isKitchenExpanded && (
                 <div className="mt-3 pt-3 border-t border-emerald-100 bg-emerald-50/40 rounded-lg p-3 space-y-2">
                   <div className="text-[11px] font-semibold text-emerald-900">
                     Pilih kategori produk yang dicetak ke &ldquo;{printer.name}&rdquo;:

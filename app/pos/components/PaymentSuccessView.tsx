@@ -52,7 +52,14 @@ export default function PaymentSuccessView({
   onVoidSuccess
 }: Props) {
   const { activeBusiness } = useUserContext()
-  const posMode = useMemo(() => resolvePosMode(activeBusiness), [activeBusiness])
+  const [posModeVersion, setPosModeVersion] = useState(0)
+  useEffect(() => {
+    const onModeChanged = () => setPosModeVersion((v) => v + 1)
+    window.addEventListener('shapeup:pos-mode-changed', onModeChanged)
+    return () => window.removeEventListener('shapeup:pos-mode-changed', onModeChanged)
+  }, [])
+
+  const posMode = useMemo(() => resolvePosMode(activeBusiness), [activeBusiness, posModeVersion])
 
   const [mounted, setMounted] = useState(false)
   const [paperSize, setPaperSize] = useState<PaperSize>(() => {
@@ -232,7 +239,7 @@ export default function PaymentSuccessView({
 
   // Handle Kitchen Printing (Production Chits)
   const handlePrintKitchen = useCallback(async (isAuto = false) => {
-    if (!receipt || isPrintingKitchen) return
+    if (!receipt || isPrintingKitchen || !posMode.enableProductionTickets) return
     setIsPrintingKitchen(true)
 
     try {
@@ -242,7 +249,7 @@ export default function PaymentSuccessView({
         {
           orderNumber: receipt.orderNumber,
           customerName: receipt.customerName,
-          orderNote: receipt.orderNote || receipt.note,
+          orderNote: receipt.orderNote,
           queueNumber: receipt.queueNumber,
           createdAt: new Date()
         },
@@ -270,7 +277,7 @@ export default function PaymentSuccessView({
     } finally {
       setIsPrintingKitchen(false)
     }
-  }, [receipt, isPrintingKitchen, paperSize, connectionType])
+  }, [receipt, isPrintingKitchen, paperSize, connectionType, posMode.enableProductionTickets])
 
   const handlePrintKitchenRef = useRef(handlePrintKitchen)
   useEffect(() => {

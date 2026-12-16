@@ -60,8 +60,9 @@ export function extractTableNumber(note?: string): string | undefined {
   if (!clean) return undefined
 
   const patterns = [
-    /(?:meja|table|m|tb)[\s.:#-]*([a-zA-Z0-9\s-]+?)(?:,|\.|\n|$|-(?!\d))/i,
-    /(?:area|lantai|lt)[\s.:#-]*([0-9a-zA-Z]+[\s\w]*meja[\s.:#-]*[0-9a-zA-Z]+)/i
+    /\b(?:meja|table)\b[\s.:#-]*([a-zA-Z0-9\s-]+?)(?:,|\.|\n|$|-(?!\d))/i,
+    /\b(?:tb|tbl)[\s.:#-]*(\d+[a-zA-Z0-9-]*)/i,
+    /\b(?:area|lantai|lt)[\s.:#-]*([0-9a-zA-Z]+[\s\w]*\bmeja\b[\s.:#-]*[0-9a-zA-Z]+)/i
   ]
 
   for (const pat of patterns) {

@@ -11,7 +11,7 @@ import PaymentSuccessView from './PaymentSuccessView'
 import ShiftModal from './ShiftModal'
 import HoldModal from './HoldModal'
 import KitchenTicketPreviewModal from './KitchenTicketPreviewModal'
-import { getStoredKitchenSettings } from '@/lib/pos/kitchenSettings'
+import { getStoredKitchenSettings, buildTableOptions } from '@/lib/pos/kitchenSettings'
 import { buildKitchenTicketsFromItems, KitchenTicketData } from '@/lib/pos/kitchenTicketBuilder'
 import { dispatchAllKitchenTickets } from '@/lib/pos/kitchenPrinterDispatcher'
 import { syncProductionStationCache } from '@/lib/pos/productionRoutingService'
@@ -103,7 +103,14 @@ export default function POSWorkspace({
   const [businessId, setBusinessId] = useState(activeBusiness?.id || '')
   const [userProfile, setUserProfile] = useState<any>(ctxProfile || null)
   const [activeShift, setActiveShift] = useState<any | null>(preloadedSession?.activeShift ?? null)
-  const posMode = useMemo(() => resolvePosMode(activeBusiness), [activeBusiness])
+  const [posModeVersion, setPosModeVersion] = useState(0)
+  useEffect(() => {
+    const onModeChanged = () => setPosModeVersion((v) => v + 1)
+    window.addEventListener('shapeup:pos-mode-changed', onModeChanged)
+    return () => window.removeEventListener('shapeup:pos-mode-changed', onModeChanged)
+  }, [])
+
+  const posMode = useMemo(() => resolvePosMode(activeBusiness), [activeBusiness, posModeVersion])
 
   // Reactive POS Catalog Store (0ms instant access from L1 RAM / L2 sessionStorage + SWR)
   const {
@@ -405,11 +412,41 @@ export default function POSWorkspace({
   // Item edit modal state
   const [editingCartItemIndex, setEditingCartItemIndex] = useState<number | null>(null)
 
-  // Notes & Discount Modals State
+  // Notes, Table Picker & Discount Modals State
   const [orderNote, setOrderNote] = useState<string>('')
+  const [selectedTable, setSelectedTable] = useState<string>('')
+  const [isTablePickerOpen, setIsTablePickerOpen] = useState<boolean>(false)
+  const [customTableDraft, setCustomTableDraft] = useState<string>('')
+  const [kitchenConfigVersion, setKitchenConfigVersion] = useState<number>(0)
   const [itemNoteModalIndex, setItemNoteModalIndex] = useState<number | null>(null)
   const [isOrderNoteModalOpen, setIsOrderNoteModalOpen] = useState<boolean>(false)
   const [isDiscountModalOpen, setIsDiscountModalOpen] = useState<boolean>(false)
+
+  useModalBackHandler(isTablePickerOpen, () => setIsTablePickerOpen(false))
+
+  useEffect(() => {
+    const onKitchenChanged = () => setKitchenConfigVersion((v) => v + 1)
+    window.addEventListener('shapeup:kitchen-settings-changed', onKitchenChanged)
+    return () => window.removeEventListener('shapeup:kitchen-settings-changed', onKitchenChanged)
+  }, [])
+
+  const kitchenTableConfig = useMemo(() => {
+    void kitchenConfigVersion
+    const ks = getStoredKitchenSettings()
+    return {
+      enabled: ks.enableTableSelection !== false,
+      options: buildTableOptions(ks)
+    }
+  }, [kitchenConfigVersion])
+
+  const combinedOrderNote = useMemo(() => {
+    const cleanNote = orderNote.trim()
+    const cleanTable = selectedTable.trim()
+    if (!cleanTable) return cleanNote
+    if (!cleanNote) return cleanTable
+    if (cleanNote.toLowerCase().includes(cleanTable.toLowerCase())) return cleanNote
+    return `${cleanTable} — ${cleanNote}`
+  }, [orderNote, selectedTable])
 
   // Price Guard & Authorization State
   const [priceGuardSettings, setPriceGuardSettings] = useState<PriceGuardSettings>(DEFAULT_PRICE_GUARD_SETTINGS)
@@ -1406,6 +1443,7 @@ export default function POSWorkspace({
     isKitchenPreviewOpen ||
     itemNoteModalIndex !== null ||
     isOrderNoteModalOpen ||
+    isTablePickerOpen ||
     isDiscountModalOpen ||
     editingCartItemIndex !== null ||
     authModalState.isOpen ||
@@ -1581,7 +1619,7 @@ export default function POSWorkspace({
     if (cart.length === 0) return
     const currentTargetHoldId = activeHoldId
     try {
-      const effectiveOrderNote = orderNote.trim() || undefined
+      const effectiveOrderNote = combinedOrderNote || undefined
       const res = await fetch('/api/pos/hold', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1625,6 +1663,8 @@ export default function POSWorkspace({
       setCart([])
       setSelectedCustomer(null)
       setOrderNote('')
+      setSelectedTable('')
+      setSelectedTable('')
       setIsMobileCartOpen(false)
     } catch (e: any) {
       console.error('Failed to hold order:', e)
@@ -1658,7 +1698,7 @@ export default function POSWorkspace({
 
     const rSettings = getStoredReceiptSettings(activeBusiness?.name)
     const kSettings = getStoredKitchenSettings(rSettings.paperSize)
-    const effectiveNote = orderNote.trim() || undefined
+    const effectiveNote = combinedOrderNote || undefined
 
     const tickets = buildKitchenTicketsFromItems(
       cart,
@@ -1667,13 +1707,14 @@ export default function POSWorkspace({
         customerName: selectedCustomer?.name || 'Walk-in',
         orderNote: effectiveNote,
         createdAt: new Date(),
-        orderType: 'DINE-IN'
+        orderType: salesType === 'take_away' ? 'TAKEAWAY' : 'DINE-IN'
       },
       {
         businessName: activeBusiness?.name,
         settings: kSettings,
         fallbackPaperSize: rSettings.paperSize,
         cashierName: activeShift?.cashier_name || userProfile?.full_name || 'Kasir',
+        tableNumber: selectedTable || undefined,
         ticketKind: activeHoldId ? 'HOLD' : 'NEW'
       }
     )
@@ -1685,7 +1726,7 @@ export default function POSWorkspace({
 
     setKitchenPreviewTickets(tickets)
     setIsKitchenPreviewOpen(true)
-  }, [cart, orderNote, activeHoldId, selectedCustomer, activeBusiness, activeShift, userProfile])
+  }, [cart, combinedOrderNote, selectedTable, salesType, activeHoldId, selectedCustomer, activeBusiness, activeShift, userProfile])
 
   // Kitchen Production Printing (from Held Order)
   const handlePrintKitchenFromHeldOrder = useCallback(async (heldOrder: any, isAuto = false) => {
@@ -1751,6 +1792,7 @@ export default function POSWorkspace({
     } else {
       setOrderNote('')
     }
+    setSelectedTable('')
     setActiveHoldId(h.id)
   }
 
@@ -1828,7 +1870,7 @@ export default function POSWorkspace({
         dimension_spec: item.dimension_spec
       }))
 
-      const effectiveOrderNote = orderNote.trim() || undefined
+      const effectiveOrderNote = combinedOrderNote || undefined
       const effectiveCustomerId = selectedCustomer?.id || 'guest'
       const attemptId = createCheckoutAttemptId()
 
@@ -2291,6 +2333,49 @@ export default function POSWorkspace({
       <div className="p-2.5 sm:p-3 border-t border-slate-200 bg-white space-y-2 shrink-0 shadow-lg min-w-0">
         {/* Bill Summary Rows */}
         <div className="space-y-1.5 sm:space-y-2 text-xs">
+          {/* Table Number Picker (F&B Mode Only) */}
+          {posMode.enableProductionTickets && kitchenTableConfig.enabled && (
+            <div className="flex justify-between items-center text-slate-600 gap-1.5 min-w-0">
+              <span className="font-medium text-slate-600 flex items-center gap-1.5 shrink-0">
+                <span>No. Meja</span>
+              </span>
+              {selectedTable ? (
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomTableDraft(selectedTable)
+                      setIsTablePickerOpen(true)
+                    }}
+                    className="font-semibold text-blue-800 bg-blue-50 px-2.5 py-0.5 sm:py-1 rounded-lg border border-blue-200 text-xs hover:bg-blue-100 transition truncate max-w-[140px] cursor-pointer"
+                    title="Ubah Nomor Meja"
+                  >
+                    {selectedTable}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedTable('')}
+                    className="text-slate-400 hover:text-rose-600 font-bold text-xs p-1 cursor-pointer"
+                    title="Hapus Nomor Meja"
+                  >
+                    ✕
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomTableDraft('')
+                    setIsTablePickerOpen(true)
+                  }}
+                  className="px-2.5 py-0.5 sm:py-1 bg-slate-100 hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-slate-700 hover:text-blue-700 font-semibold rounded-lg text-xs transition cursor-pointer shrink-0"
+                >
+                  + Pilih Meja
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Order Note (Shopee / Meja / Dapur) */}
           <div className="flex justify-between items-center text-slate-600 gap-1.5 min-w-0">
             <span className="font-medium text-slate-600 flex items-center gap-1.5 shrink-0">
@@ -3228,6 +3313,105 @@ export default function POSWorkspace({
         currentNote={orderNote}
         onSave={(newNote) => setOrderNote(newNote)}
       />
+
+      {/* F&B Table Picker Modal */}
+      {isTablePickerOpen && (
+        <div className="fixed inset-0 z-[1200] flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden flex flex-col max-h-[85dvh] animate-in fade-in zoom-in-95 duration-150">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-sm text-slate-900">Pilih Nomor Meja</h3>
+                <p className="text-[11px] text-slate-500">Nomor meja akan tercetak di tiket dapur &amp; bar.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsTablePickerOpen(false)}
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer text-sm"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto space-y-4">
+              {kitchenTableConfig.options.length > 0 && (
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                  {kitchenTableConfig.options.map((tbl) => {
+                    const active = selectedTable === tbl
+                    return (
+                      <button
+                        key={tbl}
+                        type="button"
+                        onClick={() => {
+                          setSelectedTable(tbl)
+                          setIsTablePickerOpen(false)
+                        }}
+                        className={`min-h-[44px] px-2.5 py-2 rounded-xl text-xs font-semibold border transition cursor-pointer truncate ${
+                          active
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                            : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-blue-50 hover:border-blue-300'
+                        }`}
+                      >
+                        {tbl}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-slate-100">
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1.5">
+                  Atau ketik nama/nomor meja manual:
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={customTableDraft}
+                    onChange={(e) => setCustomTableDraft(e.target.value)}
+                    placeholder="Contoh: Meja 15 / VIP A"
+                    className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && customTableDraft.trim()) {
+                        e.preventDefault()
+                        setSelectedTable(customTableDraft.trim())
+                        setIsTablePickerOpen(false)
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={!customTableDraft.trim()}
+                    onClick={() => {
+                      setSelectedTable(customTableDraft.trim())
+                      setIsTablePickerOpen(false)
+                    }}
+                    className="px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-40 cursor-pointer"
+                  >
+                    Pakai
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedTable('')
+                  setIsTablePickerOpen(false)
+                }}
+                className="px-3 py-2 rounded-lg text-xs font-semibold text-rose-600 hover:bg-rose-50 cursor-pointer"
+              >
+                Kosongkan Meja
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsTablePickerOpen(false)}
+                className="px-4 py-2 rounded-lg text-xs font-semibold border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Global Discount Modal */}
       <GlobalDiscountModal

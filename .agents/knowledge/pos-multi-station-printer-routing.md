@@ -30,9 +30,16 @@ Pada outlet F&B / multi-stasiun yang memakai lebih dari satu printer (misal: Pri
 
 ---
 
-## 3. Invarian Backward Compatibility (Zero Regression)
+## 3. Invarian Backward Compatibility & Anti-Regresi (Zero Regression)
 
 1. **Kunci `localStorage` Lama Tidak Diubah:** `shapeup_pos_receipt_settings`, `shapeup_pos_kitchen_settings`, `shapeup_pos_bt_id`, `shapeup_pos_bt_name`, dan `shapeup_pos_device_printers_v1_<deviceId>` tetap dipertahankan 100%.
 2. **Fallback 1 Printer:** Stasiun dengan `printer_connection_type === 'same_as_cashier'` tetap memakai koneksi kasir default (`connectionType || getStoredReceiptSettings().connectionType`).
 3. **Kompatibilitas `SettingsModal`:** Properti baru pada `SettingsModalTab` (`group`, `subtitle`, `badge`) bersifat opsional sehingga pemanggil lain (`/settings/integrations`, `SalaryFormModal`) tetap berjalan normal.
+4. **Unified Settings & Anti Flip-Flop Mode POS:**
+   - Tombol pengaturan di header `POSHub` menggunakan ikon gear tunggal (`⚙️ Pengaturan`) yang membuka `ReceiptSettingsModal` terpadu (tanpa modal bersarang `ProductionStationsModal`).
+   - Mode POS (`Ritel & Fashion` vs `Resto, Kafe & F&B`) berada langsung di tab `Printer & Stasiun`, disinkronkan dengan header `x-business-id` ke `/api/pos/stations`, dan menyiarkan event `shapeup:pos-mode-changed` ke `POSWorkspace` dan `PaymentSuccessView`.
+5. **Isolasi `orderNote` vs `footerNote` & Word-Boundary `extractTableNumber`:**
+   - `PaymentSuccessView.tsx` hanya meneruskan `receipt.orderNote` (dilarang fallback ke `receipt.note` yang berisi `footerNote` toko) agar catatan footer tidak tercetak sebagai `CATATAN KHUSUS PESANAN` di tiket dapur.
+   - `extractTableNumber()` di `lib/pos/kitchenTicketBuilder.ts` wajib memakai word boundary (`\b(?:meja|table)\b...`) agar kata biasa seperti `"dikembalikan"` tidak pernah terdeteksi sebagai `"MEJA BALIKAN"`.
+   - `handlePrintKitchen()` wajib memeriksa `posMode.enableProductionTickets` agar mode Ritel tidak pernah mencetak tiket dapur.
 
