@@ -9,13 +9,25 @@ import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.provider.Settings
 import android.util.Base64
 import android.webkit.JavascriptInterface
 import androidx.core.content.ContextCompat
 import java.io.OutputStream
+import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.Socket
 import java.util.UUID
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 
 class PrinterBridge(private val activity: MainActivity) {
     // Standard Serial Port Profile (SPP) UUID untuk seluruh printer thermal Bluetooth
@@ -24,6 +36,9 @@ class PrinterBridge(private val activity: MainActivity) {
     private var activeSocket: BluetoothSocket? = null
     private var activeOutputStream: OutputStream? = null
     private var activeMacAddress: String? = null
+
+    private val lanLocks = ConcurrentHashMap<String, ReentrantLock>()
+    private val lanExecutor = Executors.newFixedThreadPool(4)
 
     private fun getBluetoothAdapter(): BluetoothAdapter? {
         val manager = activity.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -192,6 +207,195 @@ class PrinterBridge(private val activity: MainActivity) {
     @JavascriptInterface
     fun disconnect() {
         closeConnection()
+    }
+
+    /**
+     * Mencari interface jaringan WiFi aktif agar TCP LAN tetap menembus printer lokal
+     * meskipun WiFi kasir tidak tersambung ke internet dan Android beralih ke data seluler.
+     */
+    @Suppress("DEPRECATION")
+    private fun resolveWifiNetwork(): Network? {
+        return try {
+            val cm = activity.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+            for (network in cm.allNetworks) {
+                val caps = cm.getNetworkCapabilities(network) ?: continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                    return network
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun createLanSocket(): Socket {
+        val wifiNet = resolveWifiNetwork()
+        if (wifiNet != null) {
+            try {
+                return wifiNet.socketFactory.createSocket()
+            } catch (_: Exception) {
+                // Fallback to default socket
+            }
+        }
+        return Socket()
+    }
+
+    /**
+     * Mengirim data cetak raw ESC/POS Base64 langsung ke Printer WiFi / Kabel LAN (TCP port 9100).
+     * Berjalan di background thread dengan lock per-IP agar aman dari NetworkOnMainThreadException & tabrakan job.
+     */
+    @JavascriptInterface
+    fun printLan(base64Data: String, ip: String, port: Int): String {
+        val cleanIp = ip.trim()
+        val safePort = if (port in 1..65535) port else 9100
+        if (cleanIp.isEmpty()) {
+            return "ERROR: Alamat IP printer LAN kosong."
+        }
+        if (base64Data.isBlank()) {
+            return "ERROR: Data cetak kosong."
+        }
+
+        val rawBytes = try {
+            Base64.decode(base64Data, Base64.DEFAULT)
+        } catch (e: Exception) {
+            return "ERROR: Format data cetak tidak valid (${e.message ?: "decode error"})."
+        }
+
+        val future = lanExecutor.submit(Callable {
+            val lockKey = "$cleanIp:$safePort"
+            val lock = lanLocks.getOrPut(lockKey) { ReentrantLock() }
+            lock.lock()
+            var socket: Socket? = null
+            try {
+                socket = createLanSocket()
+                socket.soTimeout = 4000
+                socket.connect(InetSocketAddress(cleanIp, safePort), 3500)
+
+                val out = socket.getOutputStream()
+                val chunkSize = 4096
+                var offset = 0
+                while (offset < rawBytes.size) {
+                    val length = minOf(chunkSize, rawBytes.size - offset)
+                    out.write(rawBytes, offset, length)
+                    out.flush()
+                    offset += length
+                }
+                // Beri jeda singkat agar buffer printer LAN memproses auto-cut / logo sebelum socket ditutup
+                Thread.sleep(80)
+                "SUCCESS"
+            } catch (e: Exception) {
+                "ERROR: Gagal terhubung ke printer LAN $cleanIp:$safePort (${e.message ?: "Timeout"})."
+            } finally {
+                try {
+                    socket?.close()
+                } catch (_: Exception) {}
+                lock.unlock()
+            }
+        })
+
+        return try {
+            future.get(8, TimeUnit.SECONDS)
+        } catch (e: Exception) {
+            "ERROR: Timeout mencetak ke printer LAN $cleanIp:$safePort."
+        }
+    }
+
+    private fun resolveWifiSubnetPrefix(): String? {
+        // 1. Primary: Query exact IPv4 address from active WiFi LinkProperties (API 21+, 100% accurate on Android)
+        try {
+            val wifiNet = resolveWifiNetwork()
+            if (wifiNet != null) {
+                val cm = activity.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val linkProps = cm?.getLinkProperties(wifiNet)
+                if (linkProps != null) {
+                    for (linkAddr in linkProps.linkAddresses) {
+                        val addr = linkAddr.address
+                        if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                            val host = addr.hostAddress ?: continue
+                            val lastDot = host.lastIndexOf('.')
+                            if (lastDot > 0) return host.substring(0, lastDot + 1)
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        // 2. Fallback: Inspect active NetworkInterfaces (wlan/eth prioritized)
+        val wifiPrefixes = linkedSetOf<String>()
+        val otherPrefixes = linkedSetOf<String>()
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            while (interfaces != null && interfaces.hasMoreElements()) {
+                val nif = interfaces.nextElement()
+                if (!nif.isUp || nif.isLoopback) continue
+                val nifName = (nif.name ?: "").lowercase()
+                val isLanInterface = nifName.startsWith("wlan") || nifName.startsWith("eth") || nifName.startsWith("ap")
+                val addrs = nif.inetAddresses
+                while (addrs != null && addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && addr.isSiteLocalAddress && !addr.isLoopbackAddress) {
+                        val host = addr.hostAddress ?: continue
+                        val lastDot = host.lastIndexOf('.')
+                        if (lastDot > 0) {
+                            val prefix = host.substring(0, lastDot + 1)
+                            if (isLanInterface) wifiPrefixes.add(prefix) else otherPrefixes.add(prefix)
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        return wifiPrefixes.firstOrNull() ?: otherPrefixes.firstOrNull()
+    }
+
+    /**
+     * Memindai subnet WiFi/LAN aktif untuk menemukan printer thermal yang membuka port TCP 9100.
+     * Mengembalikan JSON array: [{"ip":"192.168.1.50","port":9100}]
+     */
+    @JavascriptInterface
+    fun scanLanPrinters(): String {
+        val future = lanExecutor.submit(Callable {
+            val targetPrefix = resolveWifiSubnetPrefix() ?: return@Callable "[]"
+            val probePool = Executors.newFixedThreadPool(64)
+            val foundIps = java.util.Collections.synchronizedList(mutableListOf<Int>())
+
+            try {
+                val tasks = (1..254).map { hostNum ->
+                    Callable {
+                        val candidateIp = "$targetPrefix$hostNum"
+                        var s: Socket? = null
+                        try {
+                            s = createLanSocket()
+                            s.connect(InetSocketAddress(candidateIp, 9100), 220)
+                            foundIps.add(hostNum)
+                        } catch (_: Exception) {
+                        } finally {
+                            try {
+                                s?.close()
+                            } catch (_: Exception) {}
+                        }
+                    }
+                }
+                probePool.invokeAll(tasks, 3, TimeUnit.SECONDS)
+            } catch (_: Exception) {
+            } finally {
+                probePool.shutdownNow()
+            }
+
+            if (foundIps.isEmpty()) return@Callable "[]"
+            foundIps.sort()
+            val jsonItems = foundIps.map { hostNum ->
+                "{\"ip\":\"$targetPrefix$hostNum\",\"port\":9100}"
+            }
+            "[${jsonItems.joinToString(",")}]"
+        })
+
+        return try {
+            future.get(4, TimeUnit.SECONDS)
+        } catch (_: Exception) {
+            "[]"
+        }
     }
 
     /**

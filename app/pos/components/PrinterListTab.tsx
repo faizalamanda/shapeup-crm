@@ -226,6 +226,25 @@ export default function PrinterListTab({
     }
   }, [showAddForm, isNativeAndroid, refreshWebBluetoothDevices])
 
+  // Auto-detect WiFi/LAN printers in APK when user opens LAN connection tab
+  useEffect(() => {
+    if (!showAddForm || addConnType !== 'lan' || !isNativeAndroid || !hasNativeApkLanBridge()) return
+    let cancelled = false
+    setIsScanningApkLan(true)
+    const timer = setTimeout(async () => {
+      try {
+        const found = await scanApkLanPrinters()
+        if (!cancelled) setApkLanPrinters(found)
+      } finally {
+        if (!cancelled) setIsScanningApkLan(false)
+      }
+    }, 60)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [showAddForm, addConnType, isNativeAndroid])
+
   const filteredAndroidBt = useMemo(() => {
     if (showAllBtDevices) return androidPairedList
     return androidPairedList.filter((d) => isLikelyPrinterBluetoothDevice(d.name))

@@ -99,7 +99,7 @@ class MainActivity : AppCompatActivity() {
             setSupportZoom(false)
             builtInZoomControls = false
             displayZoomControls = false
-            userAgentString = "$userAgentString ShapeUpNativeApp/1.2.1"
+            userAgentString = "$userAgentString ShapeUpNativeApp/1.3.0"
         }
 
         webView.webViewClient = object : WebViewClient() {
