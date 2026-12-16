@@ -42,4 +42,7 @@ Pada outlet F&B / multi-stasiun yang memakai lebih dari satu printer (misal: Pri
    - `PaymentSuccessView.tsx` hanya meneruskan `receipt.orderNote` (dilarang fallback ke `receipt.note` yang berisi `footerNote` toko) agar catatan footer tidak tercetak sebagai `CATATAN KHUSUS PESANAN` di tiket dapur.
    - `extractTableNumber()` di `lib/pos/kitchenTicketBuilder.ts` wajib memakai word boundary (`\b(?:meja|table)\b...`) agar kata biasa seperti `"dikembalikan"` tidak pernah terdeteksi sebagai `"MEJA BALIKAN"`.
    - `handlePrintKitchen()` wajib memeriksa `posMode.enableProductionTickets` agar mode Ritel tidak pernah mencetak tiket dapur.
+6. **Android APK WiFi/LAN Silent Print Bridge (`AndroidPrinter.printLan`):**
+   - `lib/pos/localPrintAgent.ts` menyediakan `hasNativeApkLanBridge()`, `scanApkLanPrinters()`, dan fast-path di `printViaLocalAgent()` untuk memanggil `AndroidPrinter.printLan(base64Data, ip, port)` bila `lanIp` tersedia di APK Android.
+   - `lib/pos/printerAdapter.ts` (`getPrinterAdapter`, `BrowserSystemPrinterAdapter.print`), `lib/pos/receiptSettings.ts`, `PaymentSuccessView.tsx`, `ReceiptPreviewModal.tsx`, dan `kitchenPrinterDispatcher.ts` tetap mengarahkan default APK ke `'bluetooth'` bagi pengguna lama, namun **mengizinkan `'lan'` dan `'pdf'`** bila dipilih eksplisit agar pengguna Bluetooth lama tidak berubah sama sekali.
 

@@ -2797,13 +2797,8 @@ export class BrowserSystemPrinterAdapter implements PrinterAdapter {
 
   async print(receipt: ReceiptData, paperSize?: PaperSize): Promise<PrintResult> {
     const size = paperSize || receipt.paperSize || '58mm'
-    // In Native Android APK, WebView does not support window.print(); always route to Native Bluetooth Bridge
-    if (isAndroidApp()) {
-      const btAdapter = new WebBluetoothPrinterAdapter()
-      return btAdapter.print(receipt, size)
-    }
 
-    // Try ShapeUp Local Print Agent if printer is configured for Agent/LAN
+    // Resolve explicit LAN / PC Agent config from receipt or active device registry
     let targetPrinterName = receipt.agentPrinterName
     let targetLanIp = receipt.lanIp
     let targetLanPort = receipt.lanPort
@@ -2822,15 +2817,33 @@ export class BrowserSystemPrinterAdapter implements PrinterAdapter {
               lanPort?: number
             }>
             const active = Array.isArray(list) ? list.find((p) => p?.roles?.receipt) : undefined
-            if (active?.lanIp) {
+            if (active?.connectionType === 'lan' && active?.lanIp) {
               targetLanIp = active.lanIp
               targetLanPort = active.lanPort || 9100
-            } else if (active?.agentPrinterName) {
+            } else if (!isAndroidApp() && active?.lanIp) {
+              targetLanIp = active.lanIp
+              targetLanPort = active.lanPort || 9100
+            } else if (!isAndroidApp() && active?.agentPrinterName) {
               targetPrinterName = active.agentPrinterName
             }
           }
         }
       } catch {}
+    }
+
+    // In Native Android APK: allow explicit LAN printing via AndroidPrinter.printLan; otherwise preserve Bluetooth Bridge
+    if (isAndroidApp()) {
+      if (targetLanIp) {
+        const escPos = encodeReceiptToEscPos(receipt, size)
+        const lanRes = await printViaLocalAgent({
+          rawBase64: uint8ArrayToBase64(escPos),
+          lanIp: targetLanIp,
+          lanPort: targetLanPort
+        })
+        return { success: lanRes.success, message: lanRes.message }
+      }
+      const btAdapter = new WebBluetoothPrinterAdapter()
+      return btAdapter.print(receipt, size)
     }
 
     if (targetLanIp || targetPrinterName) {
@@ -2928,8 +2941,8 @@ export class WebBluetoothPrinterAdapter implements PrinterAdapter {
 
 // Helper factory to get active printer adapter
 export function getPrinterAdapter(type: ConnectionType = 'system'): PrinterAdapter {
-  // In Native Android APK, always route thermal printing to Bluetooth Bridge unless exporting PDF
-  if (isAndroidApp() && type !== 'pdf') {
+  // In Native Android APK, route thermal printing to Bluetooth Bridge unless exporting PDF or printing via LAN IP
+  if (isAndroidApp() && type !== 'pdf' && type !== 'lan') {
     return new WebBluetoothPrinterAdapter()
   }
   switch (type) {

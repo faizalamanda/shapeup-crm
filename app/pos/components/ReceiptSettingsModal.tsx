@@ -60,7 +60,23 @@ type Props = {
   onSave?: (settings: ReceiptSettings, kitchenSettings?: KitchenSettings) => void
 }
 
-const buildSettingsTabs = (printerCount: number, stationCount: number): SettingsModalTab[] => [
+const buildSettingsTabs = (
+  printerCount: number,
+  stationCount: number,
+  isRetailMode: boolean
+): SettingsModalTab[] => [
+  {
+    id: 'mode',
+    group: 'Umum',
+    label: 'Mode Operasional POS',
+    subtitle: isRetailMode ? 'Ritel & Fashion' : 'Resto, Kafe & F&B',
+    badge: isRetailMode ? 'Ritel' : 'F&B',
+    icon: (
+      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 6A2.25 2.25 0 016 3.75h2.25A2.25 2.25 0 0110.5 6v2.25a2.25 2.25 0 01-2.25 2.25H6a2.25 2.25 0 01-2.25-2.25V6zM3.75 15.75A2.25 2.25 0 016 13.5h2.25a2.25 2.25 0 012.25 2.25V18a2.25 2.25 0 01-2.25 2.25H6A2.25 2.25 0 013.75 18v-2.25zM13.5 6a2.25 2.25 0 012.25-2.25H18A2.25 2.25 0 0120.25 6v2.25A2.25 2.25 0 0118 10.5h-2.25a2.25 2.25 0 01-2.25-2.25V6zM13.5 15.75a2.25 2.25 0 012.25-2.25H18a2.25 2.25 0 012.25 2.25V18A2.25 2.25 0 0118 20.25h-2.25A2.25 2.25 0 0113.5 18v-2.25z" />
+      </svg>
+    )
+  },
   {
     id: 'printers',
     group: 'Perangkat & Stasiun',
@@ -87,9 +103,9 @@ const buildSettingsTabs = (printerCount: number, stationCount: number): Settings
   {
     id: 'rules',
     group: 'Struk & Aturan Cetak',
-    label: 'Aturan Cetak & Stasiun',
-    subtitle: 'Auto-print, buzzer, & stasiun lanjutan',
-    badge: stationCount > 0 ? `${stationCount}` : undefined,
+    label: isRetailMode ? 'Aturan Cetak' : 'Aturan Cetak & Meja',
+    subtitle: isRetailMode ? 'Auto-print & posisi kertas' : 'Auto-print, buzzer, & nomor meja',
+    badge: !isRetailMode && stationCount > 0 ? `${stationCount}` : undefined,
     icon: (
       <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
         <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 6h9.75M10.5 6a1.5 1.5 0 11-3 0m3 0a1.5 1.5 0 10-3 0M3.75 6H7.5m3 12h9.75m-9.75 0a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m-3.75 0H7.5m9-6h3.75m-3.75 0a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m-9.75 0h9.75" />
@@ -600,7 +616,7 @@ export default function ReceiptSettingsModal({
       }
       if (onSave) onSave(settings, kSettings)
       setSaveSuccess(true)
-      setTimeout(() => onClose(), 500)
+      setTimeout(() => setSaveSuccess(false), 3000)
     } catch (err) {
       console.error('Failed saving receipt settings:', err)
     }
@@ -613,7 +629,7 @@ export default function ReceiptSettingsModal({
         onClose={onClose}
         title="Pengaturan Printer & Struk"
         subtitle="Atur printer kasir, stasiun dapur/bar, dan tampilan struk"
-        tabs={buildSettingsTabs(devicePrinters.length, modularStations.length)}
+        tabs={buildSettingsTabs(devicePrinters.length, modularStations.length, posMode.isRetail)}
         activeTab={activeTab}
         onTabChange={setActiveTab}
         onSubmit={handleSave}
@@ -629,7 +645,7 @@ export default function ReceiptSettingsModal({
                 onClick={onClose}
                 className="px-4 py-2.5 sm:py-2 rounded-lg text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 cursor-pointer"
               >
-                Batal
+                Tutup
               </button>
               <button
                 type="submit"
@@ -641,6 +657,76 @@ export default function ReceiptSettingsModal({
           </div>
         }
       >
+        {activeTab === 'mode' && (
+          <div className="space-y-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900">Mode Operasional POS</h4>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Sesuaikan tampilan kasir dan fitur cetak stasiun sesuai jenis usaha Anda.
+                  </p>
+                </div>
+                <span
+                  className={`text-[11px] font-semibold px-2.5 py-1 rounded-full border ${
+                    posMode.isRetail
+                      ? 'bg-blue-50 text-blue-700 border-blue-200'
+                      : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  }`}
+                >
+                  {posMode.isRetail ? 'Ritel & Fashion Aktif' : 'Resto & F&B Aktif'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => handleChangePosMode('retail')}
+                  className={`p-4 rounded-xl border text-left transition-all cursor-pointer ${
+                    posMode.isRetail
+                      ? 'bg-blue-50/70 border-blue-600 ring-1 ring-blue-600'
+                      : 'bg-white border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-slate-900">Mode Ritel &amp; Fashion</span>
+                    {posMode.isRetail && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-600 text-white">
+                        Aktif
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+                    Cocok untuk toko pakaian, minimarket, dan barang. Fokus pada barcode scanner, varian produk, dan cetak struk kasir utama. Tiket dapur otomatis disembunyikan.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleChangePosMode('fnb')}
+                  className={`p-4 rounded-xl border text-left transition-all cursor-pointer ${
+                    !posMode.isRetail
+                      ? 'bg-emerald-50/70 border-emerald-600 ring-1 ring-emerald-600'
+                      : 'bg-white border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-slate-900">Mode Resto, Kafe &amp; F&amp;B</span>
+                    {!posMode.isRetail && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-600 text-white">
+                        Aktif
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+                    Cocok untuk restoran, kafe, dan kuliner. Mengaktifkan pemilihan nomor meja, stasiun produksi (Dapur, Bar), serta cetak kategori menu ke printer berbeda.
+                  </p>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {activeTab === 'printers' && (
           <PrinterListTab
             businessId={targetBizId}
@@ -651,7 +737,6 @@ export default function ReceiptSettingsModal({
             categories={loadedCategories}
             onStationsChanged={loadModularStationsAndCategories}
             posMode={posMode}
-            onChangePosMode={handleChangePosMode}
             sampleReceipt={sampleReceipt}
             isNativeAndroid={isNativeAndroid}
             androidPairedList={androidPairedList}

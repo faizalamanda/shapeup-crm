@@ -51,7 +51,9 @@ export default function ReceiptPreviewModal({ isOpen, onClose, receipt, receiptM
       if (settings.paperSize) {
         setPaperSize(settings.paperSize)
       }
-      const resolvedConn: ConnectionType = isAndroidApp() ? 'bluetooth' : (settings.connectionType || 'system')
+      const resolvedConn: ConnectionType = isAndroidApp()
+        ? (settings.connectionType === 'lan' || settings.connectionType === 'pdf' ? settings.connectionType : 'bluetooth')
+        : (settings.connectionType || 'system')
       setConnectionType(resolvedConn)
     }
   }, [isOpen, receipt?.businessName])
@@ -70,7 +72,9 @@ export default function ReceiptPreviewModal({ isOpen, onClose, receipt, receiptM
     setIsPrinting(true)
     setPrintMessage(null)
     try {
-      const effectiveConn: ConnectionType = isAndroidApp() ? 'bluetooth' : connectionType
+      const effectiveConn: ConnectionType = isAndroidApp()
+        ? (connectionType === 'lan' || connectionType === 'pdf' ? connectionType : 'bluetooth')
+        : connectionType
       const adapter = getPrinterAdapter(effectiveConn)
       const res = await adapter.print(receipt, paperSize)
       if (res.success) {

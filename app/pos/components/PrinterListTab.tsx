@@ -13,13 +13,18 @@ import {
   resolvePaperDimensions,
   encodeReceiptToEscPos,
   sendBluetoothRawBytes,
+  getActiveBluetoothDeviceName,
+  getActiveBluetoothDeviceId,
   type AndroidPairedPrinter,
   type ReceiptData
 } from '@/lib/pos/printerAdapter'
 import { uint8ArrayToBase64 } from '@/lib/pos/imageDither'
 import {
   discoverLocalAgentPrinters,
-  type AgentPrinterInfo
+  hasNativeApkLanBridge,
+  scanApkLanPrinters,
+  type AgentPrinterInfo,
+  type ApkLanPrinterInfo
 } from '@/lib/pos/localPrintAgent'
 import {
   type DevicePrinterEntry,
@@ -109,6 +114,11 @@ export default function PrinterListTab({
   const [addCategoryIds, setAddCategoryIds] = useState<string[]>([])
   const [showAllBtDevices, setShowAllBtDevices] = useState(false)
   const [selectedAndroidBt, setSelectedAndroidBt] = useState<AndroidPairedPrinter | null>(null)
+  const [webBtDevices, setWebBtDevices] = useState<Array<{ id: string; name: string; source: 'web-bt' | 'active' | 'pc-com' }>>([])
+  const [selectedWebBt, setSelectedWebBt] = useState<{ id: string; name: string; source: 'web-bt' | 'active' | 'pc-com' } | null>(null)
+  const [isScanningWebBt, setIsScanningWebBt] = useState(false)
+  const [apkLanPrinters, setApkLanPrinters] = useState<ApkLanPrinterInfo[]>([])
+  const [isScanningApkLan, setIsScanningApkLan] = useState(false)
   const [osDetectedPrinters, setOsDetectedPrinters] = useState<Array<{ name: string; isDefault?: boolean }>>([])
   const [isAddingBusy, setIsAddingBusy] = useState(false)
   const [addError, setAddError] = useState<string | null>(null)
@@ -152,6 +162,70 @@ export default function PrinterListTab({
     refreshLocalAgent()
   }, [refreshLocalAgent])
 
+  const extractIpFromPort = (portName?: string): string | null => {
+    if (!portName) return null
+    const match = portName.match(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/)
+    return match ? match[1] : null
+  }
+
+  const refreshWebBluetoothDevices = useCallback(async () => {
+    if (isNativeAndroid || typeof window === 'undefined') return
+    const collected: Array<{ id: string; name: string; source: 'web-bt' | 'active' | 'pc-com' }> = []
+    const seen = new Set<string>()
+
+    const addCandidate = (id: string, name: string, source: 'web-bt' | 'active' | 'pc-com') => {
+      const cleanName = (name || '').trim()
+      if (!cleanName) return
+      const key = `${cleanName.toLowerCase()}:::${id}`
+      if (seen.has(key)) return
+      seen.add(key)
+      collected.push({ id: id || cleanName, name: cleanName, source })
+    }
+
+    // 1. Authorized Web Bluetooth devices (Chrome/Edge Desktop & Android Web)
+    try {
+      const navBt = (navigator as Navigator & { bluetooth?: { getDevices?: () => Promise<Array<{ id: string; name?: string }>> } }).bluetooth
+      if (navBt && typeof navBt.getDevices === 'function') {
+        const devices = await navBt.getDevices()
+        for (const d of devices) {
+          addCandidate(d.id, d.name || `Bluetooth Printer (${d.id.slice(0, 6)})`, 'web-bt')
+        }
+      }
+    } catch {
+      // Ignore if getDevices is blocked or unsupported
+    }
+
+    // 2. Currently active/remembered Bluetooth printer in POS
+    const activeName = getActiveBluetoothDeviceName()
+    const activeId = getActiveBluetoothDeviceId()
+    if (activeName) {
+      addCandidate(activeId || activeName, activeName, 'active')
+    }
+
+    // 3. Bluetooth/COM printers installed on Windows/Mac PC via Local Print Agent
+    for (const p of agentPrinters) {
+      const port = (p.portName || '').toLowerCase()
+      const pName = (p.name || '').toLowerCase()
+      if (
+        port.includes('bth') ||
+        port.includes('bt') ||
+        port.includes('com') ||
+        pName.includes('bluetooth') ||
+        isLikelyPrinterBluetoothDevice(p.name)
+      ) {
+        addCandidate(p.name, p.name, 'pc-com')
+      }
+    }
+
+    setWebBtDevices(collected)
+  }, [isNativeAndroid, agentPrinters])
+
+  useEffect(() => {
+    if (showAddForm && !isNativeAndroid) {
+      void refreshWebBluetoothDevices()
+    }
+  }, [showAddForm, isNativeAndroid, refreshWebBluetoothDevices])
+
   const filteredAndroidBt = useMemo(() => {
     if (showAllBtDevices) return androidPairedList
     return androidPairedList.filter((d) => isLikelyPrinterBluetoothDevice(d.name))
@@ -164,6 +238,7 @@ export default function PrinterListTab({
     setAddLanIp('')
     setAddLanPort('9100')
     setSelectedAndroidBt(null)
+    setSelectedWebBt(null)
     setAddRoleReceipt(printers.length === 0)
     setAddRoleKitchen(false)
     setAddCategoryIds([])
@@ -173,6 +248,7 @@ export default function PrinterListTab({
       onRefreshAndroidPaired()
     } else {
       await refreshLocalAgent()
+      void refreshWebBluetoothDevices()
       const scan = await getSystemPrinters()
       if (scan.supported && scan.printers.length > 0) {
         setOsDetectedPrinters(scan.printers)
@@ -297,8 +373,34 @@ export default function PrinterListTab({
         return
       }
 
+      if (selectedWebBt) {
+        const entry: DevicePrinterEntry = {
+          id: `prt-${Date.now().toString(36)}`,
+          name: addName.trim() || selectedWebBt.name,
+          connectionType: selectedWebBt.source === 'pc-com' ? 'system' : 'bluetooth',
+          address: selectedWebBt.source === 'pc-com' ? `PC Bluetooth: ${selectedWebBt.name}` : selectedWebBt.id,
+          agentPrinterName: selectedWebBt.source === 'pc-com' ? selectedWebBt.name : undefined,
+          paperSize: addPaperSize,
+          paperAlignment: 'auto',
+          paperOffsetMm: 0,
+          paperTopOffsetMm: 0,
+          roles: {
+            receipt: addRoleReceipt,
+            kitchenTicket: addRoleKitchen,
+            categoryIds: addCategoryIds,
+            stationIds: []
+          },
+          deviceId,
+          deviceLabel: platformLabel,
+          isDefaultCashier: addRoleReceipt,
+          createdAt: Date.now()
+        }
+        saveNewPrinterEntry(entry)
+        return
+      }
+
       if (!isWebBluetoothSupported()) {
-        setAddError('Web Bluetooth tidak didukung di browser ini. Gunakan Google Chrome.')
+        setAddError('Web Bluetooth tidak didukung di browser ini. Gunakan Google Chrome / Edge atau sambungkan via USB / LAN.')
         return
       }
       setIsAddingBusy(true)
@@ -547,57 +649,6 @@ export default function PrinterListTab({
 
   return (
     <div className="space-y-4">
-      {/* Unified POS Mode Switcher (No Separate Modal) */}
-      {onChangePosMode && (
-        <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Mode Operasional POS</h4>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                Pilih mode kasir sesuai jenis usaha Anda.
-              </p>
-            </div>
-            <span
-              className={`text-[10px] font-semibold px-2.5 py-0.5 rounded-full ${
-                isFnbMode ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-blue-50 text-blue-700 border border-blue-200'
-              }`}
-            >
-              {isFnbMode ? 'Resto & F&B Aktif' : 'Ritel & Fashion Aktif'}
-            </span>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => onChangePosMode('retail')}
-              className={`p-3 min-h-[48px] rounded-lg border text-left transition-all cursor-pointer ${
-                !isFnbMode
-                  ? 'bg-blue-50/70 border-blue-600 ring-1 ring-blue-600'
-                  : 'bg-white border-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              <div className="text-xs font-bold text-slate-900">Ritel &amp; Fashion</div>
-              <div className="text-[11px] text-slate-500 mt-0.5">
-                Fokus barcode &amp; struk kasir. Tiket dapur disembunyikan.
-              </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangePosMode('fnb')}
-              className={`p-3 min-h-[48px] rounded-lg border text-left transition-all cursor-pointer ${
-                isFnbMode
-                  ? 'bg-emerald-50/70 border-emerald-600 ring-1 ring-emerald-600'
-                  : 'bg-white border-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              <div className="text-xs font-bold text-slate-900">Resto, Kafe &amp; F&amp;B</div>
-              <div className="text-[11px] text-slate-500 mt-0.5">
-                Aktifkan stasiun dapur/bar &amp; cetak kategori ke printer berbeda.
-              </div>
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Top Device Context, Local Agent Status & + Tambah Printer Bar */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
@@ -794,25 +845,246 @@ export default function PrinterListTab({
                   )}
                 </>
               ) : (
-                <p className="text-xs text-gray-600">
-                  Klik <strong>Simpan Printer</strong> di bawah untuk membuka pemilih perangkat Web Bluetooth Chrome.
-                </p>
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-800">
+                      Printer Bluetooth Terdeteksi ({webBtDevices.length})
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isScanningWebBt}
+                      onClick={async () => {
+                        if (!isWebBluetoothSupported()) {
+                          setAddError('Web Bluetooth tidak didukung di browser ini. Gunakan Google Chrome / Edge.')
+                          return
+                        }
+                        setIsScanningWebBt(true)
+                        setAddError(null)
+                        try {
+                          const res = await requestAndConnectBluetoothPrinter()
+                          if (res.success && res.deviceName) {
+                            const picked = {
+                              id: res.deviceId || res.deviceName,
+                              name: res.deviceName,
+                              source: 'web-bt' as const
+                            }
+                            setSelectedWebBt(picked)
+                            if (!addName.trim()) setAddName(res.deviceName)
+                            await refreshWebBluetoothDevices()
+                          } else if (res.error) {
+                            setAddError(res.error)
+                          }
+                        } finally {
+                          setIsScanningWebBt(false)
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer disabled:opacity-50"
+                    >
+                      {isScanningWebBt ? 'Mencari...' : 'Cari & Hubungkan Bluetooth'}
+                    </button>
+                  </div>
+
+                  {webBtDevices.length > 0 ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-44 overflow-y-auto">
+                      {webBtDevices.map((d) => {
+                        const active = selectedWebBt?.id === d.id && selectedWebBt?.name === d.name
+                        return (
+                          <button
+                            key={`${d.source}-${d.id}-${d.name}`}
+                            type="button"
+                            onClick={() => {
+                              setSelectedWebBt(d)
+                              setAddName(d.name)
+                            }}
+                            className={`p-2.5 rounded-lg border text-left text-xs cursor-pointer ${
+                              active
+                                ? 'border-blue-600 bg-blue-50 text-blue-900 font-bold'
+                                : 'border-slate-200 hover:bg-slate-50 text-slate-800'
+                            }`}
+                          >
+                            <div className="truncate">{d.name}</div>
+                            <div className="text-[10px] text-slate-500 mt-0.5">
+                              {d.source === 'pc-com'
+                                ? 'Bluetooth / COM Terpasang di PC'
+                                : d.source === 'active'
+                                ? 'Terhubung di Browser Ini'
+                                : 'Pernah Diizinkan di Chrome'}
+                            </div>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-500 py-1">
+                      Belum ada printer Bluetooth yang tersambung di browser ini. Klik <strong>Cari &amp; Hubungkan Bluetooth</strong> di atas untuk memindai perangkat sekitar.
+                    </p>
+                  )}
+                </div>
               )}
             </div>
           )}
 
           {addConnType === 'lan' && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white p-3 rounded-lg border border-gray-200">
-              <div>
-                <label className="block text-[11px] font-semibold text-gray-700 mb-1">Nama Printer</label>
-                <input
-                  type="text"
-                  value={addName}
-                  onChange={(e) => setAddName(e.target.value)}
-                  placeholder="Mis. Printer Dapur LAN"
-                  className="w-full px-2.5 py-1.5 text-xs border border-gray-300 rounded-lg"
-                />
-              </div>
+            <div className="space-y-3 bg-white p-3 rounded-lg border border-slate-200">
+              {isNativeAndroid ? (
+                <div className="space-y-2 pb-2 border-b border-slate-100">
+                  {hasNativeApkLanBridge() ? (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-800">
+                          Printer WiFi / LAN Terdeteksi ({apkLanPrinters.length})
+                        </span>
+                        <button
+                          type="button"
+                          disabled={isScanningApkLan}
+                          onClick={async () => {
+                            setIsScanningApkLan(true)
+                            try {
+                              const found = await scanApkLanPrinters()
+                              setApkLanPrinters(found)
+                            } finally {
+                              setIsScanningApkLan(false)
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer disabled:opacity-50"
+                        >
+                          {isScanningApkLan ? 'Memindai WiFi...' : 'Pindai Printer WiFi/LAN'}
+                        </button>
+                      </div>
+                      {apkLanPrinters.length > 0 ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto">
+                          {apkLanPrinters.map((p) => {
+                            const active = addLanIp === p.ip
+                            return (
+                              <button
+                                key={`${p.ip}:${p.port}`}
+                                type="button"
+                                onClick={() => {
+                                  setAddLanIp(p.ip)
+                                  setAddLanPort(String(p.port || 9100))
+                                  if (!addName.trim()) setAddName(p.name || `Printer LAN (${p.ip})`)
+                                }}
+                                className={`p-2 rounded-lg border text-left text-xs cursor-pointer ${
+                                  active
+                                    ? 'bg-blue-50 border-blue-600 text-blue-900 font-semibold'
+                                    : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-800'
+                                }`}
+                              >
+                                <div className="truncate">{p.name || `Printer LAN (${p.ip})`}</div>
+                                <div className="text-[10px] text-slate-500 font-mono">
+                                  {p.ip}:{p.port || 9100}
+                                </div>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-slate-500">
+                          Ketuk <strong>Pindai Printer WiFi/LAN</strong> atau masukkan IP &amp; Port <code>9100</code> di bawah.
+                        </p>
+                      )}
+                    </>
+                  ) : (
+                    <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2">
+                      APK versi ini belum memiliki bridge cetak WiFi/LAN langsung (<code>AndroidPrinter.printLan</code>). Untuk sementara gunakan printer Bluetooth, atau perbarui APK terlebih dahulu.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-2 pb-2 border-b border-slate-100">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-800">
+                      Printer Jaringan / Terdeteksi di PC ({agentPrinters.length || osDetectedPrinters.length})
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isCheckingAgent}
+                      onClick={async () => {
+                        await refreshLocalAgent(true)
+                        const scan = await getSystemPrinters()
+                        if (scan.supported && scan.printers.length > 0) {
+                          setOsDetectedPrinters(scan.printers)
+                        }
+                      }}
+                      className="text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer disabled:opacity-50"
+                    >
+                      {isCheckingAgent ? 'Memindai...' : 'Deteksi Ulang Printer PC'}
+                    </button>
+                  </div>
+
+                  {agentPrinters.length > 0 ? (
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto">
+                        {agentPrinters.map((p) => {
+                          const detectedIp = extractIpFromPort(p.portName)
+                          const active = addName === p.name || (detectedIp && addLanIp === detectedIp)
+                          return (
+                            <button
+                              key={p.name}
+                              type="button"
+                              onClick={() => {
+                                setAddName(p.name)
+                                if (detectedIp) {
+                                  setAddLanIp(detectedIp)
+                                  setAddAgentPrinterName(undefined)
+                                } else {
+                                  setAddAgentPrinterName(p.name)
+                                }
+                              }}
+                              className={`p-2 rounded-lg border text-left text-xs cursor-pointer ${
+                                active
+                                  ? 'bg-blue-50 border-blue-600 text-blue-900 font-semibold'
+                                  : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-800'
+                              }`}
+                            >
+                              <div className="truncate">{p.name}</div>
+                              <div className="text-[10px] text-slate-500 font-mono truncate">
+                                {detectedIp ? `IP: ${detectedIp}` : p.portName || 'Port Jaringan / OS'}
+                              </div>
+                            </button>
+                          )
+                        })}
+                      </div>
+                      {addAgentPrinterName && !addLanIp.trim() && (
+                        <p className="text-[11px] text-slate-500">
+                          Port printer PC ini belum menampilkan IP langsung — isi IP LAN di bawah, atau pilih tab <strong>Kabel USB / Komputer</strong> untuk mencetak via driver Windows/Mac.
+                        </p>
+                      )}
+                    </>
+                  ) : osDetectedPrinters.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {osDetectedPrinters.map((p) => (
+                        <button
+                          key={p.name}
+                          type="button"
+                          onClick={() => setAddName(p.name)}
+                          className="px-2.5 py-1 rounded border text-xs bg-slate-50 hover:bg-slate-100 border-slate-300 cursor-pointer"
+                        >
+                          {p.name}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-slate-500">
+                      {agentOnline
+                        ? 'Tidak ada printer jaringan terpasang di OS. Masukkan IP printer LAN secara manual di bawah.'
+                        : 'Jalankan Penghubung Printer PC untuk mendeteksi printer jaringan di Windows/Mac, atau isi IP manual di bawah.'}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-gray-700 mb-1">Nama Printer</label>
+                  <input
+                    type="text"
+                    value={addName}
+                    onChange={(e) => setAddName(e.target.value)}
+                    placeholder="Mis. Printer Dapur LAN"
+                    className="w-full px-2.5 py-1.5 text-xs border border-gray-300 rounded-lg"
+                  />
+                </div>
               <div>
                 <label className="block text-[11px] font-semibold text-gray-700 mb-1">IP Address</label>
                 <input
@@ -832,6 +1104,7 @@ export default function PrinterListTab({
                   placeholder="9100"
                   className="w-full px-2.5 py-1.5 text-xs border border-gray-300 rounded-lg font-mono"
                 />
+              </div>
               </div>
             </div>
           )}

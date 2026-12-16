@@ -143,9 +143,10 @@ export async function printSingleKitchenTicket(
     effectiveConn = isAndroidApp() ? 'bluetooth' : 'system'
   } else {
     // 'same_as_cashier' fallback to cashier settings (preserving 100% existing 1-printer behavior)
+    const fallbackConn = localPrinter?.connectionType || connectionType || getStoredReceiptSettings().connectionType
     effectiveConn = isAndroidApp()
-      ? 'bluetooth'
-      : (localPrinter?.connectionType || connectionType || getStoredReceiptSettings().connectionType)
+      ? (fallbackConn === 'lan' ? 'lan' : 'bluetooth')
+      : fallbackConn
   }
 
   // 1. LAN / WiFi Thermal Printer (Direct ESC/POS via Local Print Agent TCP:9100)

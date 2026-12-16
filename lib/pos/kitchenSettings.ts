@@ -112,7 +112,7 @@ export function buildTableOptions(settings?: Pick<KitchenSettings, 'tableCount' 
   const count = settings?.tableCount !== undefined ? Math.max(0, Math.min(100, Number(settings.tableCount))) : 12
   const numbered: string[] = []
   for (let i = 1; i <= count; i++) {
-    numbered.push(`Meja ${i < 10 ? `0${i}` : i}`)
+    numbered.push(String(i))
   }
   const custom = (settings?.customTables || []).map((t) => t.trim()).filter(Boolean)
   return Array.from(new Set([...numbered, ...custom]))

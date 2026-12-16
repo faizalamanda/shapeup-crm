@@ -439,14 +439,20 @@ export default function POSWorkspace({
     }
   }, [kitchenConfigVersion])
 
+  const formattedSelectedTable = useMemo(() => {
+    const clean = selectedTable.trim()
+    if (!clean) return ''
+    return /^\d+$/.test(clean) ? `Meja ${clean}` : clean
+  }, [selectedTable])
+
   const combinedOrderNote = useMemo(() => {
     const cleanNote = orderNote.trim()
-    const cleanTable = selectedTable.trim()
+    const cleanTable = formattedSelectedTable
     if (!cleanTable) return cleanNote
     if (!cleanNote) return cleanTable
     if (cleanNote.toLowerCase().includes(cleanTable.toLowerCase())) return cleanNote
     return `${cleanTable} — ${cleanNote}`
-  }, [orderNote, selectedTable])
+  }, [orderNote, formattedSelectedTable])
 
   // Price Guard & Authorization State
   const [priceGuardSettings, setPriceGuardSettings] = useState<PriceGuardSettings>(DEFAULT_PRICE_GUARD_SETTINGS)
@@ -1714,7 +1720,7 @@ export default function POSWorkspace({
         settings: kSettings,
         fallbackPaperSize: rSettings.paperSize,
         cashierName: activeShift?.cashier_name || userProfile?.full_name || 'Kasir',
-        tableNumber: selectedTable || undefined,
+        tableNumber: formattedSelectedTable ? formattedSelectedTable.toUpperCase() : undefined,
         ticketKind: activeHoldId ? 'HOLD' : 'NEW'
       }
     )
@@ -1726,7 +1732,7 @@ export default function POSWorkspace({
 
     setKitchenPreviewTickets(tickets)
     setIsKitchenPreviewOpen(true)
-  }, [cart, combinedOrderNote, selectedTable, salesType, activeHoldId, selectedCustomer, activeBusiness, activeShift, userProfile])
+  }, [cart, combinedOrderNote, formattedSelectedTable, salesType, activeHoldId, selectedCustomer, activeBusiness, activeShift, userProfile])
 
   // Kitchen Production Printing (from Held Order)
   const handlePrintKitchenFromHeldOrder = useCallback(async (heldOrder: any, isAuto = false) => {
@@ -2350,7 +2356,7 @@ export default function POSWorkspace({
                     className="font-semibold text-blue-800 bg-blue-50 px-2.5 py-0.5 sm:py-1 rounded-lg border border-blue-200 text-xs hover:bg-blue-100 transition truncate max-w-[140px] cursor-pointer"
                     title="Ubah Nomor Meja"
                   >
-                    {selectedTable}
+                    {formattedSelectedTable}
                   </button>
                   <button
                     type="button"
@@ -3333,7 +3339,7 @@ export default function POSWorkspace({
             </div>
             <div className="p-4 overflow-y-auto space-y-4">
               {kitchenTableConfig.options.length > 0 && (
-                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
                   {kitchenTableConfig.options.map((tbl) => {
                     const active = selectedTable === tbl
                     return (
@@ -3344,7 +3350,7 @@ export default function POSWorkspace({
                           setSelectedTable(tbl)
                           setIsTablePickerOpen(false)
                         }}
-                        className={`min-h-[44px] px-2.5 py-2 rounded-xl text-xs font-semibold border transition cursor-pointer truncate ${
+                        className={`min-h-[44px] px-2 py-2 rounded-xl text-sm font-bold border transition cursor-pointer truncate ${
                           active
                             ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
                             : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-blue-50 hover:border-blue-300'

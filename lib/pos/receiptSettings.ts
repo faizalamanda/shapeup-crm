@@ -59,9 +59,9 @@ export function getStoredReceiptSettings(defaultBusinessName: string = 'ShapeUp 
     if (raw) {
       const parsed = JSON.parse(raw)
       // In Native Android APK, WebView does not support window.print() (system print is a no-op),
-      // so always route to 'bluetooth' unless PDF export is explicitly chosen.
+      // so route to 'bluetooth' unless PDF export or LAN TCP printer is explicitly chosen.
       const resolvedConn: ConnectionType = isNativeAndroid
-        ? (parsed.connectionType === 'pdf' ? 'pdf' : 'bluetooth')
+        ? (parsed.connectionType === 'pdf' || parsed.connectionType === 'lan' ? parsed.connectionType : 'bluetooth')
         : (parsed.connectionType || defaultConnectionType)
 
       return {

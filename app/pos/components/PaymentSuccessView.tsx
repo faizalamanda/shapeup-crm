@@ -174,7 +174,10 @@ export default function PaymentSuccessView({
       setIsPrinting(true)
       setPrintMessage(null)
       setNeedsBtReconnect(false)
-      const effectiveConn: ConnectionType = isAndroidApp() ? 'bluetooth' : (overrideConn || connectionType)
+      const baseConn = overrideConn || connectionType
+      const effectiveConn: ConnectionType = isAndroidApp()
+        ? (baseConn === 'lan' || baseConn === 'pdf' ? baseConn : 'bluetooth')
+        : baseConn
       const effectiveSize = overrideSize || paperSize
 
       try {
@@ -296,7 +299,9 @@ export default function PaymentSuccessView({
     }
 
     const settings = getStoredReceiptSettings(receipt.businessName)
-    const resolvedConn: ConnectionType = isAndroidApp() ? 'bluetooth' : (settings.connectionType || 'system')
+    const resolvedConn: ConnectionType = isAndroidApp()
+      ? (settings.connectionType === 'lan' || settings.connectionType === 'pdf' ? settings.connectionType : 'bluetooth')
+      : (settings.connectionType || 'system')
 
     if (lastInitializedKeyRef.current !== checkoutKey) {
       lastInitializedKeyRef.current = checkoutKey
