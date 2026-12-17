@@ -806,7 +806,7 @@ export default function PrinterListTab({
           </div>
 
           <p className="text-[11px] text-amber-900/90">
-            Pilih sistem operasi komputer tempat printer USB/OS terpasang agar daftar printer muncul otomatis dan cetak berjalan tanpa dialog:
+            Cukup jalankan <strong>1 kali saja</strong> di komputer tempat printer USB/OS terpasang. Agent otomatis berjalan terus di background (terminal boleh ditutup &amp; aktif kembali saat PC restart), mendukung <strong>Thermal/Dot-Matrix</strong> maupun <strong>Printer A4 Laser/Inkjet</strong> secara silent:
           </p>
 
           {/* OS Selector Pills */}
@@ -890,7 +890,7 @@ export default function PrinterListTab({
                   Pastikan printer USB/LAN sudah terpasang di <strong>Settings → Printers</strong> dan <strong>Node.js</strong> sudah terinstall.
                 </li>
                 <li>
-                  Buka Terminal di folder <code>Downloads</code> lalu jalankan:
+                  Buka Terminal di folder <code>Downloads</code> lalu jalankan (cukup 1 kali; service background otomatis aktif):
                   <div className="mt-1 flex items-center gap-1.5">
                     <code className="flex-1 bg-slate-900 text-emerald-300 px-2 py-1 rounded font-mono text-[10px] overflow-x-auto">
                       chmod +x shapeup-print-agent-ubuntu.sh &amp;&amp; ./shapeup-print-agent-ubuntu.sh
@@ -935,7 +935,7 @@ export default function PrinterListTab({
                   Pastikan <strong>Node.js LTS</strong> sudah terinstall di PC Windows.
                 </li>
                 <li>
-                  Klik ganda file <code>shapeup-print-agent-windows.bat</code> yang sudah diunduh (jika muncul Windows Firewall, klik <strong>Allow access</strong> agar Tablet/HP APK bisa konek via WiFi).
+                  Klik ganda file <code>shapeup-print-agent-windows.bat</code> yang sudah diunduh (cukup 1 kali; otomatis terpasang di background Windows Startup). Jika muncul Windows Firewall, klik <strong>Allow access</strong> agar Tablet/HP APK bisa konek via WiFi.
                 </li>
                 <li>
                   Catat alamat IP WiFi yang tampil di jendela terminal (mis. <code>http://192.168.1.10:19191</code>) bila ingin dipakai dari Tablet/HP APK.
@@ -952,7 +952,7 @@ export default function PrinterListTab({
                   Pastikan printer sudah terpasang di <strong>System Settings → Printers &amp; Scanners</strong> dan <strong>Node.js</strong> sudah terinstall.
                 </li>
                 <li>
-                  Buka Terminal di folder <code>Downloads</code> lalu jalankan:
+                  Buka Terminal di folder <code>Downloads</code> lalu jalankan (cukup 1 kali; LaunchAgent otomatis aktif di background):
                   <div className="mt-1 flex items-center gap-1.5">
                     <code className="flex-1 bg-slate-900 text-emerald-300 px-2 py-1 rounded font-mono text-[10px] overflow-x-auto">
                       chmod +x shapeup-print-agent-mac.command &amp;&amp; ./shapeup-print-agent-mac.command

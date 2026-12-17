@@ -179,6 +179,175 @@ if (-not $ok) { exit 1 }
   })
 }
 
+const THERMAL_DOTMATRIX_REGEX =
+  /(tm-?t|tm-?u|tm-?m|lx-?\d|lq-?\d|xprinter|xp-?\d|pos-?58|pos-?80|thermal|receipt|struk|panda|rpp|codesoft|eppos|vsc|bixolon|star[\s_-]?tsp|citizen|gprinter|zjiang|58mm|80mm|dot[\s_-]?matrix)/i
+
+const DOCUMENT_PRINTER_REGEX =
+  /(laserjet|deskjet|officejet|envy|smart[\s_-]?tank|ink[\s_-]?tank|pixma|imageclass|ecosys|mfc-?|dcp-?|hl-?\d|brother|canon|hp[\s_-]|epson[\s_-]?l\d{3,4}|^l\d{3,4}$|l\d{3,4}[\s_-]|ecotank|workforce|stylus|inkjet|laser)/i
+
+export function isDocumentPrinter(printerName) {
+  const name = String(printerName || '').trim()
+  if (!name) return false
+  if (THERMAL_DOTMATRIX_REGEX.test(name)) return false
+  return DOCUMENT_PRINTER_REGEX.test(name)
+}
+
+export function stripEscPosToText(buffer) {
+  const out = []
+  let i = 0
+  const len = buffer.length
+
+  while (i < len) {
+    const b = buffer[i]
+
+    // GS (0x1D)
+    if (b === 0x1d) {
+      const cmd = buffer[i + 1]
+      // GS v 0 m xL xH yL yH <raster>
+      if (cmd === 0x76 && buffer[i + 2] === 0x30) {
+        const xL = buffer[i + 4] || 0
+        const xH = buffer[i + 5] || 0
+        const yL = buffer[i + 6] || 0
+        const yH = buffer[i + 7] || 0
+        const dataBytes = (xL + xH * 256) * (yL + yH * 256)
+        i += 8 + dataBytes
+        continue
+      }
+      // GS V m [n] (cut)
+      if (cmd === 0x56) {
+        const m = buffer[i + 2]
+        i += m === 65 || m === 66 ? 4 : 3
+        continue
+      }
+      // GS L nL nH / GS W nL nH (2-byte args)
+      if (cmd === 0x4c || cmd === 0x57) {
+        i += 4
+        continue
+      }
+      // GS !, B, h, w, H, f (1-byte arg)
+      if (
+        cmd === 0x21 ||
+        cmd === 0x42 ||
+        cmd === 0x68 ||
+        cmd === 0x77 ||
+        cmd === 0x48 ||
+        cmd === 0x66
+      ) {
+        i += 3
+        continue
+      }
+      i += 2
+      continue
+    }
+
+    // ESC (0x1B)
+    if (b === 0x1b) {
+      const cmd = buffer[i + 1]
+      // ESC * m nL nH <data> (bit image)
+      if (cmd === 0x2a) {
+        const m = buffer[i + 2] || 0
+        const nL = buffer[i + 3] || 0
+        const nH = buffer[i + 4] || 0
+        const cols = nL + nH * 256
+        const bytesPerCol = m === 32 || m === 33 ? 3 : 1
+        i += 5 + cols * bytesPerCol
+        continue
+      }
+      // ESC p m t1 t2 (cash drawer kick)
+      if (cmd === 0x70) {
+        i += 5
+        continue
+      }
+      // ESC a, E, M, d, t, !, -, 3, J, R (1-byte arg)
+      if (
+        cmd === 0x61 ||
+        cmd === 0x45 ||
+        cmd === 0x4d ||
+        cmd === 0x64 ||
+        cmd === 0x74 ||
+        cmd === 0x21 ||
+        cmd === 0x2d ||
+        cmd === 0x33 ||
+        cmd === 0x4a ||
+        cmd === 0x52
+      ) {
+        i += 3
+        continue
+      }
+      i += 2
+      continue
+    }
+
+    if (b === 0x0a) {
+      out.push('\n')
+    } else if (b === 0x09) {
+      out.push('\t')
+    } else if (b >= 0x20 && b <= 0x7e) {
+      out.push(String.fromCharCode(b))
+    }
+    i += 1
+  }
+
+  return out.join('').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n'
+}
+
+function printToOsDocumentText(printerName, buffer) {
+  return new Promise((resolve, reject) => {
+    const textContent = stripEscPosToText(buffer)
+    const tmpFile = path.join(os.tmpdir(), `shapeup_pos_${Date.now()}.txt`)
+    fs.writeFileSync(tmpFile, textContent, 'utf8')
+
+    const cleanup = () => {
+      try {
+        fs.unlinkSync(tmpFile)
+      } catch {}
+    }
+
+    const platform = os.platform()
+    if (platform === 'win32') {
+      const safeName = String(printerName).replace(/'/g, "''")
+      const safePath = tmpFile.replace(/'/g, "''")
+      const psScript = `
+Add-Type -AssemblyName System.Drawing
+$lines = [System.IO.File]::ReadAllLines('${safePath}', [System.Text.Encoding]::UTF8)
+$script:lineIdx = 0
+$doc = New-Object System.Drawing.Printing.PrintDocument
+$doc.PrinterSettings.PrinterName = '${safeName}'
+$doc.DocumentName = 'ShapeUp POS Receipt'
+$font = New-Object System.Drawing.Font('Consolas', 9)
+$doc.add_PrintPage({
+  param($sender, $ev)
+  $y = $ev.MarginBounds.Top
+  $lineH = $font.GetHeight($ev.Graphics)
+  while ($script:lineIdx -lt $lines.Length -and ($y + $lineH) -le $ev.MarginBounds.Bottom) {
+    $ev.Graphics.DrawString($lines[$script:lineIdx], $font, [System.Drawing.Brushes]::Black, $ev.MarginBounds.Left, $y)
+    $y += $lineH
+    $script:lineIdx++
+  }
+  $ev.HasMorePages = ($script:lineIdx -lt $lines.Length)
+})
+$doc.Print()
+`
+      execFile('powershell', ['-NoProfile', '-Command', psScript], { timeout: 10000 }, (err) => {
+        cleanup()
+        if (err) return reject(new Error(`Gagal mencetak dokumen ke "${printerName}"`))
+        resolve()
+      })
+      return
+    }
+
+    // macOS / Linux (CUPS formatted text for LaserJet / Inkjet drivers, no -o raw)
+    const args = printerName
+      ? ['-d', printerName, '-o', 'cpi=15', '-o', 'lpi=7', '-o', 'page-left=24', '-o', 'page-top=24', tmpFile]
+      : ['-o', 'cpi=15', '-o', 'lpi=7', '-o', 'page-left=24', '-o', 'page-top=24', tmpFile]
+    execFile('lp', args, { timeout: 8000 }, (err) => {
+      cleanup()
+      if (err) return reject(new Error(`Gagal mencetak dokumen ke "${printerName || 'default'}"`))
+      resolve()
+    })
+  })
+}
+
 const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') {
     setCorsHeaders(res)
@@ -188,7 +357,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && req.url === '/health') {
-    return sendJson(res, 200, { ok: true, platform: os.platform(), version: '1.0.0' })
+    return sendJson(res, 200, { ok: true, platform: os.platform(), version: '1.1.0' })
   }
 
   if (req.method === 'GET' && req.url === '/printers') {
@@ -213,8 +382,13 @@ const server = http.createServer(async (req, res) => {
           return sendJson(res, 200, { ok: true, message: `Terkirim ke LAN ${body.lanIp}:${body.lanPort || 9100}` })
         }
         if (body.printerName) {
-          await printToOsRaw(String(body.printerName), buffer)
-          return sendJson(res, 200, { ok: true, message: `Terkirim ke ${body.printerName}` })
+          const targetPrinter = String(body.printerName)
+          if (isDocumentPrinter(targetPrinter)) {
+            await printToOsDocumentText(targetPrinter, buffer)
+          } else {
+            await printToOsRaw(targetPrinter, buffer)
+          }
+          return sendJson(res, 200, { ok: true, message: `Terkirim ke ${targetPrinter}` })
         }
         return sendJson(res, 400, { ok: false, error: 'printerName atau lanIp wajib diisi' })
       } catch (err) {
