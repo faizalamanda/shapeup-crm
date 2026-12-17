@@ -12,6 +12,7 @@ import {
   isAndroidApp
 } from '@/lib/pos/printerAdapter'
 import { getStoredReceiptSettings, saveStoredReceiptSettings } from '@/lib/pos/receiptSettings'
+import { hasNativeApkSystemPrintBridge } from '@/lib/pos/localPrintAgent'
 
 type Props = {
   isOpen: boolean
@@ -52,7 +53,9 @@ export default function ReceiptPreviewModal({ isOpen, onClose, receipt, receiptM
         setPaperSize(settings.paperSize)
       }
       const resolvedConn: ConnectionType = isAndroidApp()
-        ? (settings.connectionType === 'lan' || settings.connectionType === 'pdf' ? settings.connectionType : 'bluetooth')
+        ? (settings.connectionType === 'lan' || settings.connectionType === 'pdf' || (settings.connectionType === 'system' && hasNativeApkSystemPrintBridge())
+            ? settings.connectionType
+            : 'bluetooth')
         : (settings.connectionType || 'system')
       setConnectionType(resolvedConn)
     }
@@ -73,7 +76,9 @@ export default function ReceiptPreviewModal({ isOpen, onClose, receipt, receiptM
     setPrintMessage(null)
     try {
       const effectiveConn: ConnectionType = isAndroidApp()
-        ? (connectionType === 'lan' || connectionType === 'pdf' ? connectionType : 'bluetooth')
+        ? (connectionType === 'lan' || connectionType === 'pdf' || (connectionType === 'system' && hasNativeApkSystemPrintBridge())
+            ? connectionType
+            : 'bluetooth')
         : connectionType
       const adapter = getPrinterAdapter(effectiveConn)
       const res = await adapter.print(receipt, paperSize)

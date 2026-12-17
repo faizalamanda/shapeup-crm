@@ -22,6 +22,8 @@ export interface DevicePrinterEntry {
   connectionType: ConnectionType
   address?: string
   agentPrinterName?: string
+  agentUrl?: string
+  useAndroidSystemPrint?: boolean
   lanIp?: string
   lanPort?: number
   paperSize: PaperSize

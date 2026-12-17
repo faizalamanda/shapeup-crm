@@ -19,7 +19,11 @@ import {
 } from './kitchenSettings'
 import { getStoredReceiptSettings } from './receiptSettings'
 import { loadDevicePrinters, type DevicePrinterEntry } from './devicePrinterRegistry'
-import { printViaLocalAgent } from './localPrintAgent'
+import {
+  printViaLocalAgent,
+  hasNativeApkSystemPrintBridge,
+  printViaAndroidSystem
+} from './localPrintAgent'
 import { uint8ArrayToBase64 } from './imageDither'
 
 // Dynamic reference to active BLE write characteristic from printerAdapter
@@ -140,13 +144,47 @@ export async function printSingleKitchenTicket(
   } else if (ticket.printerConnectionType === 'bluetooth') {
     effectiveConn = 'bluetooth'
   } else if (ticket.printerConnectionType === 'system') {
-    effectiveConn = isAndroidApp() ? 'bluetooth' : 'system'
+    effectiveConn = isAndroidApp()
+      ? (localPrinter?.useAndroidSystemPrint && hasNativeApkSystemPrintBridge() ? 'system' : localPrinter?.agentUrl ? 'lan' : 'bluetooth')
+      : 'system'
   } else {
     // 'same_as_cashier' fallback to cashier settings (preserving 100% existing 1-printer behavior)
     const fallbackConn = localPrinter?.connectionType || connectionType || getStoredReceiptSettings().connectionType
     effectiveConn = isAndroidApp()
-      ? (fallbackConn === 'lan' ? 'lan' : 'bluetooth')
+      ? (fallbackConn === 'lan' || (fallbackConn === 'system' && hasNativeApkSystemPrintBridge()) ? fallbackConn : 'bluetooth')
       : fallbackConn
+  }
+
+  // 0. PC Agent over WiFi/LAN (e.g., Android APK or Desktop printing silent to a PC's USB/Shared printer)
+  const targetAgentUrl = effectiveTicket.agentUrl || localPrinter?.agentUrl
+  const targetAgentName = effectiveTicket.agentPrinterName || localPrinter?.agentPrinterName
+  if (targetAgentUrl && targetAgentName) {
+    const payload = encodeKitchenTicketToEscPos(effectiveTicket, {
+      soundBuzzer: effectiveTicket.soundBuzzer ?? kSettings.soundBuzzer,
+      autoCut: effectiveTicket.autoCut ?? kSettings.autoCutPaper
+    })
+    const agentRes = await printViaLocalAgent({
+      rawBase64: uint8ArrayToBase64(payload),
+      agentUrl: targetAgentUrl,
+      printerName: targetAgentName
+    })
+    if (agentRes.success) {
+      return { success: true, message: `✓ Nota ${effectiveTicket.stationName} dikirim ke PC (${targetAgentName}).` }
+    }
+    return {
+      success: false,
+      message: agentRes.message || `Gagal mencetak ke PC ${targetAgentName}.`
+    }
+  }
+
+  // 0b. Native Android System Print Spooler (Sharing / Mopria / IPP)
+  if (
+    isAndroidApp() &&
+    (effectiveConn === 'system' || effectiveTicket.useAndroidSystemPrint || localPrinter?.useAndroidSystemPrint) &&
+    hasNativeApkSystemPrintBridge()
+  ) {
+    const html = generateKitchenTicketHtml(effectiveTicket)
+    return printViaAndroidSystem(html, `Tiket ${effectiveTicket.stationName}`)
   }
 
   // 1. LAN / WiFi Thermal Printer (Direct ESC/POS via Local Print Agent TCP:9100)

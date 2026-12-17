@@ -21,6 +21,8 @@ export interface ApkLanPrinterInfo {
   ip: string
   port: number
   name?: string
+  kind?: 'lan' | 'pc-agent' | 'mdns-ipp'
+  agentUrl?: string
 }
 
 /**
@@ -33,7 +35,56 @@ export function hasNativeApkLanBridge(): boolean {
 }
 
 /**
- * Scans local WiFi subnet for TCP port 9100 printers using the APK native bridge (if supported).
+ * Checks whether the ShapeUp Android APK has the native Android PrintManager bridge (`AndroidPrinter.printSystemHtml`).
+ */
+export function hasNativeApkSystemPrintBridge(): boolean {
+  if (typeof window === 'undefined') return false
+  const ap = (window as Window & { AndroidPrinter?: { printSystemHtml?: unknown } }).AndroidPrinter
+  return typeof ap?.printSystemHtml === 'function'
+}
+
+/**
+ * Opens Android System Print Spooler (PrintManager) for shared/Mopria/IPP printers just like Chrome Android.
+ */
+export function printViaAndroidSystem(
+  html: string,
+  jobName: string = 'ShapeUp POS'
+): { success: boolean; message?: string } {
+  if (typeof window === 'undefined') {
+    return { success: false, message: 'Window tidak tersedia' }
+  }
+  const ap = (
+    window as Window & {
+      AndroidPrinter?: {
+        printSystemHtml?: (htmlContent: string, job: string) => string
+      }
+    }
+  ).AndroidPrinter
+
+  if (typeof ap?.printSystemHtml !== 'function') {
+    return {
+      success: false,
+      message: 'APK versi ini belum mendukung Printer Sistem Android (Sharing/Mopria). Perbarui APK terlebih dahulu.'
+    }
+  }
+
+  try {
+    const resultStr = ap.printSystemHtml(html, jobName)
+    const ok = resultStr === 'SUCCESS' || (typeof resultStr === 'string' && resultStr.startsWith('SUCCESS'))
+    if (ok) {
+      return { success: true, message: 'Dialog layanan cetak Android dibuka.' }
+    }
+    return { success: false, message: resultStr || 'Gagal membuka layanan cetak Android.' }
+  } catch (err: unknown) {
+    return {
+      success: false,
+      message: err instanceof Error ? err.message : 'Gagal menjalankan layanan cetak Android.'
+    }
+  }
+}
+
+/**
+ * Scans local WiFi subnet for thermal LAN (9100), mDNS/IPP, and PC Print Agent (19191) printers via APK native bridge.
  */
 export async function scanApkLanPrinters(): Promise<ApkLanPrinterInfo[]> {
   if (typeof window === 'undefined') return []
@@ -49,7 +100,12 @@ export async function scanApkLanPrinters(): Promise<ApkLanPrinterInfo[]> {
       .map((item) => ({
         ip: String(item.ip).trim(),
         port: Number(item.port) || 9100,
-        name: item.name ? String(item.name).trim() : undefined
+        name: item.name ? String(item.name).trim() : undefined,
+        kind:
+          item.kind === 'pc-agent' || item.kind === 'mdns-ipp' || item.kind === 'lan'
+            ? item.kind
+            : undefined,
+        agentUrl: item.agentUrl ? String(item.agentUrl).trim() : undefined
       }))
   } catch {
     return []
@@ -102,50 +158,80 @@ export async function discoverLocalAgentPrinters(): Promise<AgentDiscoveryResult
 export async function printViaLocalAgent(params: {
   rawBase64: string
   printerName?: string
+  agentUrl?: string
   lanIp?: string
   lanPort?: number
 }): Promise<{ success: boolean; message?: string }> {
-  // Fast-path for Native Android APK: use AndroidPrinter.printLan(base64, ip, port) instead of localhost PC Agent
-  if (typeof window !== 'undefined' && params.lanIp) {
+  // Fast-path for Native Android APK: route PC Agent WiFi or direct TCP LAN:9100 via AndroidPrinter bridge
+  if (typeof window !== 'undefined' && (params.agentUrl || params.lanIp)) {
     const ap = (
       window as Window & {
         AndroidPrinter?: {
           printLan?: (base64Data: string, ip: string, port: number) => string
+          printViaAgentLan?: (base64Data: string, agentUrl: string, printerName: string) => string
         }
       }
     ).AndroidPrinter
 
     if (ap) {
-      if (typeof ap.printLan === 'function') {
-        try {
-          const port = params.lanPort || 9100
-          const resultStr = ap.printLan(params.rawBase64, params.lanIp, port)
-          const ok = resultStr === 'SUCCESS' || (typeof resultStr === 'string' && resultStr.startsWith('SUCCESS'))
-          if (ok) {
-            return { success: true, message: `✓ Struk dikirim ke LAN (${params.lanIp}:${port})` }
+      if (params.agentUrl && params.printerName) {
+        if (typeof ap.printViaAgentLan === 'function') {
+          try {
+            const resultStr = ap.printViaAgentLan(params.rawBase64, params.agentUrl, params.printerName)
+            const ok = resultStr === 'SUCCESS' || (typeof resultStr === 'string' && resultStr.startsWith('SUCCESS'))
+            if (ok) {
+              return { success: true, message: `✓ Struk dikirim ke PC (${params.printerName})` }
+            }
+            return {
+              success: false,
+              message: resultStr || `Gagal mencetak ke printer PC ${params.printerName}`
+            }
+          } catch (err: unknown) {
+            return {
+              success: false,
+              message: err instanceof Error ? err.message : 'Gagal mengirim ke PC Print Agent'
+            }
           }
-          return {
-            success: false,
-            message: resultStr || `Gagal mencetak ke printer LAN ${params.lanIp}:${port}`
-          }
-        } catch (err: unknown) {
-          return {
-            success: false,
-            message: err instanceof Error ? err.message : 'Gagal menjalankan cetak LAN di APK Android'
-          }
+        }
+        return {
+          success: false,
+          message: 'APK versi ini belum mendukung cetak langsung ke Printer Sharing PC. Perbarui APK terlebih dahulu.'
         }
       }
 
-      return {
-        success: false,
-        message: 'APK Android versi ini belum mendukung cetak WiFi/LAN langsung. Perbarui APK atau gunakan printer Bluetooth.'
+      if (params.lanIp) {
+        if (typeof ap.printLan === 'function') {
+          try {
+            const port = params.lanPort || 9100
+            const resultStr = ap.printLan(params.rawBase64, params.lanIp, port)
+            const ok = resultStr === 'SUCCESS' || (typeof resultStr === 'string' && resultStr.startsWith('SUCCESS'))
+            if (ok) {
+              return { success: true, message: `✓ Struk dikirim ke LAN (${params.lanIp}:${port})` }
+            }
+            return {
+              success: false,
+              message: resultStr || `Gagal mencetak ke printer LAN ${params.lanIp}:${port}`
+            }
+          } catch (err: unknown) {
+            return {
+              success: false,
+              message: err instanceof Error ? err.message : 'Gagal menjalankan cetak LAN di APK Android'
+            }
+          }
+        }
+
+        return {
+          success: false,
+          message: 'APK Android versi ini belum mendukung cetak WiFi/LAN langsung. Perbarui APK atau gunakan printer Bluetooth.'
+        }
       }
     }
   }
 
+  const targetBaseUrl = (params.agentUrl || LOCAL_PRINT_AGENT_URL).replace(/\/$/, '')
   try {
     const res = await fetchWithTimeout(
-      `${LOCAL_PRINT_AGENT_URL}/print`,
+      `${targetBaseUrl}/print`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

@@ -43,6 +43,8 @@ export interface KitchenTicketData {
   printerLanIp?: string | null
   printerLanPort?: number | null
   agentPrinterName?: string | null
+  agentUrl?: string | null
+  useAndroidSystemPrint?: boolean
   soundBuzzer?: boolean
   autoCut?: boolean
 }

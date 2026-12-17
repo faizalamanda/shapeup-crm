@@ -10,7 +10,7 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 
 const PORT = 19191
-const HOST = '127.0.0.1'
+const HOST = '0.0.0.0'
 
 function setCorsHeaders(res) {
   res.setHeader('Access-Control-Allow-Origin', '*')
@@ -228,6 +228,14 @@ const server = http.createServer(async (req, res) => {
 })
 
 server.listen(PORT, HOST, () => {
-  console.log(`ShapeUp Local Print Agent aktif di http://${HOST}:${PORT}`)
+  console.log(`ShapeUp Local Print Agent aktif di http://127.0.0.1:${PORT}`)
+  const nets = os.networkInterfaces()
+  for (const name of Object.keys(nets)) {
+    for (const netInfo of nets[name] || []) {
+      if (netInfo.family === 'IPv4' && !netInfo.internal) {
+        console.log(`  -> Akses WiFi/LAN (Tablet/HP APK): http://${netInfo.address}:${PORT}`)
+      }
+    }
+  }
 })
 

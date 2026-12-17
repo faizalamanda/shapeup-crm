@@ -16,6 +16,7 @@ import {
   isAndroidApp
 } from '@/lib/pos/printerAdapter'
 import { getStoredReceiptSettings, saveStoredReceiptSettings } from '@/lib/pos/receiptSettings'
+import { hasNativeApkSystemPrintBridge } from '@/lib/pos/localPrintAgent'
 import { getStoredKitchenSettings } from '@/lib/pos/kitchenSettings'
 import { buildKitchenTicketsFromItems, KitchenTicketData } from '@/lib/pos/kitchenTicketBuilder'
 import { dispatchAllKitchenTickets } from '@/lib/pos/kitchenPrinterDispatcher'
@@ -176,7 +177,9 @@ export default function PaymentSuccessView({
       setNeedsBtReconnect(false)
       const baseConn = overrideConn || connectionType
       const effectiveConn: ConnectionType = isAndroidApp()
-        ? (baseConn === 'lan' || baseConn === 'pdf' ? baseConn : 'bluetooth')
+        ? (baseConn === 'lan' || baseConn === 'pdf' || (baseConn === 'system' && hasNativeApkSystemPrintBridge())
+            ? baseConn
+            : 'bluetooth')
         : baseConn
       const effectiveSize = overrideSize || paperSize
 
@@ -300,7 +303,9 @@ export default function PaymentSuccessView({
 
     const settings = getStoredReceiptSettings(receipt.businessName)
     const resolvedConn: ConnectionType = isAndroidApp()
-      ? (settings.connectionType === 'lan' || settings.connectionType === 'pdf' ? settings.connectionType : 'bluetooth')
+      ? (settings.connectionType === 'lan' || settings.connectionType === 'pdf' || (settings.connectionType === 'system' && hasNativeApkSystemPrintBridge())
+          ? settings.connectionType
+          : 'bluetooth')
       : (settings.connectionType || 'system')
 
     if (lastInitializedKeyRef.current !== checkoutKey) {

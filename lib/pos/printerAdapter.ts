@@ -1,5 +1,9 @@
 // ShapeUp POS Hardware-Agnostic Printer Abstraction Layer
-import { printViaLocalAgent } from './localPrintAgent'
+import {
+  printViaLocalAgent,
+  hasNativeApkSystemPrintBridge,
+  printViaAndroidSystem
+} from './localPrintAgent'
 import { uint8ArrayToBase64 } from './imageDither'
 
 export type PaperWidthUnit = 'mm' | 'cm' | 'in' | 'px' | 'chars'
@@ -551,6 +555,8 @@ export interface ReceiptData {
   showQueueNumber?: boolean
   returnNumber?: string
   agentPrinterName?: string
+  agentUrl?: string
+  useAndroidSystemPrint?: boolean
   lanIp?: string
   lanPort?: number
   originalOrderNumber?: string
@@ -2798,12 +2804,14 @@ export class BrowserSystemPrinterAdapter implements PrinterAdapter {
   async print(receipt: ReceiptData, paperSize?: PaperSize): Promise<PrintResult> {
     const size = paperSize || receipt.paperSize || '58mm'
 
-    // Resolve explicit LAN / PC Agent config from receipt or active device registry
+    // Resolve explicit LAN / PC Agent / Android System Print config from receipt or active device registry
     let targetPrinterName = receipt.agentPrinterName
+    let targetAgentUrl = receipt.agentUrl
+    let targetUseAndroidSystem = receipt.useAndroidSystemPrint
     let targetLanIp = receipt.lanIp
     let targetLanPort = receipt.lanPort
 
-    if (!targetPrinterName && !targetLanIp && typeof window !== 'undefined') {
+    if (!targetPrinterName && !targetAgentUrl && !targetUseAndroidSystem && !targetLanIp && typeof window !== 'undefined') {
       try {
         const devId = localStorage.getItem('shapeup_pos_printer_device_id')
         if (devId) {
@@ -2813,11 +2821,18 @@ export class BrowserSystemPrinterAdapter implements PrinterAdapter {
               roles?: { receipt?: boolean }
               connectionType?: string
               agentPrinterName?: string
+              agentUrl?: string
+              useAndroidSystemPrint?: boolean
               lanIp?: string
               lanPort?: number
             }>
             const active = Array.isArray(list) ? list.find((p) => p?.roles?.receipt) : undefined
-            if (active?.connectionType === 'lan' && active?.lanIp) {
+            if (active?.agentUrl && active?.agentPrinterName) {
+              targetAgentUrl = active.agentUrl
+              targetPrinterName = active.agentPrinterName
+            } else if (active?.useAndroidSystemPrint) {
+              targetUseAndroidSystem = true
+            } else if (active?.connectionType === 'lan' && active?.lanIp) {
               targetLanIp = active.lanIp
               targetLanPort = active.lanPort || 9100
             } else if (!isAndroidApp() && active?.lanIp) {
@@ -2831,8 +2846,17 @@ export class BrowserSystemPrinterAdapter implements PrinterAdapter {
       } catch {}
     }
 
-    // In Native Android APK: allow explicit LAN printing via AndroidPrinter.printLan; otherwise preserve Bluetooth Bridge
+    // In Native Android APK: allow explicit PC Agent WiFi, LAN 9100, or Android PrintManager; otherwise preserve Bluetooth Bridge
     if (isAndroidApp()) {
+      if (targetAgentUrl && targetPrinterName) {
+        const escPos = encodeReceiptToEscPos(receipt, size)
+        const agentRes = await printViaLocalAgent({
+          rawBase64: uint8ArrayToBase64(escPos),
+          agentUrl: targetAgentUrl,
+          printerName: targetPrinterName
+        })
+        return { success: agentRes.success, message: agentRes.message }
+      }
       if (targetLanIp) {
         const escPos = encodeReceiptToEscPos(receipt, size)
         const lanRes = await printViaLocalAgent({
@@ -2842,15 +2866,20 @@ export class BrowserSystemPrinterAdapter implements PrinterAdapter {
         })
         return { success: lanRes.success, message: lanRes.message }
       }
+      if (targetUseAndroidSystem && hasNativeApkSystemPrintBridge()) {
+        const html = generateReceiptHtml(receipt, size)
+        return printViaAndroidSystem(html, `Struk ${receipt.orderNumber || 'POS'}`)
+      }
       const btAdapter = new WebBluetoothPrinterAdapter()
       return btAdapter.print(receipt, size)
     }
 
-    if (targetLanIp || targetPrinterName) {
+    if (targetLanIp || targetPrinterName || targetAgentUrl) {
       const escPos = encodeReceiptToEscPos(receipt, size)
       const agentRes = await printViaLocalAgent({
         rawBase64: uint8ArrayToBase64(escPos),
         printerName: targetPrinterName,
+        agentUrl: targetAgentUrl,
         lanIp: targetLanIp,
         lanPort: targetLanPort
       })
@@ -2858,7 +2887,7 @@ export class BrowserSystemPrinterAdapter implements PrinterAdapter {
         return { success: true, message: agentRes.message }
       }
       // If user explicitly targeted a LAN IP and agent is offline, return clear error instead of silent wrong dialog
-      if (targetLanIp) {
+      if (targetLanIp || targetAgentUrl) {
         return {
           success: false,
           message: agentRes.message || 'Local Print Agent PC belum berjalan. Jalankan agent.mjs untuk mencetak ke IP LAN.'
@@ -2941,8 +2970,8 @@ export class WebBluetoothPrinterAdapter implements PrinterAdapter {
 
 // Helper factory to get active printer adapter
 export function getPrinterAdapter(type: ConnectionType = 'system'): PrinterAdapter {
-  // In Native Android APK, route thermal printing to Bluetooth Bridge unless exporting PDF or printing via LAN IP
-  if (isAndroidApp() && type !== 'pdf' && type !== 'lan') {
+  // In Native Android APK, route 'bluetooth' directly; 'system'/'lan' use BrowserSystemPrinterAdapter which preserves Bluetooth fallback when no LAN/System target is set
+  if (isAndroidApp() && type === 'bluetooth') {
     return new WebBluetoothPrinterAdapter()
   }
   switch (type) {

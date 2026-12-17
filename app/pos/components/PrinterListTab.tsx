@@ -22,6 +22,7 @@ import { uint8ArrayToBase64 } from '@/lib/pos/imageDither'
 import {
   discoverLocalAgentPrinters,
   hasNativeApkLanBridge,
+  hasNativeApkSystemPrintBridge,
   scanApkLanPrinters,
   type AgentPrinterInfo,
   type ApkLanPrinterInfo
@@ -106,6 +107,8 @@ export default function PrinterListTab({
   const [addConnType, setAddConnType] = useState<ConnectionType>(isNativeAndroid ? 'bluetooth' : 'system')
   const [addName, setAddName] = useState('')
   const [addAgentPrinterName, setAddAgentPrinterName] = useState<string | undefined>(undefined)
+  const [addAgentUrl, setAddAgentUrl] = useState<string | undefined>(undefined)
+  const [addUseAndroidSystemPrint, setAddUseAndroidSystemPrint] = useState(false)
   const [addLanIp, setAddLanIp] = useState('')
   const [addLanPort, setAddLanPort] = useState('9100')
   const [addPaperSize, setAddPaperSize] = useState<PaperSize>('58mm')
@@ -254,6 +257,8 @@ export default function PrinterListTab({
     setAddError(null)
     setAddName('')
     setAddAgentPrinterName(undefined)
+    setAddAgentUrl(undefined)
+    setAddUseAndroidSystemPrint(false)
     setAddLanIp('')
     setAddLanPort('9100')
     setSelectedAndroidBt(null)
@@ -457,9 +462,36 @@ export default function PrinterListTab({
     }
 
     if (addConnType === 'lan') {
+      if (addAgentUrl && addAgentPrinterName) {
+        const entry: DevicePrinterEntry = {
+          id: `prt-${Date.now().toString(36)}`,
+          name: addName.trim() || addAgentPrinterName,
+          connectionType: 'lan',
+          address: `PC WiFi: ${addAgentPrinterName}`,
+          agentPrinterName: addAgentPrinterName,
+          agentUrl: addAgentUrl,
+          paperSize: addPaperSize,
+          paperAlignment: 'auto',
+          paperOffsetMm: 0,
+          paperTopOffsetMm: 0,
+          roles: {
+            receipt: addRoleReceipt,
+            kitchenTicket: addRoleKitchen,
+            categoryIds: addCategoryIds,
+            stationIds: []
+          },
+          deviceId,
+          deviceLabel: platformLabel,
+          isDefaultCashier: addRoleReceipt,
+          createdAt: Date.now()
+        }
+        saveNewPrinterEntry(entry)
+        return
+      }
+
       const ip = addLanIp.trim()
       if (!ip) {
-        setAddError('Alamat IP printer WiFi/LAN wajib diisi (contoh: 192.168.1.200).')
+        setAddError('Alamat IP printer WiFi/LAN wajib diisi (atau pilih printer terdeteksi di atas).')
         return
       }
       const entry: DevicePrinterEntry = {
@@ -488,14 +520,23 @@ export default function PrinterListTab({
       return
     }
 
-    // System / OS / USB
-    const labelName = addName.trim() || addAgentPrinterName || 'Printer Sistem (OS / USB)'
+    // System / OS / USB / Android Print Service
+    const useSysApk = isNativeAndroid || addUseAndroidSystemPrint
+    const labelName =
+      addName.trim() ||
+      addAgentPrinterName ||
+      (useSysApk ? 'Printer Sistem / Sharing Android' : 'Printer Sistem (OS / USB)')
     const entry: DevicePrinterEntry = {
       id: `prt-${Date.now().toString(36)}`,
       name: labelName,
       connectionType: 'system',
-      address: addAgentPrinterName ? `PC Agent: ${addAgentPrinterName}` : 'Driver OS / USB',
+      address: useSysApk
+        ? 'Android Print Service (Sharing/Mopria)'
+        : addAgentPrinterName
+        ? `PC Agent: ${addAgentPrinterName}`
+        : 'Driver OS / USB',
       agentPrinterName: addAgentPrinterName,
+      useAndroidSystemPrint: useSysApk ? true : undefined,
       paperSize: addPaperSize,
       paperAlignment: 'auto',
       paperOffsetMm: 0,
@@ -627,6 +668,8 @@ export default function PrinterListTab({
         paperOffsetMm: printer.paperOffsetMm ?? 0,
         paperTopOffsetMm: printer.paperTopOffsetMm ?? 0,
         agentPrinterName: printer.agentPrinterName,
+        agentUrl: printer.agentUrl,
+        useAndroidSystemPrint: printer.useAndroidSystemPrint,
         lanIp: printer.lanIp,
         lanPort: printer.lanPort,
         note: `TEST PRINT — ${printer.name} (${printer.paperSize})`
@@ -768,11 +811,17 @@ export default function PrinterListTab({
           {/* Connection Type Selector */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             {(
-              [
-                { id: 'system', label: 'Kabel USB / Komputer', desc: agentOnline ? `${agentPrinters.length} printer tersedia` : 'Printer terpasang di PC' },
-                { id: 'bluetooth', label: 'Bluetooth', desc: 'Printer thermal portable' },
-                { id: 'lan', label: 'WiFi / Kabel LAN', desc: 'Printer jaringan (IP)' }
-              ] as const
+              (isNativeAndroid
+                ? [
+                    { id: 'bluetooth', label: 'Bluetooth', desc: 'Printer thermal portable' },
+                    { id: 'lan', label: 'WiFi / LAN / PC Sharing', desc: 'Thermal LAN 9100 & PC WiFi' },
+                    { id: 'system', label: 'Printer Sistem / Sharing', desc: 'Mopria / IPP seperti Chrome' }
+                  ]
+                : [
+                    { id: 'system', label: 'Kabel USB / Komputer', desc: agentOnline ? `${agentPrinters.length} printer tersedia` : 'Printer terpasang di PC' },
+                    { id: 'bluetooth', label: 'Bluetooth', desc: 'Printer thermal portable' },
+                    { id: 'lan', label: 'WiFi / Kabel LAN', desc: 'Printer jaringan (IP)' }
+                  ]) as Array<{ id: ConnectionType; label: string; desc: string }>
             ).map((opt) => (
               <button
                 key={opt.id}
@@ -971,27 +1020,59 @@ export default function PrinterListTab({
                         </button>
                       </div>
                       {apkLanPrinters.length > 0 ? (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto">
                           {apkLanPrinters.map((p) => {
-                            const active = addLanIp === p.ip
+                            const isPcAgent = p.kind === 'pc-agent' && Boolean(p.agentUrl)
+                            const isMdnsIpp = p.kind === 'mdns-ipp'
+                            const active = isPcAgent
+                              ? addAgentUrl === p.agentUrl && addAgentPrinterName === p.name
+                              : addLanIp === p.ip && !addAgentUrl
+                            const kindBadge = isPcAgent
+                              ? { text: 'PC Sharing (Silent)', cls: 'bg-emerald-100 text-emerald-800' }
+                              : isMdnsIpp
+                              ? { text: 'WiFi / IPP (Android Print)', cls: 'bg-indigo-100 text-indigo-800' }
+                              : { text: 'Thermal LAN 9100 (Silent)', cls: 'bg-blue-100 text-blue-800' }
                             return (
                               <button
-                                key={`${p.ip}:${p.port}`}
+                                key={`${p.kind || 'lan'}-${p.ip}:${p.port}-${p.name || ''}`}
                                 type="button"
                                 onClick={() => {
-                                  setAddLanIp(p.ip)
-                                  setAddLanPort(String(p.port || 9100))
-                                  if (!addName.trim()) setAddName(p.name || `Printer LAN (${p.ip})`)
+                                  if (isPcAgent && p.agentUrl) {
+                                    setAddAgentUrl(p.agentUrl)
+                                    setAddAgentPrinterName(p.name)
+                                    setAddLanIp('')
+                                    setAddUseAndroidSystemPrint(false)
+                                    setAddName(p.name || `PC Printer (${p.ip})`)
+                                  } else if (isMdnsIpp) {
+                                    setAddAgentUrl(undefined)
+                                    setAddAgentPrinterName(undefined)
+                                    setAddLanIp('')
+                                    setAddUseAndroidSystemPrint(true)
+                                    setAddName(p.name || `Printer Sharing (${p.ip})`)
+                                    setAddConnType('system')
+                                  } else {
+                                    setAddAgentUrl(undefined)
+                                    setAddAgentPrinterName(undefined)
+                                    setAddUseAndroidSystemPrint(false)
+                                    setAddLanIp(p.ip)
+                                    setAddLanPort(String(p.port || 9100))
+                                    setAddName(p.name || `Printer LAN (${p.ip})`)
+                                  }
                                 }}
-                                className={`p-2 rounded-lg border text-left text-xs cursor-pointer ${
+                                className={`p-2.5 rounded-lg border text-left text-xs cursor-pointer space-y-1 ${
                                   active
                                     ? 'bg-blue-50 border-blue-600 text-blue-900 font-semibold'
                                     : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-800'
                                 }`}
                               >
-                                <div className="truncate">{p.name || `Printer LAN (${p.ip})`}</div>
-                                <div className="text-[10px] text-slate-500 font-mono">
-                                  {p.ip}:{p.port || 9100}
+                                <div className="flex items-center justify-between gap-1.5">
+                                  <span className="truncate font-semibold">{p.name || `Printer LAN (${p.ip})`}</span>
+                                  <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded shrink-0 ${kindBadge.cls}`}>
+                                    {kindBadge.text}
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-slate-500 font-mono truncate">
+                                  {isPcAgent ? `${p.agentUrl} • ${p.name}` : `${p.ip}:${p.port || 9100}`}
                                 </div>
                               </button>
                             )
@@ -999,7 +1080,7 @@ export default function PrinterListTab({
                         </div>
                       ) : (
                         <p className="text-[11px] text-slate-500">
-                          Ketuk <strong>Pindai Printer WiFi/LAN</strong> atau masukkan IP &amp; Port <code>9100</code> di bawah.
+                          Ketuk <strong>Pindai Printer WiFi/LAN</strong> untuk mendeteksi printer LAN (9100), mDNS, &amp; Printer Sharing PC (<code>shapeup-print-agent.mjs</code>), atau masukkan IP &amp; Port <code>9100</code> di bawah.
                         </p>
                       )}
                     </>
@@ -1109,7 +1190,12 @@ export default function PrinterListTab({
                 <input
                   type="text"
                   value={addLanIp}
-                  onChange={(e) => setAddLanIp(e.target.value)}
+                  onChange={(e) => {
+                    setAddLanIp(e.target.value)
+                    if (e.target.value.trim()) {
+                      setAddAgentUrl(undefined)
+                    }
+                  }}
                   placeholder="192.168.1.200"
                   className="w-full px-2.5 py-1.5 text-xs border border-gray-300 rounded-lg font-mono"
                 />
@@ -1130,7 +1216,26 @@ export default function PrinterListTab({
 
           {addConnType === 'system' && (
             <div className="space-y-2.5 bg-white p-3 rounded-lg border border-gray-200">
-              {agentOnline && agentPrinters.length > 0 && (
+              {isNativeAndroid && (
+                <div
+                  className={`text-[11px] rounded-lg px-2.5 py-2 border ${
+                    hasNativeApkSystemPrintBridge()
+                      ? 'bg-blue-50 text-blue-900 border-blue-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                  }`}
+                >
+                  {hasNativeApkSystemPrintBridge() ? (
+                    <>
+                      Menggunakan <strong>Layanan Cetak Android (Print Service / Mopria / Printer Sharing)</strong> sama seperti Chrome Android. Saat mencetak atau Uji Cetak, pilih printer sharing yang terdeteksi di dialog Android.
+                    </>
+                  ) : (
+                    <>
+                      APK versi ini belum memiliki bridge <code>AndroidPrinter.printSystemHtml</code>. Perbarui APK untuk memakai Printer Sharing / Mopria via layanan cetak Android.
+                    </>
+                  )}
+                </div>
+              )}
+              {!isNativeAndroid && agentOnline && agentPrinters.length > 0 && (
                 <div>
                   <div className="text-[11px] font-bold text-emerald-700 mb-1.5">
                     Printer Terdeteksi Otomatis di Komputer Ini (Klik untuk pilih):

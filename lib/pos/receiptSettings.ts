@@ -1,5 +1,6 @@
 // ShapeUp POS Receipt Settings Helper & Storage
 import { PaperSize, PaperWidthUnit, PaperAlignment, ConnectionType } from './printerAdapter'
+import { hasNativeApkSystemPrintBridge } from './localPrintAgent'
 
 export interface ReceiptSettings {
   storeName: string
@@ -59,9 +60,15 @@ export function getStoredReceiptSettings(defaultBusinessName: string = 'ShapeUp 
     if (raw) {
       const parsed = JSON.parse(raw)
       // In Native Android APK, WebView does not support window.print() (system print is a no-op),
-      // so route to 'bluetooth' unless PDF export or LAN TCP printer is explicitly chosen.
+      // so route to 'bluetooth' unless PDF export, LAN TCP, or Android PrintManager is explicitly chosen.
       const resolvedConn: ConnectionType = isNativeAndroid
-        ? (parsed.connectionType === 'pdf' || parsed.connectionType === 'lan' ? parsed.connectionType : 'bluetooth')
+        ? (
+            parsed.connectionType === 'pdf' ||
+            parsed.connectionType === 'lan' ||
+            (parsed.connectionType === 'system' && hasNativeApkSystemPrintBridge())
+              ? parsed.connectionType
+              : 'bluetooth'
+          )
         : (parsed.connectionType || defaultConnectionType)
 
       return {

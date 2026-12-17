@@ -12,16 +12,28 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import android.print.PrintAttributes
+import android.print.PrintManager
 import android.provider.Settings
 import android.util.Base64
 import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.core.content.ContextCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.io.OutputStream
+import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
+import java.net.URL
 import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
@@ -36,6 +48,7 @@ class PrinterBridge(private val activity: MainActivity) {
     private var activeSocket: BluetoothSocket? = null
     private var activeOutputStream: OutputStream? = null
     private var activeMacAddress: String? = null
+    private var activePrintWebView: WebView? = null
 
     private val lanLocks = ConcurrentHashMap<String, ReentrantLock>()
     private val lanExecutor = Executors.newFixedThreadPool(4)
@@ -349,52 +362,284 @@ class PrinterBridge(private val activity: MainActivity) {
         return wifiPrefixes.firstOrNull() ?: otherPrefixes.firstOrNull()
     }
 
+    private fun openWifiHttpConnection(url: URL): HttpURLConnection {
+        val wifiNet = resolveWifiNetwork()
+        if (wifiNet != null) {
+            try {
+                return wifiNet.openConnection(url) as HttpURLConnection
+            } catch (_: Exception) {
+                // Fallback to default URL connection
+            }
+        }
+        return url.openConnection() as HttpURLConnection
+    }
+
     /**
-     * Memindai subnet WiFi/LAN aktif untuk menemukan printer thermal yang membuka port TCP 9100.
-     * Mengembalikan JSON array: [{"ip":"192.168.1.50","port":9100}]
+     * Memindai printer di jaringan WiFi/LAN melalui 3 jalur sekaligus:
+     * 1. NSD / mDNS (_pdl-datastream._tcp. & _ipp._tcp.) untuk printer jaringan/WiFi dengan nama asli
+     * 2. Raw TCP Port 9100 subnet probe untuk printer thermal LAN/WiFi silent
+     * 3. ShapeUp PC Print Agent Port 19191 untuk menarik daftar printer USB & Sharing di PC Windows/Mac
+     * Mengembalikan JSON array: [{"ip":"...","port":...,"name":"...","kind":"lan|pc-agent|mdns-ipp","agentUrl":"..."}]
      */
+    @Suppress("DEPRECATION")
     @JavascriptInterface
     fun scanLanPrinters(): String {
         val future = lanExecutor.submit(Callable {
-            val targetPrefix = resolveWifiSubnetPrefix() ?: return@Callable "[]"
-            val probePool = Executors.newFixedThreadPool(64)
-            val foundIps = java.util.Collections.synchronizedList(mutableListOf<Int>())
+            val results = JSONArray()
+            val seenKeys = linkedSetOf<String>()
 
-            try {
-                val tasks = (1..254).map { hostNum ->
-                    Callable {
+            fun addEntry(ip: String, port: Int, name: String?, kind: String, agentUrl: String? = null) {
+                val cleanIp = ip.trim()
+                if (cleanIp.isEmpty()) return
+                val cleanName = name?.trim()?.takeIf { it.isNotEmpty() }
+                val dedupeKey = "${cleanIp}:${port}:${kind}:${cleanName ?: ""}"
+                if (!seenKeys.add(dedupeKey)) return
+                val obj = JSONObject()
+                obj.put("ip", cleanIp)
+                obj.put("port", port)
+                if (cleanName != null) obj.put("name", cleanName)
+                obj.put("kind", kind)
+                if (!agentUrl.isNullOrBlank()) obj.put("agentUrl", agentUrl)
+                results.put(obj)
+            }
+
+            // 1. NSD / mDNS discovery (1.2s window, safe listener cleanup)
+            val nsdManager = activity.getSystemService(Context.NSD_SERVICE) as? NsdManager
+            val nsdListeners = mutableListOf<NsdManager.DiscoveryListener>()
+            if (nsdManager != null) {
+                val serviceTypes = listOf("_pdl-datastream._tcp.", "_ipp._tcp.")
+                for (svcType in serviceTypes) {
+                    try {
+                        val listener = object : NsdManager.DiscoveryListener {
+                            override fun onDiscoveryStarted(regType: String) {}
+                            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                                try {
+                                    nsdManager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                                        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {}
+                                        override fun onServiceResolved(resolved: NsdServiceInfo) {
+                                            val hostIp = resolved.host?.hostAddress ?: return
+                                            val svcPort = if (resolved.port > 0) resolved.port else 9100
+                                            val kind = if (svcPort == 9100) "lan" else "mdns-ipp"
+                                            synchronized(results) {
+                                                addEntry(hostIp, svcPort, resolved.serviceName, kind)
+                                            }
+                                        }
+                                    })
+                                } catch (_: Exception) {}
+                            }
+                            override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
+                            override fun onDiscoveryStopped(serviceType: String) {}
+                            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {}
+                            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
+                        }
+                        nsdListeners.add(listener)
+                        nsdManager.discoverServices(svcType, NsdManager.PROTOCOL_DNS_SD, listener)
+                    } catch (_: Exception) {}
+                }
+            }
+
+            // 2 & 3. Concurrent subnet scan on port 9100 (Thermal LAN) + port 19191 (PC Print Agent)
+            val targetPrefix = resolveWifiSubnetPrefix()
+            val found9100 = java.util.Collections.synchronizedList(mutableListOf<Int>())
+            val found19191 = java.util.Collections.synchronizedList(mutableListOf<Int>())
+
+            if (targetPrefix != null) {
+                val probePool = Executors.newFixedThreadPool(64)
+                try {
+                    val tasks = (1..254).flatMap { hostNum ->
                         val candidateIp = "$targetPrefix$hostNum"
-                        var s: Socket? = null
-                        try {
-                            s = createLanSocket()
-                            s.connect(InetSocketAddress(candidateIp, 9100), 220)
-                            foundIps.add(hostNum)
-                        } catch (_: Exception) {
-                        } finally {
-                            try {
-                                s?.close()
-                            } catch (_: Exception) {}
+                        listOf(
+                            Callable {
+                                var s: Socket? = null
+                                try {
+                                    s = createLanSocket()
+                                    s.connect(InetSocketAddress(candidateIp, 9100), 220)
+                                    found9100.add(hostNum)
+                                } catch (_: Exception) {
+                                } finally {
+                                    try { s?.close() } catch (_: Exception) {}
+                                }
+                            },
+                            Callable {
+                                var s: Socket? = null
+                                try {
+                                    s = createLanSocket()
+                                    s.connect(InetSocketAddress(candidateIp, 19191), 220)
+                                    found19191.add(hostNum)
+                                } catch (_: Exception) {
+                                } finally {
+                                    try { s?.close() } catch (_: Exception) {}
+                                }
+                            }
+                        )
+                    }
+                    probePool.invokeAll(tasks, 2800, TimeUnit.MILLISECONDS)
+                } catch (_: Exception) {
+                } finally {
+                    probePool.shutdownNow()
+                }
+            } else {
+                // Give NSD 1.2s when no subnet prefix found
+                try { Thread.sleep(1200) } catch (_: Exception) {}
+            }
+
+            // Cleanup NSD listeners cleanly
+            if (nsdManager != null) {
+                for (listener in nsdListeners) {
+                    try { nsdManager.stopServiceDiscovery(listener) } catch (_: Exception) {}
+                }
+            }
+
+            // Fetch PC printers from any responding ShapeUp Print Agent (port 19191)
+            found19191.sort()
+            for (hostNum in found19191) {
+                val pcIp = "$targetPrefix$hostNum"
+                val baseUrl = "http://$pcIp:19191"
+                var conn: HttpURLConnection? = null
+                try {
+                    conn = openWifiHttpConnection(URL("$baseUrl/printers"))
+                    conn.requestMethod = "GET"
+                    conn.connectTimeout = 1000
+                    conn.readTimeout = 1200
+                    if (conn.responseCode == 200) {
+                        val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                        val json = JSONObject(body)
+                        val arr = json.optJSONArray("printers")
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) {
+                                val p = arr.optJSONObject(i) ?: continue
+                                val pName = p.optString("name", "").trim()
+                                if (pName.isNotEmpty()) {
+                                    synchronized(results) {
+                                        addEntry(pcIp, 19191, pName, "pc-agent", baseUrl)
+                                    }
+                                }
+                            }
                         }
                     }
+                } catch (_: Exception) {
+                } finally {
+                    try { conn?.disconnect() } catch (_: Exception) {}
                 }
-                probePool.invokeAll(tasks, 3, TimeUnit.SECONDS)
-            } catch (_: Exception) {
-            } finally {
-                probePool.shutdownNow()
             }
 
-            if (foundIps.isEmpty()) return@Callable "[]"
-            foundIps.sort()
-            val jsonItems = foundIps.map { hostNum ->
-                "{\"ip\":\"$targetPrefix$hostNum\",\"port\":9100}"
+            // Add raw port 9100 entries (mDNS entries with same IP & port 9100 already added)
+            found9100.sort()
+            for (hostNum in found9100) {
+                val lanIp = "$targetPrefix$hostNum"
+                synchronized(results) {
+                    var alreadyNamed = false
+                    for (i in 0 until results.length()) {
+                        val existing = results.optJSONObject(i) ?: continue
+                        if (existing.optString("ip") == lanIp && existing.optInt("port") == 9100 && existing.optString("kind") == "lan") {
+                            alreadyNamed = true
+                            break
+                        }
+                    }
+                    if (!alreadyNamed) {
+                        addEntry(lanIp, 9100, null, "lan")
+                    }
+                }
             }
-            "[${jsonItems.joinToString(",")}]"
+
+            results.toString()
         })
 
         return try {
-            future.get(4, TimeUnit.SECONDS)
+            future.get(6, TimeUnit.SECONDS)
         } catch (_: Exception) {
             "[]"
+        }
+    }
+
+    /**
+     * Mencetak raw ESC/POS Base64 secara silent ke Printer USB/Sharing di PC Windows/Mac
+     * melalui ShapeUp Print Agent (HTTP POST http://<ip-pc>:19191/print).
+     */
+    @JavascriptInterface
+    fun printViaAgentLan(base64Data: String, agentUrl: String, printerName: String): String {
+        val cleanUrl = agentUrl.trim().trimEnd('/')
+        val cleanPrinter = printerName.trim()
+        if (cleanUrl.isEmpty() || cleanPrinter.isEmpty()) {
+            return "ERROR: Alamat Agent PC atau nama printer kosong."
+        }
+        if (base64Data.isBlank()) {
+            return "ERROR: Data cetak kosong."
+        }
+
+        val future = lanExecutor.submit(Callable {
+            var conn: HttpURLConnection? = null
+            try {
+                val payload = JSONObject()
+                payload.put("rawBase64", base64Data)
+                payload.put("printerName", cleanPrinter)
+                val bodyBytes = payload.toString().toByteArray(Charsets.UTF_8)
+
+                conn = openWifiHttpConnection(URL("$cleanUrl/print"))
+                conn.requestMethod = "POST"
+                conn.connectTimeout = 3500
+                conn.readTimeout = 5000
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.outputStream.use { it.write(bodyBytes) }
+
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val respText = if (stream != null) BufferedReader(InputStreamReader(stream)).use { it.readText() } else ""
+                val respJson = try { JSONObject(respText) } catch (_: Exception) { null }
+                if (code == 200 && respJson?.optBoolean("ok", false) == true) {
+                    "SUCCESS"
+                } else {
+                    val errMsg = respJson?.optString("error", "")?.takeIf { it.isNotBlank() }
+                        ?: "Agent merespons HTTP $code"
+                    "ERROR: $errMsg"
+                }
+            } catch (e: Exception) {
+                "ERROR: Gagal menghubungi PC Print Agent ($cleanUrl): ${e.message ?: "Timeout"}"
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
+            }
+        })
+
+        return try {
+            future.get(9, TimeUnit.SECONDS)
+        } catch (_: Exception) {
+            "ERROR: Timeout menghubungi PC Print Agent ($cleanUrl)."
+        }
+    }
+
+    /**
+     * Membuka Android System Print Spooler (PrintManager) menggunakan HTML struk/tiket,
+     * sama persis seperti dialog cetak Chrome Android (mendukung Printer Sharing, Mopria, IPP, WiFi).
+     */
+    @JavascriptInterface
+    fun printSystemHtml(html: String, jobName: String): String {
+        if (html.isBlank()) {
+            return "ERROR: Konten cetak kosong."
+        }
+        val safeJob = jobName.trim().ifEmpty { "ShapeUp POS" }
+        return try {
+            activity.runOnUiThread {
+                val printWebView = WebView(activity)
+                activePrintWebView = printWebView
+                printWebView.settings.javaScriptEnabled = false
+                printWebView.webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        if (view == null) return
+                        try {
+                            val printManager = activity.getSystemService(Context.PRINT_SERVICE) as? PrintManager
+                            if (printManager != null) {
+                                val adapter = view.createPrintDocumentAdapter(safeJob)
+                                printManager.print(safeJob, adapter, PrintAttributes.Builder().build())
+                            }
+                        } catch (_: Exception) {}
+                    }
+                }
+                printWebView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+            }
+            "SUCCESS"
+        } catch (e: Exception) {
+            "ERROR: Gagal membuka Layanan Cetak Android (${e.message ?: "Error"})."
         }
     }
 
