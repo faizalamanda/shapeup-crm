@@ -281,11 +281,12 @@ class PrinterBridge(private val activity: MainActivity) {
             lock.lock()
             var socket: Socket? = null
             try {
-                socket = createLanSocket()
-                socket.soTimeout = 4000
-                socket.connect(InetSocketAddress(cleanIp, safePort), 3500)
+                val sock = createLanSocket()
+                socket = sock
+                sock.soTimeout = 4000
+                sock.connect(InetSocketAddress(cleanIp, safePort), 3500)
 
-                val out = socket.getOutputStream()
+                val out = sock.getOutputStream()
                 val chunkSize = 4096
                 var offset = 0
                 while (offset < rawBytes.size) {
@@ -450,25 +451,23 @@ class PrinterBridge(private val activity: MainActivity) {
                         val candidateIp = "$targetPrefix$hostNum"
                         listOf(
                             Callable {
-                                var s: Socket? = null
+                                val sock = createLanSocket()
                                 try {
-                                    s = createLanSocket()
-                                    s.connect(InetSocketAddress(candidateIp, 9100), 220)
+                                    sock.connect(InetSocketAddress(candidateIp, 9100), 220)
                                     found9100.add(hostNum)
                                 } catch (_: Exception) {
                                 } finally {
-                                    try { s?.close() } catch (_: Exception) {}
+                                    try { sock.close() } catch (_: Exception) {}
                                 }
                             },
                             Callable {
-                                var s: Socket? = null
+                                val sock = createLanSocket()
                                 try {
-                                    s = createLanSocket()
-                                    s.connect(InetSocketAddress(candidateIp, 19191), 220)
+                                    sock.connect(InetSocketAddress(candidateIp, 19191), 220)
                                     found19191.add(hostNum)
                                 } catch (_: Exception) {
                                 } finally {
-                                    try { s?.close() } catch (_: Exception) {}
+                                    try { sock.close() } catch (_: Exception) {}
                                 }
                             }
                         )
@@ -497,12 +496,13 @@ class PrinterBridge(private val activity: MainActivity) {
                 val baseUrl = "http://$pcIp:19191"
                 var conn: HttpURLConnection? = null
                 try {
-                    conn = openWifiHttpConnection(URL("$baseUrl/printers"))
-                    conn.requestMethod = "GET"
-                    conn.connectTimeout = 1000
-                    conn.readTimeout = 1200
-                    if (conn.responseCode == 200) {
-                        val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                    val c = openWifiHttpConnection(URL("$baseUrl/printers"))
+                    conn = c
+                    c.requestMethod = "GET"
+                    c.connectTimeout = 1000
+                    c.readTimeout = 1200
+                    if (c.responseCode == 200) {
+                        val body = BufferedReader(InputStreamReader(c.inputStream)).use { it.readText() }
                         val json = JSONObject(body)
                         val arr = json.optJSONArray("printers")
                         if (arr != null) {
@@ -575,16 +575,17 @@ class PrinterBridge(private val activity: MainActivity) {
                 payload.put("printerName", cleanPrinter)
                 val bodyBytes = payload.toString().toByteArray(Charsets.UTF_8)
 
-                conn = openWifiHttpConnection(URL("$cleanUrl/print"))
-                conn.requestMethod = "POST"
-                conn.connectTimeout = 3500
-                conn.readTimeout = 5000
-                conn.doOutput = true
-                conn.setRequestProperty("Content-Type", "application/json")
-                conn.outputStream.use { it.write(bodyBytes) }
+                val c = openWifiHttpConnection(URL("$cleanUrl/print"))
+                conn = c
+                c.requestMethod = "POST"
+                c.connectTimeout = 3500
+                c.readTimeout = 5000
+                c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json")
+                c.outputStream.use { it.write(bodyBytes) }
 
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val code = c.responseCode
+                val stream = if (code in 200..299) c.inputStream else c.errorStream
                 val respText = if (stream != null) BufferedReader(InputStreamReader(stream)).use { it.readText() } else ""
                 val respJson = try { JSONObject(respText) } catch (_: Exception) { null }
                 if (code == 200 && respJson?.optBoolean("ok", false) == true) {
