@@ -340,6 +340,10 @@ export default function POSWorkspace({
         const data = res.ok ? await res.json().catch(() => null) : null
         if (!cancelled && data) {
           syncProductionStationCache(data.stations || [], data.categories || [])
+          if ((data.posMode === 'retail' || data.posMode === 'fnb') && typeof window !== 'undefined') {
+            localStorage.setItem('shapeup_pos_mode', data.posMode)
+            window.dispatchEvent(new CustomEvent('shapeup:pos-mode-changed', { detail: { mode: data.posMode } }))
+          }
         }
       } catch {
         // Non-blocking background sync
@@ -1950,6 +1954,7 @@ export default function POSWorkspace({
         items: cart.map((i) => ({
           name: i.product.name,
           variant: i.selectedVariant?.name,
+          category_id: i.product?.category_id || null,
           quantity: i.quantity,
           price: i.finalPrice,
           subtotal: i.finalPrice * i.quantity,

@@ -111,6 +111,7 @@ export function buildReceiptDataFromOrder(order: any, options: ReceiptBuildOptio
     return {
       name: displayName,
       variant: undefined, // Dikosongkan agar cetak struk flat / tidak bertingkat
+      category_id: item.category_id || item.product?.category_id || item.product?.category?.id || null,
       quantity: qty,
       price: price,
       subtotal: subtotal,

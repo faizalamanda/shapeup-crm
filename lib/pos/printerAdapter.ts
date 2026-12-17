@@ -479,6 +479,7 @@ export interface PrinterDevice {
 export interface ReceiptItem {
   name: string
   variant?: string
+  category_id?: string | null
   quantity: number
   price: number
   subtotal: number

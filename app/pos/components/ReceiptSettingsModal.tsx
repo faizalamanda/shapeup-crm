@@ -42,6 +42,7 @@ import {
   saveDevicePrinters
 } from '@/lib/pos/devicePrinterRegistry'
 import PrinterListTab from './PrinterListTab'
+import ProductionStationsTab from './ProductionStationsTab'
 
 export { type ReceiptSettings, getStoredReceiptSettings }
 
@@ -80,8 +81,8 @@ const buildSettingsTabs = (
   {
     id: 'printers',
     group: 'Perangkat & Stasiun',
-    label: 'Printer & Stasiun',
-    subtitle: 'Hubungkan printer kasir, dapur, & bar',
+    label: 'Printer',
+    subtitle: 'Hubungkan printer perangkat ini',
     badge: printerCount > 0 ? `${printerCount}` : undefined,
     icon: (
       <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
@@ -89,6 +90,22 @@ const buildSettingsTabs = (
       </svg>
     )
   },
+  ...(!isRetailMode
+    ? [
+        {
+          id: 'stations',
+          group: 'Perangkat & Stasiun',
+          label: 'Stasiun Produksi',
+          subtitle: 'Dapur, bar, & kategori (sinkron bisnis)',
+          badge: stationCount > 0 ? `${stationCount}` : undefined,
+          icon: (
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 12h16.5m-16.5 3.75h16.5M3.75 19.5h16.5M5.625 4.5h12.75a1.875 1.875 0 010 3.75H5.625a1.875 1.875 0 010-3.75z" />
+            </svg>
+          )
+        }
+      ]
+    : []),
   {
     id: 'design',
     group: 'Struk & Aturan Cetak',
@@ -105,7 +122,6 @@ const buildSettingsTabs = (
     group: 'Struk & Aturan Cetak',
     label: isRetailMode ? 'Aturan Cetak' : 'Aturan Cetak & Meja',
     subtitle: isRetailMode ? 'Auto-print & posisi kertas' : 'Auto-print, buzzer, & nomor meja',
-    badge: !isRetailMode && stationCount > 0 ? `${stationCount}` : undefined,
     icon: (
       <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
         <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 6h9.75M10.5 6a1.5 1.5 0 11-3 0m3 0a1.5 1.5 0 10-3 0M3.75 6H7.5m3 12h9.75m-9.75 0a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m-3.75 0H7.5m9-6h3.75m-3.75 0a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m-9.75 0h9.75" />
@@ -192,11 +208,18 @@ export default function ReceiptSettingsModal({
           setLoadedCategories(data.categories)
         }
         syncProductionStationCache(data.stations || [], data.categories || [])
-        const savedLocalMode = typeof window !== 'undefined' ? localStorage.getItem('shapeup_pos_mode') : null
-        if (savedLocalMode === 'retail' || savedLocalMode === 'fnb') {
-          setCurrentPosMode(resolvePosMode(activeBusiness, savedLocalMode))
-        } else if (data.posMode) {
-          setCurrentPosMode(resolvePosMode(activeBusiness, data.posMode))
+        const serverMode = data.posMode === 'retail' || data.posMode === 'fnb' ? data.posMode : null
+        if (serverMode) {
+          setCurrentPosMode(resolvePosMode(activeBusiness, serverMode))
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('shapeup_pos_mode', serverMode)
+            window.dispatchEvent(new CustomEvent('shapeup:pos-mode-changed', { detail: { mode: serverMode } }))
+          }
+        } else {
+          const savedLocalMode = typeof window !== 'undefined' ? localStorage.getItem('shapeup_pos_mode') : null
+          if (savedLocalMode === 'retail' || savedLocalMode === 'fnb') {
+            setCurrentPosMode(resolvePosMode(activeBusiness, savedLocalMode))
+          }
         }
       }
     } catch (e) {
@@ -336,6 +359,9 @@ export default function ReceiptSettingsModal({
 
   const handleChangePosMode = async (newMode: 'retail' | 'fnb') => {
     setCurrentPosMode(resolvePosMode(activeBusiness, newMode))
+    if (newMode === 'retail' && activeTab === 'stations') {
+      setActiveTab('mode')
+    }
     if (typeof window !== 'undefined') {
       localStorage.setItem('shapeup_pos_mode', newMode)
       try {
@@ -741,6 +767,17 @@ export default function ReceiptSettingsModal({
             isNativeAndroid={isNativeAndroid}
             androidPairedList={androidPairedList}
             onRefreshAndroidPaired={() => setAndroidPairedList(getAndroidPairedPrinters())}
+          />
+        )}
+
+        {activeTab === 'stations' && !posMode.isRetail && (
+          <ProductionStationsTab
+            businessId={targetBizId}
+            stations={modularStations}
+            categories={loadedCategories}
+            printers={devicePrinters}
+            onUpdatePrinters={handleUpdatePrinters}
+            onStationsChanged={loadModularStationsAndCategories}
           />
         )}
 

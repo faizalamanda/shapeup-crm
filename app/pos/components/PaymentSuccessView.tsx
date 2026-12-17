@@ -337,13 +337,34 @@ export default function PaymentSuccessView({
     }
 
     // Check auto-print for kitchen tickets (hanya jika mode F&B / aktif produksi)
+    let kitchenTimer: ReturnType<typeof setTimeout> | null = null
+    let kitchenFired = false
     if (posMode.enableProductionTickets) {
       const kSettings = getStoredKitchenSettings(settings.paperSize)
       if (kSettings.enabled && kSettings.autoPrintOnPayment && autoPrintedKitchenRef.current !== checkoutKey) {
         autoPrintedKitchenRef.current = checkoutKey
-        setTimeout(() => {
-          handlePrintKitchenRef.current(true)
-        }, 750)
+        const waitStartedAt = Date.now()
+        const waitAndPrintKitchen = () => {
+          // Wait for receipt print (especially Bluetooth socket with logo) to finish before switching sockets
+          if (isPrintingRef.current && Date.now() - waitStartedAt < 8000) {
+            kitchenTimer = setTimeout(waitAndPrintKitchen, 150)
+            return
+          }
+          kitchenTimer = setTimeout(() => {
+            kitchenFired = true
+            handlePrintKitchenRef.current(true)
+          }, 350)
+        }
+        kitchenTimer = setTimeout(waitAndPrintKitchen, 400)
+      }
+    }
+
+    return () => {
+      if (kitchenTimer) {
+        clearTimeout(kitchenTimer)
+        if (!kitchenFired && autoPrintedKitchenRef.current === checkoutKey) {
+          autoPrintedKitchenRef.current = null
+        }
       }
     }
   }, [isOpen, receipt, checkoutKey, isSyncingOrderNumber, posMode.enableProductionTickets])

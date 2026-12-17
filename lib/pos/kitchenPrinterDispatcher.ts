@@ -63,7 +63,13 @@ function resolveLocalPrinterForTicket(ticket: KitchenTicketData): DevicePrinterE
       if (byName) return byName
     }
 
-    // 4. If station explicitly uses cashier printer, match default receipt printer
+    // 3b. Prioritize any dedicated kitchen/station printer before falling back to cashier printer
+    const dedicatedKitchenPrinter = printers.find((p) => p.roles?.kitchenTicket)
+    if (dedicatedKitchenPrinter) {
+      return dedicatedKitchenPrinter
+    }
+
+    // 4. If station explicitly uses cashier printer (and no dedicated kitchen printer exists), match default receipt printer
     if (!ticket.printerConnectionType || ticket.printerConnectionType === 'same_as_cashier') {
       return printers.find((p) => p.roles?.receipt || p.isDefaultCashier)
     }
@@ -137,9 +143,19 @@ export async function printSingleKitchenTicket(
     paperSize: ticket.paperSize || localPrinter?.paperSize || '58mm'
   }
 
-  // Resolve station printer connection: specific station preference overrides global cashier connection
+  // Resolve station printer connection: a local station/kitchen printer configured on THIS device
+  // always wins over shared DB printer_connection_type (safe when Tablet A uses LAN and Tablet B uses Bluetooth).
   let effectiveConn: ConnectionType = 'system'
-  if (ticket.printerConnectionType === 'lan') {
+  const isLocalStationPrinter = Boolean(
+    localPrinter &&
+      (localPrinter.roles?.stationIds?.includes(String(ticket.stationId || '')) || localPrinter.roles?.kitchenTicket)
+  )
+  if (isLocalStationPrinter && localPrinter) {
+    const localConn = localPrinter.connectionType === 'pdf' ? 'system' : localPrinter.connectionType
+    effectiveConn = isAndroidApp()
+      ? (localConn === 'lan' || (localConn === 'system' && hasNativeApkSystemPrintBridge()) ? localConn : localPrinter.agentUrl ? 'lan' : 'bluetooth')
+      : localConn
+  } else if (ticket.printerConnectionType === 'lan') {
     effectiveConn = 'lan'
   } else if (ticket.printerConnectionType === 'bluetooth') {
     effectiveConn = 'bluetooth'
