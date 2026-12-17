@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "845426062134",
+    "project_id": "shapeup-crm-e0a5e",
+    "storage_bucket": "shapeup-crm-e0a5e.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:845426062134:android:0b83da259e60784c583997",
+        "android_client_info": {
+          "package_name": "com.shapeup.crm"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDtFQyAbRmhRsLfQoJDi3G9G2NBngUwb68"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
+

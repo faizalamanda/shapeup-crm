@@ -33,6 +33,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.google.firebase.messaging.FirebaseMessaging
 import java.io.File
 import java.io.FileOutputStream
 
@@ -45,6 +46,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_SERVER_URL = "server_url"
         private const val REQUEST_BT_PERMS = 101
         private const val REQUEST_FILE_CHOOSER = 102
+        private const val REQUEST_NOTIF_PERMS = 103
     }
 
     private lateinit var webView: WebView
@@ -67,10 +69,19 @@ class MainActivity : AppCompatActivity() {
         setContentView(webView)
 
         configureWebView()
+        ShapeUpMessagingService.ensureNotificationChannel(this)
+        syncFcmToken()
         requestBluetoothPermissions()
 
         // Muat URL tersimpan atau default (/onboarding)
         loadServerUrl()
+        handleNotificationIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -448,18 +459,82 @@ class MainActivity : AppCompatActivity() {
         return super.onKeyDown(keyCode, event)
     }
 
+    fun syncFcmToken() {
+        try {
+            FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+                if (!token.isNullOrBlank()) {
+                    prefs.edit().putString(ShapeUpMessagingService.KEY_FCM_TOKEN, token).apply()
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun getCachedFcmToken(): String {
+        val token = prefs.getString(ShapeUpMessagingService.KEY_FCM_TOKEN, "") ?: ""
+        if (token.isBlank()) {
+            syncFcmToken()
+        }
+        return token
+    }
+
+    fun requestNotificationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                runOnUiThread {
+                    ActivityCompat.requestPermissions(
+                        this,
+                        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                        REQUEST_NOTIF_PERMS
+                    )
+                }
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        val rawUrl = (
+            intent?.getStringExtra(ShapeUpMessagingService.EXTRA_NOTIFICATION_URL)
+                ?: intent?.getStringExtra("url")
+                ?: intent?.getStringExtra("link")
+        )?.trim().orEmpty()
+        if (rawUrl.isEmpty()) return
+
+        val resolvedUrl = if (rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true)) {
+            rawUrl
+        } else {
+            val baseUri = Uri.parse(prefs.getString(KEY_SERVER_URL, DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL)
+            val origin = "${baseUri.scheme ?: "https"}://${baseUri.authority ?: "app.shapeupcrm.biz.id"}"
+            val cleanPath = if (rawUrl.startsWith("/")) rawUrl else "/$rawUrl"
+            "$origin$cleanPath"
+        }
+        webView.post {
+            webView.loadUrl(resolvedUrl)
+        }
+    }
+
     fun requestBluetoothPermissions() {
+        val needed = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val needed = mutableListOf<String>()
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
                 needed.add(Manifest.permission.BLUETOOTH_CONNECT)
             }
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
                 needed.add(Manifest.permission.BLUETOOTH_SCAN)
             }
-            if (needed.isNotEmpty()) {
-                ActivityCompat.requestPermissions(this, needed.toTypedArray(), REQUEST_BT_PERMS)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                needed.add(Manifest.permission.POST_NOTIFICATIONS)
             }
+        }
+        if (needed.isNotEmpty()) {
+            ActivityCompat.requestPermissions(this, needed.toTypedArray(), REQUEST_BT_PERMS)
         }
     }
 

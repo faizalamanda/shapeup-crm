@@ -668,6 +668,35 @@ class PrinterBridge(private val activity: MainActivity) {
         activity.openUrlInExternalBrowser(url)
     }
 
+    /**
+     * Mengambil Firebase Cloud Messaging (FCM) Device Token APK untuk push notification.
+     */
+    @JavascriptInterface
+    fun getFcmToken(): String {
+        return activity.getCachedFcmToken()
+    }
+
+    /**
+     * Meminta izin notifikasi Android 13+ (POST_NOTIFICATIONS) dari halaman web.
+     */
+    @JavascriptInterface
+    fun requestNotificationPermission(): Boolean {
+        return activity.requestNotificationPermission()
+    }
+
+    /**
+     * Menampilkan notifikasi native Android langsung dari WebView (ketika event realtime terjadi).
+     */
+    @JavascriptInterface
+    fun showNotification(title: String, body: String, url: String): String {
+        return try {
+            ShapeUpMessagingService.showLocalNotification(activity, title, body, url)
+            "SUCCESS"
+        } catch (e: Exception) {
+            "ERROR: " + (e.message ?: "Gagal menampilkan notifikasi.")
+        }
+    }
+
     private fun closeConnection() {
         try {
             activeOutputStream?.close()
