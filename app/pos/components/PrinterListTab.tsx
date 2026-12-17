@@ -21,6 +21,7 @@ import {
 import { uint8ArrayToBase64 } from '@/lib/pos/imageDither'
 import {
   discoverLocalAgentPrinters,
+  discoverRemoteAgentPrinters,
   hasNativeApkLanBridge,
   hasNativeApkSystemPrintBridge,
   scanApkLanPrinters,
@@ -54,6 +55,20 @@ const OS_PRINTER_PRESETS = [
   { label: 'EPSON LX-310 / LQ-310 (Setengah 5.5")', paperSize: '140mm' as PaperSize },
   { label: 'EPSON TM-U220 (76mm)', paperSize: '76mm' as PaperSize }
 ]
+
+type AgentOsKey = 'linux' | 'windows' | 'macos'
+
+function detectClientPcOs(): AgentOsKey {
+  if (typeof navigator === 'undefined') return 'windows'
+  const ua = (navigator.userAgent || '').toLowerCase()
+  const platform = ((navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform || navigator.platform || '').toLowerCase()
+  if (/mac|darwin/.test(platform) || /mac os x|macintosh/.test(ua)) return 'macos'
+  if (/win/.test(platform) || /windows/.test(ua)) return 'windows'
+  if (!/android/.test(ua) && (/linux|ubuntu|x11/.test(platform) || /linux|ubuntu|debian/.test(ua))) {
+    return 'linux'
+  }
+  return 'windows'
+}
 
 export interface PrinterCategoryOption {
   id: string
@@ -96,11 +111,13 @@ export default function PrinterListTab({
   const platformLabel = useMemo(() => detectDevicePlatformLabel(), [])
   const deviceId = useMemo(() => getOrCreatePrinterDeviceId(), [])
 
-  // Local Print Agent (PC Windows/Mac auto-discovery & silent printing)
+  // Local Print Agent (PC Ubuntu/Linux, Windows, macOS auto-discovery & silent printing)
   const [agentOnline, setAgentOnline] = useState(false)
   const [agentPrinters, setAgentPrinters] = useState<AgentPrinterInfo[]>([])
   const [isCheckingAgent, setIsCheckingAgent] = useState(false)
   const [showAgentGuide, setShowAgentGuide] = useState(false)
+  const [selectedAgentOs, setSelectedAgentOs] = useState<AgentOsKey>('windows')
+  const [copiedCmd, setCopiedCmd] = useState<string | null>(null)
 
   // Add Printer Drawer State (inside Daftar Printer tab)
   const [showAddForm, setShowAddForm] = useState(false)
@@ -122,6 +139,10 @@ export default function PrinterListTab({
   const [isScanningWebBt, setIsScanningWebBt] = useState(false)
   const [apkLanPrinters, setApkLanPrinters] = useState<ApkLanPrinterInfo[]>([])
   const [isScanningApkLan, setIsScanningApkLan] = useState(false)
+  const [manualPcAgentIp, setManualPcAgentIp] = useState('')
+  const [manualPcPrinterName, setManualPcPrinterName] = useState('')
+  const [isCheckingRemoteAgent, setIsCheckingRemoteAgent] = useState(false)
+  const [remoteAgentMsg, setRemoteAgentMsg] = useState<string | null>(null)
   const [osDetectedPrinters, setOsDetectedPrinters] = useState<Array<{ name: string; isDefault?: boolean }>>([])
   const [isAddingBusy, setIsAddingBusy] = useState(false)
   const [addError, setAddError] = useState<string | null>(null)
@@ -131,6 +152,20 @@ export default function PrinterListTab({
   const [testingPrinterId, setTestingPrinterId] = useState<string | null>(null)
   const [expandedKitchenId, setExpandedKitchenId] = useState<string | null>(null)
   const [statusFeedback, setStatusFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null)
+
+  useEffect(() => {
+    setSelectedAgentOs(detectClientPcOs())
+  }, [])
+
+  const handleCopyCommand = useCallback(async (cmd: string) => {
+    try {
+      await navigator.clipboard.writeText(cmd)
+      setCopiedCmd(cmd)
+      setTimeout(() => {
+        setCopiedCmd((prev) => (prev === cmd ? null : prev))
+      }, 1800)
+    } catch {}
+  }, [])
 
   const refreshLocalAgent = useCallback(
     async (showFeedback = false) => {
@@ -261,6 +296,9 @@ export default function PrinterListTab({
     setAddUseAndroidSystemPrint(false)
     setAddLanIp('')
     setAddLanPort('9100')
+    setManualPcAgentIp('')
+    setManualPcPrinterName('')
+    setRemoteAgentMsg(null)
     setSelectedAndroidBt(null)
     setSelectedWebBt(null)
     setAddRoleReceipt(printers.length === 0)
@@ -751,40 +789,195 @@ export default function PrinterListTab({
         </button>
       </div>
 
-      {/* Collapsible PC Local Print Agent Guide */}
-      {!isNativeAndroid && showAgentGuide && (
-        <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900 space-y-2">
-          <div className="font-bold">Hubungkan Printer Komputer Secara Otomatis</div>
-          <p>
-            Agar daftar printer di komputer (USB / WiFi) muncul otomatis dan langsung tercetak tanpa dialog browser,
-            unduh lalu jalankan penghubung printer sekali saja di komputer ini:
-          </p>
-          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-            <a
-              href="/downloads/shapeup-print-agent.mjs"
-              download="shapeup-print-agent.mjs"
-              className="px-2.5 py-1 rounded bg-white border border-amber-300 text-amber-900 text-[11px] font-semibold hover:bg-amber-100"
-            >
-              ⬇ Unduh Penghubung Printer
-            </a>
-            <button
-              type="button"
-              disabled={isCheckingAgent}
-              onClick={() => refreshLocalAgent(true)}
-              className="px-2.5 py-1 rounded bg-amber-800 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
-            >
-              {isCheckingAgent ? 'Memeriksa...' : 'Cek Ulang Koneksi'}
-            </button>
+      {/* Collapsible PC Local Print Agent Guide (OS-aware: Ubuntu/Linux, Windows, macOS) */}
+      {showAgentGuide && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-xs text-amber-950 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-bold text-amber-900">
+              Penghubung Printer Komputer (USB / Sharing WiFi — 100% Silent)
+            </div>
             <button
               type="button"
               onClick={() => setShowAgentGuide(false)}
-              className="px-2.5 py-1 rounded text-[11px] text-amber-800 hover:underline cursor-pointer"
+              className="text-[11px] font-semibold text-amber-800 hover:underline cursor-pointer"
             >
               Tutup
             </button>
           </div>
+
+          <p className="text-[11px] text-amber-900/90">
+            Pilih sistem operasi komputer tempat printer USB/OS terpasang agar daftar printer muncul otomatis dan cetak berjalan tanpa dialog:
+          </p>
+
+          {/* OS Selector Pills */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'linux', label: 'Ubuntu / Linux' },
+                { id: 'windows', label: 'Windows' },
+                { id: 'macos', label: 'macOS' }
+              ] as Array<{ id: AgentOsKey; label: string }>
+            ).map((osOpt) => (
+              <button
+                key={osOpt.id}
+                type="button"
+                onClick={() => setSelectedAgentOs(osOpt.id)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors ${
+                  selectedAgentOs === osOpt.id
+                    ? 'bg-amber-900 text-white border-amber-900'
+                    : 'bg-white text-amber-900 border-amber-300 hover:bg-amber-100'
+                }`}
+              >
+                {osOpt.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Primary OS-Specific Download Button + Core Script Fallback */}
+          <div className="flex flex-wrap items-center gap-2">
+            {selectedAgentOs === 'linux' && (
+              <a
+                href="/downloads/shapeup-print-agent-ubuntu.sh"
+                download="shapeup-print-agent-ubuntu.sh"
+                className="px-3 py-1.5 rounded-lg bg-amber-800 hover:bg-amber-900 text-white text-[11px] font-semibold shadow-2xs"
+              >
+                ⬇ Unduh untuk Ubuntu / Linux (.sh)
+              </a>
+            )}
+            {selectedAgentOs === 'windows' && (
+              <a
+                href="/downloads/shapeup-print-agent-windows.bat"
+                download="shapeup-print-agent-windows.bat"
+                className="px-3 py-1.5 rounded-lg bg-amber-800 hover:bg-amber-900 text-white text-[11px] font-semibold shadow-2xs"
+              >
+                ⬇ Unduh untuk Windows (.bat)
+              </a>
+            )}
+            {selectedAgentOs === 'macos' && (
+              <a
+                href="/downloads/shapeup-print-agent-mac.command"
+                download="shapeup-print-agent-mac.command"
+                className="px-3 py-1.5 rounded-lg bg-amber-800 hover:bg-amber-900 text-white text-[11px] font-semibold shadow-2xs"
+              >
+                ⬇ Unduh untuk macOS (.command)
+              </a>
+            )}
+            <a
+              href="/downloads/shapeup-print-agent.mjs"
+              download="shapeup-print-agent.mjs"
+              className="px-2.5 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 text-[11px] font-semibold hover:bg-amber-100"
+            >
+              ⬇ File Inti (.mjs lintas OS)
+            </a>
+            {!isNativeAndroid && (
+              <button
+                type="button"
+                disabled={isCheckingAgent}
+                onClick={() => refreshLocalAgent(true)}
+                className="px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {isCheckingAgent ? 'Memeriksa...' : 'Cek Ulang Koneksi'}
+              </button>
+            )}
+          </div>
+
+          {/* OS-Specific Usage Guide + 1-Click Copy Commands */}
+          {selectedAgentOs === 'linux' && (
+            <div className="bg-white/90 border border-amber-200 rounded-lg p-2.5 space-y-2 text-[11px] text-slate-800">
+              <div className="font-bold text-amber-950">Cara Pakai di Ubuntu / Linux:</div>
+              <ol className="list-decimal pl-4 space-y-1.5">
+                <li>
+                  Pastikan printer USB/LAN sudah terpasang di <strong>Settings → Printers</strong> dan <strong>Node.js</strong> sudah terinstall.
+                </li>
+                <li>
+                  Buka Terminal di folder <code>Downloads</code> lalu jalankan:
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <code className="flex-1 bg-slate-900 text-emerald-300 px-2 py-1 rounded font-mono text-[10px] overflow-x-auto">
+                      chmod +x shapeup-print-agent-ubuntu.sh &amp;&amp; ./shapeup-print-agent-ubuntu.sh
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyCommand('chmod +x shapeup-print-agent-ubuntu.sh && ./shapeup-print-agent-ubuntu.sh')
+                      }
+                      className="px-2 py-1 rounded bg-slate-200 hover:bg-slate-300 text-slate-800 text-[10px] font-semibold shrink-0 cursor-pointer"
+                    >
+                      {copiedCmd === 'chmod +x shapeup-print-agent-ubuntu.sh && ./shapeup-print-agent-ubuntu.sh'
+                        ? 'Tersalin!'
+                        : 'Salin'}
+                    </button>
+                  </div>
+                </li>
+                <li>
+                  Jika Tablet/HP APK ingin mencetak lewat WiFi dan Firewall Ubuntu (UFW) aktif, izinkan port <code>19191</code>:
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <code className="flex-1 bg-slate-900 text-emerald-300 px-2 py-1 rounded font-mono text-[10px] overflow-x-auto">
+                      sudo ufw allow 19191/tcp
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyCommand('sudo ufw allow 19191/tcp')}
+                      className="px-2 py-1 rounded bg-slate-200 hover:bg-slate-300 text-slate-800 text-[10px] font-semibold shrink-0 cursor-pointer"
+                    >
+                      {copiedCmd === 'sudo ufw allow 19191/tcp' ? 'Tersalin!' : 'Salin'}
+                    </button>
+                  </div>
+                </li>
+              </ol>
+            </div>
+          )}
+
+          {selectedAgentOs === 'windows' && (
+            <div className="bg-white/90 border border-amber-200 rounded-lg p-2.5 space-y-1.5 text-[11px] text-slate-800">
+              <div className="font-bold text-amber-950">Cara Pakai di Windows:</div>
+              <ol className="list-decimal pl-4 space-y-1">
+                <li>
+                  Pastikan <strong>Node.js LTS</strong> sudah terinstall di PC Windows.
+                </li>
+                <li>
+                  Klik ganda file <code>shapeup-print-agent-windows.bat</code> yang sudah diunduh (jika muncul Windows Firewall, klik <strong>Allow access</strong> agar Tablet/HP APK bisa konek via WiFi).
+                </li>
+                <li>
+                  Catat alamat IP WiFi yang tampil di jendela terminal (mis. <code>http://192.168.1.10:19191</code>) bila ingin dipakai dari Tablet/HP APK.
+                </li>
+              </ol>
+            </div>
+          )}
+
+          {selectedAgentOs === 'macos' && (
+            <div className="bg-white/90 border border-amber-200 rounded-lg p-2.5 space-y-2 text-[11px] text-slate-800">
+              <div className="font-bold text-amber-950">Cara Pakai di macOS:</div>
+              <ol className="list-decimal pl-4 space-y-1.5">
+                <li>
+                  Pastikan printer sudah terpasang di <strong>System Settings → Printers &amp; Scanners</strong> dan <strong>Node.js</strong> sudah terinstall.
+                </li>
+                <li>
+                  Buka Terminal di folder <code>Downloads</code> lalu jalankan:
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <code className="flex-1 bg-slate-900 text-emerald-300 px-2 py-1 rounded font-mono text-[10px] overflow-x-auto">
+                      chmod +x shapeup-print-agent-mac.command &amp;&amp; ./shapeup-print-agent-mac.command
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyCommand('chmod +x shapeup-print-agent-mac.command && ./shapeup-print-agent-mac.command')
+                      }
+                      className="px-2 py-1 rounded bg-slate-200 hover:bg-slate-300 text-slate-800 text-[10px] font-semibold shrink-0 cursor-pointer"
+                    >
+                      {copiedCmd === 'chmod +x shapeup-print-agent-mac.command && ./shapeup-print-agent-mac.command'
+                        ? 'Tersalin!'
+                        : 'Salin'}
+                    </button>
+                  </div>
+                </li>
+              </ol>
+            </div>
+          )}
+
           <p className="text-[11px] text-amber-800/90">
-            Tanpa penghubung pun, Anda tetap bisa langsung menambahkan printer di bawah dan mencetak lewat dialog browser.
+            {isNativeAndroid
+              ? 'Setelah Print Agent aktif di PC (Ubuntu / Windows / Mac), kembali ke Tablet/HP ini lalu ketuk "Pindai Printer WiFi/LAN" di menu WiFi / LAN / PC Sharing.'
+              : 'Tanpa penghubung pun, Anda tetap bisa langsung menambahkan printer di bawah dan mencetak lewat dialog browser.'}
           </p>
         </div>
       )}
@@ -813,9 +1006,9 @@ export default function PrinterListTab({
             {(
               (isNativeAndroid
                 ? [
-                    { id: 'bluetooth', label: 'Bluetooth', desc: 'Printer thermal portable' },
-                    { id: 'lan', label: 'WiFi / LAN / PC Sharing', desc: 'Thermal LAN 9100 & PC WiFi' },
-                    { id: 'system', label: 'Printer Sistem / Sharing', desc: 'Mopria / IPP seperti Chrome' }
+                    { id: 'bluetooth', label: 'Bluetooth', desc: 'Thermal portable • 100% Silent' },
+                    { id: 'lan', label: 'WiFi / LAN / PC Sharing', desc: 'Thermal LAN 9100 & PC WiFi • 100% Silent' },
+                    { id: 'system', label: 'Printer Sistem / Sharing', desc: 'Mopria / IPP • Muncul dialog Android' }
                   ]
                 : [
                     { id: 'system', label: 'Kabel USB / Komputer', desc: agentOnline ? `${agentPrinters.length} printer tersedia` : 'Printer terpasang di PC' },
@@ -1083,6 +1276,123 @@ export default function PrinterListTab({
                           Ketuk <strong>Pindai Printer WiFi/LAN</strong> untuk mendeteksi printer LAN (9100), mDNS, &amp; Printer Sharing PC (<code>shapeup-print-agent.mjs</code>), atau masukkan IP &amp; Port <code>9100</code> di bawah.
                         </p>
                       )}
+
+                      {/* Direct PC Agent IP Lookup (if auto-scan is blocked by router AP isolation) */}
+                      <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-slate-700">
+                            Atau ambil printer dari IP PC Print Agent (Silent):
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setShowAgentGuide((v) => !v)}
+                            className="text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer"
+                          >
+                            {showAgentGuide ? 'Tutup Panduan PC' : 'Panduan PC (Ubuntu / Win / Mac)'}
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={manualPcAgentIp}
+                            onChange={(e) => {
+                              setManualPcAgentIp(e.target.value)
+                              setRemoteAgentMsg(null)
+                            }}
+                            placeholder="IP PC Print Agent (mis. 192.168.1.10)"
+                            className="flex-1 min-w-0 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg font-mono"
+                          />
+                          <button
+                            type="button"
+                            disabled={isCheckingRemoteAgent || !manualPcAgentIp.trim()}
+                            onClick={async () => {
+                              setIsCheckingRemoteAgent(true)
+                              setRemoteAgentMsg(null)
+                              try {
+                                const res = await discoverRemoteAgentPrinters(manualPcAgentIp)
+                                if (res.ok && res.printers.length > 0) {
+                                  setApkLanPrinters((prev) => {
+                                    const seen = new Set(
+                                      prev.map((x) => `${x.kind || 'lan'}|${x.agentUrl || x.ip}|${x.name || ''}`)
+                                    )
+                                    const merged = [...prev]
+                                    for (const np of res.printers) {
+                                      const k = `${np.kind || 'lan'}|${np.agentUrl || np.ip}|${np.name || ''}`
+                                      if (!seen.has(k)) {
+                                        seen.add(k)
+                                        merged.unshift(np)
+                                      }
+                                    }
+                                    return merged
+                                  })
+                                  setRemoteAgentMsg(`✓ Ditemukan ${res.printers.length} printer di ${res.agentUrl}`)
+                                } else {
+                                  setRemoteAgentMsg(
+                                    (res.error || 'Tidak ada printer yang ditemukan di PC tersebut.') +
+                                      ' Jika Cari PC terblokir WebView, isi Nama Printer di bawah lalu klik Pakai Manual.'
+                                  )
+                                }
+                              } finally {
+                                setIsCheckingRemoteAgent(false)
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50 shrink-0"
+                          >
+                            {isCheckingRemoteAgent ? 'Mencari...' : 'Cari PC'}
+                          </button>
+                        </div>
+
+                        {/* Fallback Manual Nama Printer PC (kebal Mixed Content WebView HTTPS -> HTTP) */}
+                        {manualPcAgentIp.trim() && (
+                          <div className="flex items-center gap-2 pt-1">
+                            <input
+                              type="text"
+                              value={manualPcPrinterName}
+                              onChange={(e) => setManualPcPrinterName(e.target.value)}
+                              placeholder="Nama Printer di PC (mis. EPSON_TM_T82)"
+                              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                            />
+                            <button
+                              type="button"
+                              disabled={!manualPcPrinterName.trim()}
+                              onClick={() => {
+                                const rawIp = manualPcAgentIp.trim().replace(/\/+$/, '')
+                                const rawUrl = /^https?:\/\//i.test(rawIp) ? rawIp : `http://${rawIp}`
+                                try {
+                                  const parsed = new URL(rawUrl)
+                                  if (!parsed.port) parsed.port = '19191'
+                                  const normalizedAgentUrl = parsed.origin
+                                  const pName = manualPcPrinterName.trim()
+                                  setAddAgentUrl(normalizedAgentUrl)
+                                  setAddAgentPrinterName(pName)
+                                  setAddLanIp(parsed.hostname)
+                                  setAddLanPort('19191')
+                                  setAddUseAndroidSystemPrint(false)
+                                  if (!addName.trim()) setAddName(pName)
+                                  setRemoteAgentMsg(
+                                    `✓ Siap cetak silent langsung via APK ke ${normalizedAgentUrl} (${pName})`
+                                  )
+                                } catch {
+                                  setRemoteAgentMsg('Format IP PC tidak valid (contoh: 192.168.1.10).')
+                                }
+                              }}
+                              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-900 text-white cursor-pointer disabled:opacity-50 shrink-0"
+                            >
+                              Pakai Manual
+                            </button>
+                          </div>
+                        )}
+
+                        {remoteAgentMsg && (
+                          <p
+                            className={`text-[11px] font-medium ${
+                              remoteAgentMsg.startsWith('✓') ? 'text-emerald-700' : 'text-rose-600'
+                            }`}
+                          >
+                            {remoteAgentMsg}
+                          </p>
+                        )}
+                      </div>
                     </>
                   ) : (
                     <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2">
@@ -1438,6 +1748,16 @@ export default function PrinterListTab({
                     <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
                       {dims.displayLabel}
                     </span>
+                    {printer.useAndroidSystemPrint ||
+                    (isNativeAndroid && printer.connectionType === 'system' && !printer.agentUrl) ? (
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                        Dialog Android
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        Silent
+                      </span>
+                    )}
                     {printer.roles.receipt && (
                       <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-600 text-white">
                         Struk Kasir

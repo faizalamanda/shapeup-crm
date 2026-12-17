@@ -95,7 +95,8 @@ export async function scanApkLanPrinters(): Promise<ApkLanPrinterInfo[]> {
     if (!raw) return []
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
-    return parsed
+
+    const mapped: ApkLanPrinterInfo[] = parsed
       .filter((item) => item && typeof item.ip === 'string' && item.ip.trim())
       .map((item) => ({
         ip: String(item.ip).trim(),
@@ -107,6 +108,41 @@ export async function scanApkLanPrinters(): Promise<ApkLanPrinterInfo[]> {
             : undefined,
         agentUrl: item.agentUrl ? String(item.agentUrl).trim() : undefined
       }))
+
+    // Merge duplicate IP entries where both silent LAN (9100) and mdns-ipp exist:
+    // keep kind='lan' (port 9100) with the friendly name from mdns-ipp so silent printing wins.
+    const lanByIp = new Map<string, ApkLanPrinterInfo>()
+    const mdnsNamesByIp = new Map<string, string>()
+
+    for (const item of mapped) {
+      if (item.kind === 'mdns-ipp' && item.name && !mdnsNamesByIp.has(item.ip)) {
+        mdnsNamesByIp.set(item.ip, item.name)
+      }
+      if ((item.kind === 'lan' || !item.kind) && !lanByIp.has(item.ip)) {
+        lanByIp.set(item.ip, item)
+      }
+    }
+
+    const result: ApkLanPrinterInfo[] = []
+    const emittedLanIps = new Set<string>()
+    for (const item of mapped) {
+      if (item.kind === 'mdns-ipp' && lanByIp.has(item.ip)) {
+        continue
+      }
+      if (item.kind === 'lan' || !item.kind) {
+        if (emittedLanIps.has(item.ip)) continue
+        emittedLanIps.add(item.ip)
+        result.push({
+          ...item,
+          kind: 'lan',
+          port: 9100,
+          name: item.name || mdnsNamesByIp.get(item.ip)
+        })
+      } else {
+        result.push(item)
+      }
+    }
+    return result
   } catch {
     return []
   }
@@ -149,6 +185,72 @@ export async function discoverLocalAgentPrinters(): Promise<AgentDiscoveryResult
     }
   } catch {
     return { connected: false, printers: [] }
+  }
+}
+
+/**
+ * Fetches installed/shared OS printers from a remote ShapeUp PC Print Agent on the same WiFi/LAN.
+ */
+export async function discoverRemoteAgentPrinters(pcIpOrUrl: string): Promise<{
+  ok: boolean
+  printers: ApkLanPrinterInfo[]
+  agentUrl: string
+  error?: string
+}> {
+  const raw = pcIpOrUrl.trim().replace(/\/+$/, '')
+  if (!raw) {
+    return { ok: false, printers: [], agentUrl: '', error: 'Masukkan alamat IP PC terlebih dahulu.' }
+  }
+
+  let agentUrl = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`
+  try {
+    const parsedUrl = new URL(agentUrl)
+    if (!parsedUrl.port) {
+      parsedUrl.port = '19191'
+    }
+    agentUrl = parsedUrl.origin
+    const hostIp = parsedUrl.hostname
+
+    const res = await fetchWithTimeout(`${agentUrl}/printers`, { method: 'GET' }, 2200)
+    if (!res.ok) {
+      return {
+        ok: false,
+        printers: [],
+        agentUrl,
+        error: `PC Print Agent merespons HTTP ${res.status}.`
+      }
+    }
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean
+      printers?: AgentPrinterInfo[]
+    } | null
+    if (!data?.ok || !Array.isArray(data.printers)) {
+      return {
+        ok: false,
+        printers: [],
+        agentUrl,
+        error: 'Respons dari PC Print Agent tidak valid.'
+      }
+    }
+
+    const printers: ApkLanPrinterInfo[] = data.printers
+      .filter((p) => p && typeof p.name === 'string' && p.name.trim())
+      .map((p) => ({
+        ip: hostIp,
+        port: Number(parsedUrl.port) || 19191,
+        name: p.name.trim(),
+        kind: 'pc-agent' as const,
+        agentUrl
+      }))
+
+    return { ok: true, printers, agentUrl }
+  } catch {
+    return {
+      ok: false,
+      printers: [],
+      agentUrl,
+      error: `Tidak dapat menghubungi ${agentUrl}. Pastikan shapeup-print-agent.mjs berjalan di PC dan Firewall mengizinkan port 19191.`
+    }
   }
 }
 
