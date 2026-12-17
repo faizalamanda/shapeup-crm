@@ -109,12 +109,16 @@ export async function scanApkLanPrinters(): Promise<ApkLanPrinterInfo[]> {
         agentUrl: item.agentUrl ? String(item.agentUrl).trim() : undefined
       }))
 
-    // Merge duplicate IP entries where both silent LAN (9100) and mdns-ipp exist:
-    // keep kind='lan' (port 9100) with the friendly name from mdns-ipp so silent printing wins.
+    // Merge duplicate IP entries where both silent LAN (9100) or PC Agent (19191) and mdns-ipp exist:
+    // keep silent transports ('pc-agent' and 'lan' port 9100) and suppress duplicate mdns-ipp on the same IP.
     const lanByIp = new Map<string, ApkLanPrinterInfo>()
+    const pcAgentIps = new Set<string>()
     const mdnsNamesByIp = new Map<string, string>()
 
     for (const item of mapped) {
+      if (item.kind === 'pc-agent' && item.agentUrl) {
+        pcAgentIps.add(item.ip)
+      }
       if (item.kind === 'mdns-ipp' && item.name && !mdnsNamesByIp.has(item.ip)) {
         mdnsNamesByIp.set(item.ip, item.name)
       }
@@ -126,7 +130,7 @@ export async function scanApkLanPrinters(): Promise<ApkLanPrinterInfo[]> {
     const result: ApkLanPrinterInfo[] = []
     const emittedLanIps = new Set<string>()
     for (const item of mapped) {
-      if (item.kind === 'mdns-ipp' && lanByIp.has(item.ip)) {
+      if (item.kind === 'mdns-ipp' && (lanByIp.has(item.ip) || pcAgentIps.has(item.ip))) {
         continue
       }
       if (item.kind === 'lan' || !item.kind) {
@@ -142,6 +146,9 @@ export async function scanApkLanPrinters(): Promise<ApkLanPrinterInfo[]> {
         result.push(item)
       }
     }
+
+    const kindOrder = (k?: ApkLanPrinterInfo['kind']) => (k === 'pc-agent' ? 0 : k === 'lan' || !k ? 1 : 2)
+    result.sort((a, b) => kindOrder(a.kind) - kindOrder(b.kind))
     return result
   } catch {
     return []
