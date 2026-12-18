@@ -32,3 +32,22 @@
   - Selesai pelunasan otomatis membuka `ReceiptPreviewModal` dalam mode **`Bukti Pelunasan (Ringkas)`** (tanpa daftar item) dengan switcher 1-klik (`receiptModeToggle`) ke **`Nota Lengkap (Dengan Item)`**.
   - Piutang nota lain diambil via `/api/pos/customer-receivables` (otomatis mengecualikan Walk-in/Guest) dengan guard `isUuid()` untuk keamanan nota offline (`offline-...`), lalu dicetak pada blok `INFO PIUTANG PELANGGAN` (maksimal 5 `#order_number` + `+N nota lainnya` + `TOTAL SISA PIUTANG`).
 
+---
+
+## 3. Penarikan Piutang Tanpa Batas 100 Baris & Pencarian Server-Side (`Zero Silent Truncation`)
+
+### Akar Masalah
+1. `OrderHistoryModal.tsx` sebelumnya hanya mengeksekusi 1 query `.eq('source_platform', 'POS').order('created_at', { ascending: false }).limit(100)`, sementara `GET /api/pos/shifts?mode=shift_details` menarik seluruh order milik `shift_id` tanpa batas 100 baris dan tanpa filter `source_platform = 'POS'`.
+2. Akibatnya, nota piutang/cicilan dari shift sebelumnya yang posisinya sudah tergeser ke urutan `> 100` tidak ikut ter-fetch, sehingga muncul di Shift tetapi **hilang** dari tab `Belum Lunas` maupun hasil pencarian di Layanan Nota POS.
+
+### Solusi yang Diterapkan (`OrderHistoryModal.tsx`)
+1. **Parallel Fetch + Unbounded Active Receivables:**
+   - Menjalankan `Promise.all` antara 100 order terbaru dan seluruh order belum lunas aktif menggunakan `fetchAllSupabaseRows()` (`lib/chunkedQueryHelper.ts`) dengan tie-breaker `.order('id', { ascending: true })`.
+   - Cakupan diselaraskan dengan Shift: `.or('source_platform.eq.POS,shift_id.not.is.null')`.
+   - Filter piutang menggunakan `.neq('status', 'cancelled').or('payment_status.in.(unpaid,partial),payment_status.is.null')` agar baris dengan `payment_status IS NULL` tetap tertangkap (menghindari jebakan `NULL != 'paid'` di SQL).
+2. **Debounced Server-Side Search Fallback (300ms):**
+   - Jika kasir mengetik minimal 2 karakter, pencarian ikut menembak `customers` (`name`/`phone`) dan `orders` (`order_number`, `printed_order_number`, `reconciled_from_number`) dengan sanitasi karakter `,` dan `()` sebelum digabungkan ke hasil lokal.
+3. **SWR Cache Hydration & Multi-Tenant Refund:**
+   - Menghidrasi langsung dari `readOrderHistoryCache(businessId)` saat modal dibuka (`0ms`) sebelum refresh background, serta menyertakan `business_id` dan header `x-business-id` pada `handleRefund`.
+   - Select kolom dan pemetaan disatukan ke `POS_ORDER_SELECT` dan `mapServerOrderRow()`.
+

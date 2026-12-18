@@ -145,16 +145,25 @@ function applyCustomerFilters(query: any, search: string, rules: FilterRule[], p
         const selectedTags = value.split(',').map(s => s.trim()).filter(Boolean)
         if (selectedTags.length > 0) {
           if (operator === 'is_all') {
-            query = query.contains('tags', selectedTags)
+            query = query.contains('tags', JSON.stringify(selectedTags))
           } else if (operator === 'is_not') {
             for (const t of selectedTags) {
               query = query.not('tags', 'cs', JSON.stringify([t]))
             }
           } else {
             if (selectedTags.length === 1) {
-              query = query.contains('tags', [selectedTags[0]])
+              query = query.contains('tags', JSON.stringify([selectedTags[0]]))
             } else {
-              query = query.or(selectedTags.map(t => `tags.cs.${JSON.stringify(JSON.stringify([t]))}`).join(','))
+              query = query.or(
+                selectedTags
+                  .map(t => {
+                    const json = JSON.stringify([t])
+                    return /[,()]/.test(json)
+                      ? `tags.cs."${json.replace(/"/g, '\\"')}"`
+                      : `tags.cs.${json}`
+                  })
+                  .join(',')
+              )
             }
           }
         }

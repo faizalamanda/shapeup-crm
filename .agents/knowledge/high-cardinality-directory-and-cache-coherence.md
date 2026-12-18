@@ -56,9 +56,13 @@ Mengadopsi konsep koherensi cache prosesor (Invalidation & Write-Update Broadcas
    - `resolveOrCreateCustomer()`: Fungsi tunggal pembuatan/resolusi pelanggan lintas endpoint (`/api/customers`, `/api/pos/customer`, `/api/orders/invoices`, `/api/orders/manual`).
 3. **`lib/customerDirectoryStore.ts`:**
    - `useCustomerDirectory()`: Hook React reaktif dengan L1 RAM + L2 `sessionStorage` SWR + *Server Search Fallback*.
-   - `notifyCustomerDirectoryUpdate()`: Pemancar perubahan instan lintas komponen & tab browser.
+   - `notifyCustomerDirectoryUpdate()`: Pemancar perubahan instan lintas komponen & tab browser, sekaligus membersihkan cache analitik `su_customers_v2_`, `su_customers_v3_`, dan `su_cust_dir_v1_`.
 4. **`components/CustomerSelectCombobox.tsx` & `components/ProductSelectCombobox.tsx`:**
    - Keduanya dilengkapi *DOM Windowing* (`MAX_VISIBLE_ITEMS = 50`), *null-safe filtering*, dan *hybrid search*.
 5. **`app/api/business/route.ts` (`PATCH`) & `components/UserContext.tsx` (`handleSwitchBusiness`):**
    - Menjamin saat pengguna berpindah bisnis di sidebar, `invalidateProfileCache(user.id)` langsung dieksekusi di server sehingga tidak ada *stale business context*.
+6. **`app/customers/page.tsx`, `FilterBar.tsx`, `app/api/customers/metadata/route.ts`, & `customer_metrics.tags`:**
+   - Filter label pelanggan (`tags` JSONB) dieksekusi langsung di `customer_metrics` dengan GIN index (`idx_customers_metadata_tags_gin`) dan `.contains('tags', JSON.stringify(...))` (wajib string JSON agar `postgrest-js` tidak mengirim `cs.{...}` yang gagal di kolom `jsonb`).
+   - Daftar label unik diambil via RPC `get_customer_tags_summary(p_business_id)` (aman $> 1.000$ baris & memiliki guard `auth.uid()`), serta `POST /api/customers/metadata` diselaraskan ke `getApiContext({ req, requestedBusinessId })`.
+
 

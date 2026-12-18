@@ -151,3 +151,16 @@ Penambahan kolom baru (seperti `price_tiers`, `min_stock_alert`, `external_id`) 
    - `usePosCatalog` melakukan revalidasi otomatis saat `visibilitychange` (`visible`), `focus`, `online` (jika usia `>= 60 detik`), serta polling aktif tiap 3 menit ketika tab terlihat & online, ditambah tombol sinkron manual `🔄` yang selalu tersedia di bilah pencarian POS.
 
 
+---
+
+## 7. Filter Label Pelanggan (`customer_metrics.tags` JSONB) & Koherensi Cache `su_customers_v3_`
+
+1. **Filter Langsung di Database (`@>` / `cs`), Dilarang `.in('customer_id', ids)`:**
+   - View `public.customer_metrics` mengekspos kolom `tags` (`jsonb` array dari `c.metadata->'tags'`), didukung GIN index `idx_customers_metadata_tags_gin`.
+   - Penambahan kolom pada `customer_metrics` wajib memakai `CREATE OR REPLACE VIEW ... WITH (security_invoker = true)` di akhir daftar kolom (tanpa `DROP VIEW ... CASCADE`).
+   - **Aturan Serialisasi `postgrest-js` untuk Kolom `jsonb`:** `.contains('tags', ['VIP'])` dengan array JS akan diserialisasi oleh `@supabase/postgrest-js` menjadi sintaks PostgreSQL `text[]` (`cs.{VIP}`) yang memicu error `invalid input syntax for type json`. **WAJIB** kirim string JSON: `.contains('tags', JSON.stringify(['VIP']))` (untuk `.or(...)`, gunakan `tags.cs.["TAG"]` dan quote hanya jika label mengandung `,`, `(`, atau `)`).
+2. **Daftar Label Unik Skala Besar (`get_customer_tags_summary`):**
+   - Karena `lib/customerDirectoryStore.ts` memangkas `metadata` di L2 `sessionStorage` saat pelanggan $> 500$ baris, daftar label unik & jumlah pelanggannya wajib diambil dari RPC `get_customer_tags_summary(p_business_id)` (dengan guard `auth.uid()` di `SECURITY DEFINER`), bukan dari L2 cache klien.
+3. **Koherensi Cache Analitik & Metadata API:**
+   - `clearAnalyticsCache()` di `lib/customerDirectoryStore.ts` wajib menghapus `su_customers_v2_`, **`su_customers_v3_`**, dan `su_cust_dir_v1_`.
+   - `POST /api/customers/metadata` wajib memakai `getApiContext({ req, requestedBusinessId })` agar tidak mengalami *business drift* saat berpindah unit bisnis.

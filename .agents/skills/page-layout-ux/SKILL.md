@@ -74,3 +74,12 @@ Karena `<main>` di `app/layout.tsx` telah membungkus seluruh halaman dengan `pad
    - **Tooltip Hover Grafik (`absolute`):** Dilarang merender tooltip hover secara *inline* di dalam baris legenda karena mengubah tinggi baris dan membuat grafik naik-turun saat disorot. Gunakan tooltip mengambang `absolute top-4 right-5 pointer-events-none` dengan tinggi legenda tetap (`min-h-[24px]`).
    - **Tinggi Area Plot Grafik & Skala Sumbu Y:** Pada grid `items-stretch` (`lg:col-span-8` vs `lg:col-span-4`), area plot grafik **wajib** menggunakan `flex-1 min-h-[260px]` (bukan tinggi kaku seperti `h-[220px]`). Untuk perhitungan batas atas sumbu Y 4-interval, gunakan tangga pembulatan rapat `[1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]` dengan *headroom* `1.08×` (dilarang loncatan kasar seperti `2.5 → 5` yang membuat nilai puncak ~98 melompat ke skala 200) agar grafik selalu mengisi 80–90% tinggi area plot secara proporsional.
 
+---
+
+## Pengingat Wajib Optimasi Warm/Cold Saat Memperbaiki Layout
+
+Setiap kali memodifikasi root layout (`app/layout.tsx`) atau memperbaiki layout halaman fitur/dashboard, **WAJIB** memeriksa dan menerapkan pencegahan kondisi *cold*:
+1. **Preconnect ke Origin Supabase/API di `app/layout.tsx`:** Pastikan `<link rel="preconnect" href={process.env.NEXT_PUBLIC_SUPABASE_URL} crossOrigin="" />` (dan `dns-prefetch`) terpasang agar browser melakukan DNS + TCP + TLS handshake lebih awal sebelum user membuka menu atau modal.
+2. **SWR & Cache Lokal L1/L2 (`0ms` Persepsi):** Halaman dan modal daftar wajib menghidrasi cache `sessionStorage` / `localStorage` terlebih dahulu lalu menyegarkan data di latar belakang (*Stale-While-Revalidate*), serta melakukan *idle prefetch* untuk data kritis yang sering dibuka kasir/pengguna.
+3. **Konsistensi Infrastruktur Serverless:** Pertahankan `preferredRegion = 'sin1'` pada API route kritis (sejajar dengan region database) dan hindari pemblokiran render oleh `loadProfile()` sebelum fetch data utama berjalan.
+
