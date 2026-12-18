@@ -1,8 +1,9 @@
 "use client"
 
-import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { FullScreenModal } from '@/components/ui/FullScreenModal'
 import { supabase } from '@/lib/supabase'
+import { fetchAllSupabaseRows } from '@/lib/chunkedQueryHelper'
 import { formatDisplayDate, DEFAULT_TIMEZONE } from '@/lib/timeUtils'
 import { extractPosOrderNumberAudit, matchesPosOrderNumberSearch } from '@/lib/pos/orderNumberHelper'
 import {
@@ -15,6 +16,54 @@ import {
 
 const ORDER_HISTORY_CACHE_PREFIX = 'su_pos_order_history_'
 const LEGACY_OF_NUMBER_RE = /^POS-\d{6,8}-OF[A-Z0-9]+-\d+$/i
+const POS_ORDER_SELECT = `
+  id, 
+  business_id,
+  customer_id,
+  order_number, 
+  order_date,
+  created_at, 
+  grand_total, 
+  amount_paid,
+  returned_total,
+  exchanged_in_total,
+  discount_amount,
+  payment_status,
+  return_status,
+  total_qty, 
+  status, 
+  payment_method,
+  items_json,
+  raw_source_data,
+  customer:customers(name, phone)
+`
+
+function mapServerOrderRow(o: any, businessId: string): POSOrderHistoryItem {
+  const grandTotal = Number(o.grand_total) || 0
+  const isCompleted = o.status === 'completed'
+  const amountPaid = Number(o.amount_paid ?? (isCompleted ? grandTotal : 0))
+  const pStatus: 'paid' | 'partial' | 'unpaid' =
+    o.payment_status || (amountPaid >= grandTotal - 0.01 ? 'paid' : amountPaid > 0 ? 'partial' : 'unpaid')
+
+  return {
+    id: o.id,
+    business_id: o.business_id || businessId,
+    customer_id: o.customer_id || null,
+    order_number: o.order_number,
+    created_at: o.created_at,
+    order_date: o.order_date,
+    grand_total: grandTotal,
+    amount_paid: amountPaid,
+    payment_status: pStatus,
+    return_status: o.return_status || null,
+    total_qty: Number(o.total_qty) || 0,
+    status: o.status,
+    payment_method: o.payment_method || 'Cash',
+    items_json: o.items_json,
+    raw_source_data: o.raw_source_data,
+    customer: Array.isArray(o.customer) ? o.customer[0] : o.customer
+  }
+}
 
 function readOrderHistoryCache(businessId: string): POSOrderHistoryItem[] {
   if (typeof window === 'undefined' || !businessId) return []
@@ -150,6 +199,8 @@ export default function OrderHistoryModal({
   onRefundCompleted
 }: OrderHistoryModalProps) {
   const [orders, setOrders] = useState<POSOrderHistoryItem[]>([])
+  const [serverSearchOrders, setServerSearchOrders] = useState<POSOrderHistoryItem[]>([])
+  const [searchingServer, setSearchingServer] = useState(false)
   const [loading, setLoading] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [tabFilter, setTabFilter] = useState<'all' | 'unpaid' | 'paid' | 'replaced'>('all')
@@ -157,6 +208,7 @@ export default function OrderHistoryModal({
   const [isOfflineFallbackView, setIsOfflineFallbackView] = useState(false)
   const [syncingOffline, setSyncingOffline] = useState(false)
   const [cancellingAttemptId, setCancellingAttemptId] = useState<string | null>(null)
+  const searchRequestSeqRef = useRef(0)
 
   const fetchOrders = useCallback(async (silent = false) => {
     if (!businessId) return
@@ -169,63 +221,44 @@ export default function OrderHistoryModal({
         throw new Error('Browser offline')
       }
 
-      const { data, error } = await supabase
-        .from('orders')
-        .select(`
-          id, 
-          business_id,
-          customer_id,
-          order_number, 
-          order_date,
-          created_at, 
-          grand_total, 
-          amount_paid,
-          returned_total,
-          exchanged_in_total,
-          discount_amount,
-          payment_status,
-          return_status,
-          total_qty, 
-          status, 
-          payment_method,
-          items_json,
-          raw_source_data,
-          customer:customers(name, phone)
-        `)
-        .eq('business_id', businessId)
-        .eq('source_platform', 'POS')
-        .order('created_at', { ascending: false })
-        .limit(100)
+      // 1. Parallel fetch: 100 latest POS/shift orders + ALL active unpaid/partial orders (bypass 100 & 1000 row limits)
+      const [recentRes, unpaidRows] = await Promise.all([
+        supabase
+          .from('orders')
+          .select(POS_ORDER_SELECT)
+          .eq('business_id', businessId)
+          .or('source_platform.eq.POS,shift_id.not.is.null')
+          .order('created_at', { ascending: false })
+          .limit(100),
+        fetchAllSupabaseRows((from, to) =>
+          supabase
+            .from('orders')
+            .select(POS_ORDER_SELECT)
+            .eq('business_id', businessId)
+            .or('source_platform.eq.POS,shift_id.not.is.null')
+            .neq('status', 'cancelled')
+            .or('payment_status.in.(unpaid,partial),payment_status.is.null')
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: true })
+            .range(from, to)
+        )
+      ])
 
-      if (error) throw error
+      if (recentRes.error) throw recentRes.error
 
-      serverOrders = (data || []).map((o: any) => {
-        const grandTotal = Number(o.grand_total) || 0
-        const isCompleted = o.status === 'completed'
-        const amountPaid = Number(o.amount_paid ?? (isCompleted ? grandTotal : 0))
-        const pStatus: 'paid' | 'partial' | 'unpaid' = 
-          o.payment_status || (amountPaid >= grandTotal - 0.01 ? 'paid' : (amountPaid > 0 ? 'partial' : 'unpaid'))
-
-        return {
-          id: o.id,
-          business_id: o.business_id || businessId,
-          customer_id: o.customer_id || null,
-          order_number: o.order_number,
-          created_at: o.created_at,
-          order_date: o.order_date,
-          grand_total: grandTotal,
-          amount_paid: amountPaid,
-          payment_status: pStatus,
-          return_status: o.return_status || null,
-          total_qty: Number(o.total_qty) || 0,
-          status: o.status,
-          payment_method: o.payment_method || 'Cash',
-          items_json: o.items_json,
-          raw_source_data: o.raw_source_data,
-          customer: Array.isArray(o.customer) ? o.customer[0] : o.customer
+      const mergedServerMap = new Map<string, POSOrderHistoryItem>()
+      for (const row of recentRes.data || []) {
+        const mapped = mapServerOrderRow(row, businessId)
+        mergedServerMap.set(mapped.id, mapped)
+      }
+      for (const row of unpaidRows || []) {
+        if (!mergedServerMap.has(row.id)) {
+          const mapped = mapServerOrderRow(row, businessId)
+          mergedServerMap.set(mapped.id, mapped)
         }
-      })
+      }
 
+      serverOrders = Array.from(mergedServerMap.values())
       writeOrderHistoryCache(businessId, serverOrders)
     } catch (err: any) {
       console.warn('Error fetching POS orders, falling back to local cache:', err?.message || err)
@@ -303,13 +336,85 @@ export default function OrderHistoryModal({
 
   useEffect(() => {
     if (isOpen && businessId) {
-      void fetchOrders()
+      const cached = readOrderHistoryCache(businessId)
+      if (cached.length > 0) {
+        setOrders(cached)
+        setLoading(false)
+        void fetchOrders(true)
+      } else {
+        void fetchOrders(false)
+      }
       const unsub = subscribeOutboxChanged(businessId, () => {
         void fetchOrders(true)
       })
       return () => unsub()
     }
   }, [isOpen, businessId, fetchOrders])
+
+  // Debounced server-side search fallback for historical orders outside the latest 100
+  useEffect(() => {
+    if (!isOpen || !businessId) return
+    const q = searchQuery.trim()
+    if (q.length < 2) {
+      setServerSearchOrders([])
+      setSearchingServer(false)
+      return
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+
+    const reqSeq = ++searchRequestSeqRef.current
+    const timer = setTimeout(() => {
+      void (async () => {
+        setSearchingServer(true)
+        try {
+          const safeQ = q.replace(/[,()]/g, ' ').trim()
+          if (!safeQ) {
+            if (searchRequestSeqRef.current === reqSeq) setServerSearchOrders([])
+            return
+          }
+
+          // Match customer IDs first so searching by customer name/phone also finds older orders
+          const { data: matchedCustomers } = await supabase
+            .from('customers')
+            .select('id')
+            .eq('business_id', businessId)
+            .or(`name.ilike.%${safeQ}%,phone.ilike.%${safeQ}%`)
+            .limit(20)
+
+          const custIds = (matchedCustomers || []).map((c: any) => c.id).filter(Boolean)
+          const orClauses = [
+            `order_number.ilike.%${safeQ}%`,
+            `raw_source_data->>printed_order_number.ilike.%${safeQ}%`,
+            `raw_source_data->>reconciled_from_number.ilike.%${safeQ}%`
+          ]
+          if (custIds.length > 0) {
+            orClauses.push(`customer_id.in.(${custIds.join(',')})`)
+          }
+
+          const { data, error } = await supabase
+            .from('orders')
+            .select(POS_ORDER_SELECT)
+            .eq('business_id', businessId)
+            .or('source_platform.eq.POS,shift_id.not.is.null')
+            .or(orClauses.join(','))
+            .order('created_at', { ascending: false })
+            .limit(50)
+
+          if (!error && searchRequestSeqRef.current === reqSeq) {
+            setServerSearchOrders((data || []).map((row: any) => mapServerOrderRow(row, businessId)))
+          }
+        } catch {
+          // Silent fallback to local orders
+        } finally {
+          if (searchRequestSeqRef.current === reqSeq) {
+            setSearchingServer(false)
+          }
+        }
+      })()
+    }, 300)
+
+    return () => clearTimeout(timer)
+  }, [isOpen, businessId, searchQuery])
 
   useEffect(() => {
     if (!isOpen || !businessId || !patchedOrder?.id) return
@@ -321,57 +426,14 @@ export default function OrderHistoryModal({
         try {
           const { data: row, error } = await supabase
             .from('orders')
-            .select(`
-              id,
-              business_id,
-              customer_id,
-              order_number,
-              order_date,
-              created_at,
-              grand_total,
-              amount_paid,
-              returned_total,
-              exchanged_in_total,
-              discount_amount,
-              payment_status,
-              return_status,
-              total_qty,
-              status,
-              payment_method,
-              items_json,
-              raw_source_data,
-              customer:customers(name, phone)
-            `)
+            .select(POS_ORDER_SELECT)
             .eq('business_id', businessId)
             .eq('id', targetId)
             .maybeSingle()
 
           if (cancelled || error || !row) return
 
-          const grandTotal = Number(row.grand_total) || 0
-          const isCompleted = row.status === 'completed'
-          const amountPaid = Number(row.amount_paid ?? (isCompleted ? grandTotal : 0))
-          const pStatus: 'paid' | 'partial' | 'unpaid' =
-            row.payment_status || (amountPaid >= grandTotal - 0.01 ? 'paid' : amountPaid > 0 ? 'partial' : 'unpaid')
-
-          const mappedRow: POSOrderHistoryItem = {
-            id: row.id,
-            business_id: row.business_id || businessId,
-            customer_id: row.customer_id || null,
-            order_number: row.order_number,
-            created_at: row.created_at,
-            order_date: row.order_date,
-            grand_total: grandTotal,
-            amount_paid: amountPaid,
-            payment_status: pStatus,
-            return_status: row.return_status || null,
-            total_qty: Number(row.total_qty) || 0,
-            status: row.status,
-            payment_method: row.payment_method || 'Cash',
-            items_json: row.items_json,
-            raw_source_data: row.raw_source_data,
-            customer: Array.isArray(row.customer) ? row.customer[0] : row.customer
-          }
+          const mappedRow = mapServerOrderRow(row, businessId)
 
           setOrders((prev) => {
             const next = prev.map((o) => (o.id === targetId ? mappedRow : o))
@@ -403,10 +465,22 @@ export default function OrderHistoryModal({
     }).format(val || 0)
   }
 
-  // Filtered orders by Search Query and Tab Filter (Supports Dual-Identifier Search: Official + Offline Number)
+  // Filtered orders by Search Query and Tab Filter (Supports Dual-Identifier Search: Official + Offline Number + Server Search Fallback)
   const filteredOrders = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
-    return orders.filter((o) => {
+    const sourcePool = (() => {
+      if (!q || serverSearchOrders.length === 0) return orders
+      const seen = new Set(orders.map((o) => o.id))
+      const extras = serverSearchOrders.filter((o) => !seen.has(o.id))
+      if (extras.length === 0) return orders
+      return [...orders, ...extras].sort((a, b) => {
+        const ta = new Date(a.order_date || a.created_at).getTime() || 0
+        const tb = new Date(b.order_date || b.created_at).getTime() || 0
+        return tb - ta
+      })
+    })()
+
+    return sourcePool.filter((o) => {
       const numAudit = extractPosOrderNumberAudit(o)
 
       // 1. Tab status filter
@@ -426,7 +500,7 @@ export default function OrderHistoryModal({
       const custPhone = o.customer?.phone?.toLowerCase() || ''
       return matchNo || custName.includes(q) || custPhone.includes(q)
     })
-  }, [orders, searchQuery, tabFilter])
+  }, [orders, serverSearchOrders, searchQuery, tabFilter])
 
   // Count metrics for tabs
   const unpaidCount = useMemo(() => {
@@ -465,8 +539,12 @@ export default function OrderHistoryModal({
     try {
       const res = await fetch('/api/pos/refund', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-business-id': businessId
+        },
         body: JSON.stringify({
+          business_id: businessId,
           order_id: orderId,
           refund_reason: 'Refund langsung dari Pusat Layanan Nota POS'
         })
