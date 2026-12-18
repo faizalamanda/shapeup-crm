@@ -136,7 +136,6 @@ export default function PrinterListTab({
   const [manualPcPrinterName, setManualPcPrinterName] = useState('')
   const [isCheckingRemoteAgent, setIsCheckingRemoteAgent] = useState(false)
   const [remoteAgentMsg, setRemoteAgentMsg] = useState<string | null>(null)
-  const [isAddingBusy, setIsAddingBusy] = useState(false)
   const [addError, setAddError] = useState<string | null>(null)
 
   // Detail Panel state
@@ -935,7 +934,7 @@ export default function PrinterListTab({
                 <span className="text-xs font-semibold text-slate-700">Printer Bluetooth</span>
                 <button
                   type="button"
-                  disabled={isScanningWebBt || isAddingBusy}
+                  disabled={isScanningWebBt}
                   onClick={async () => {
                     if (!isWebBluetoothSupported()) {
                       setAddError('Web Bluetooth belum didukung di browser ini. Gunakan Google Chrome / Edge.')

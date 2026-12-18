@@ -149,6 +149,10 @@ export default function ReceiptSettingsModal({
 
   // Device Printers Registry State
   const [devicePrinters, setDevicePrinters] = useState<DevicePrinterEntry[]>([])
+  const devicePrintersRef = useRef<DevicePrinterEntry[]>([])
+  useEffect(() => {
+    devicePrintersRef.current = devicePrinters
+  }, [devicePrinters])
   const [isNativeAndroid, setIsNativeAndroid] = useState(false)
   const [androidPairedList, setAndroidPairedList] = useState<AndroidPairedPrinter[]>([])
 
@@ -173,7 +177,7 @@ export default function ReceiptSettingsModal({
   const [showLoyaltyPoints, setShowLoyaltyPoints] = useState(true)
   const [isLoyaltyProgramEnabled, setIsLoyaltyProgramEnabled] = useState(false)
   const [loadingLoyalty, setLoadingLoyalty] = useState(false)
-  const [saveSuccess, setSaveSuccess] = useState(false)
+  const hasHydratedRef = useRef(false)
 
   // Logo States
   const [showLogo, setShowLogo] = useState(false)
@@ -238,7 +242,13 @@ export default function ReceiptSettingsModal({
     const isTransitionToOpen = isOpen && !prevIsOpenRef.current
     prevIsOpenRef.current = isOpen
 
+    if (!isOpen) {
+      hasHydratedRef.current = false
+      return
+    }
+
     if (isTransitionToOpen) {
+      hasHydratedRef.current = false
       const s = getStoredReceiptSettings(defaultBusinessName)
       setStoreName(s.storeName)
       setAddress(s.address)
@@ -295,8 +305,6 @@ export default function ReceiptSettingsModal({
           .catch((e) => console.warn('Could not auto-dither remote logo:', e))
       }
 
-      setSaveSuccess(false)
-
       const ks = getStoredKitchenSettings(s.paperSize)
       setKitchenEnabled(ks.enabled)
       setKitchenAutoPrintPay(ks.autoPrintOnPayment)
@@ -318,6 +326,11 @@ export default function ReceiptSettingsModal({
       } else {
         setIsLoyaltyProgramEnabled(false)
       }
+
+      const readyTimer = setTimeout(() => {
+        hasHydratedRef.current = true
+      }, 0)
+      return () => clearTimeout(readyTimer)
     }
   }, [isOpen, defaultBusinessName, targetBizId, activeBusiness])
 
@@ -383,30 +396,6 @@ export default function ReceiptSettingsModal({
         body: JSON.stringify({ action: 'update_pos_mode', pos_mode: newMode })
       })
     } catch {}
-  }
-
-  const handleCategoryStationChange = async (categoryId: string, stationId: string) => {
-    const targetStationId = stationId || null
-    const updatedCats = loadedCategories.map((c) =>
-      c.id === categoryId ? { ...c, production_station_id: targetStationId } : c
-    )
-    setLoadedCategories(updatedCats)
-    syncProductionStationCache(modularStations, updatedCats)
-    try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-      if (targetBizId) headers['x-business-id'] = targetBizId
-      await fetch('/api/pos/stations', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          action: 'update_category_station',
-          category_id: categoryId,
-          station_id: targetStationId
-        })
-      })
-    } catch (err) {
-      console.error('Failed updating category station:', err)
-    }
   }
 
   const effectivePaperSize = useMemo<PaperSize>(() => {
@@ -570,8 +559,7 @@ export default function ReceiptSettingsModal({
 
   const previewHtml = useMemo(() => generateReceiptHtml(sampleReceipt, effectivePaperSize), [sampleReceipt, effectivePaperSize])
 
-  const handleSave = (e?: React.FormEvent) => {
-    if (e) e.preventDefault()
+  const persistAllSettings = useCallback(() => {
     const numVal = parseFloat(customWidthInput)
     const settings: ReceiptSettings = {
       storeName: storeName.trim() || defaultBusinessName,
@@ -624,64 +612,102 @@ export default function ReceiptSettingsModal({
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('shapeup:kitchen-settings-changed'))
       }
-      if (devicePrinters.length > 0) {
-        const syncedPrinters = devicePrinters.map((p) =>
-          p.roles.receipt
-            ? {
-                ...p,
-                connectionType,
-                paperSize: effectivePaperSize,
-                paperAlignment,
-                paperOffsetMm: parsedOffsetMm,
-                paperTopOffsetMm: parsedTopOffsetMm
-              }
-            : p
-        )
-        setDevicePrinters(syncedPrinters)
-        saveDevicePrinters(syncedPrinters)
+      const currentPrinters = devicePrintersRef.current
+      if (currentPrinters.length > 0) {
+        let changed = false
+        const syncedPrinters = currentPrinters.map((p) => {
+          if (!p.roles.receipt) return p
+          if (
+            p.connectionType === connectionType &&
+            p.paperSize === effectivePaperSize &&
+            (p.paperAlignment || 'auto') === paperAlignment &&
+            (p.paperOffsetMm ?? 0) === parsedOffsetMm &&
+            (p.paperTopOffsetMm ?? 0) === parsedTopOffsetMm
+          ) {
+            return p
+          }
+          changed = true
+          return {
+            ...p,
+            connectionType,
+            paperSize: effectivePaperSize,
+            paperAlignment,
+            paperOffsetMm: parsedOffsetMm,
+            paperTopOffsetMm: parsedTopOffsetMm
+          }
+        })
+        if (changed) {
+          setDevicePrinters(syncedPrinters)
+          saveDevicePrinters(syncedPrinters)
+        }
       }
       if (onSave) onSave(settings, kSettings)
-      setSaveSuccess(true)
-      setTimeout(() => setSaveSuccess(false), 3000)
     } catch (err) {
       console.error('Failed saving receipt settings:', err)
     }
-  }
+  }, [
+    storeName,
+    defaultBusinessName,
+    address,
+    phone,
+    footerNote,
+    effectivePaperSize,
+    paperAlignment,
+    parsedOffsetMm,
+    parsedTopOffsetMm,
+    isCustomPaperMode,
+    customWidthInput,
+    customUnit,
+    resolvedPaperDims.printableWidthMm,
+    connectionType,
+    autoPrintAfterPayment,
+    showItemNumbering,
+    showLoyaltyPoints,
+    showQueueNumber,
+    showLogo,
+    logoUrl,
+    logoBase64,
+    logoEscPosData,
+    tableCount,
+    customTablesInput,
+    kitchenEnabled,
+    kitchenAutoPrintPay,
+    kitchenAutoPrintHold,
+    kitchenSeparateStations,
+    categoryStationMap,
+    kitchenSoundBuzzer,
+    kitchenAutoCut,
+    enableTableSelection,
+    onSave
+  ])
+
+  // Google-style silent auto-save whenever any setting changes while modal is open
+  useEffect(() => {
+    if (!isOpen || !hasHydratedRef.current) return
+    const timer = setTimeout(() => {
+      persistAllSettings()
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [isOpen, persistAllSettings])
+
+  const handleCloseModal = useCallback(() => {
+    if (hasHydratedRef.current) {
+      persistAllSettings()
+    }
+    onClose()
+  }, [persistAllSettings, onClose])
 
   return (
     <>
       <SettingsModal
         open={isOpen}
-        onClose={onClose}
+        onClose={handleCloseModal}
         title="Pengaturan Printer & Struk"
         subtitle="Atur printer kasir, stasiun dapur/bar, dan tampilan struk"
         tabs={buildSettingsTabs(devicePrinters.length, modularStations.length, posMode.isRetail)}
         activeTab={activeTab}
         onTabChange={setActiveTab}
-        onSubmit={handleSave}
         maxWidthClass="max-w-5xl"
-        footer={
-          <div className="flex items-center justify-between gap-3">
-            <div className="text-xs text-emerald-700 font-semibold truncate">
-              {saveSuccess ? '✓ Pengaturan tersimpan' : ''}
-            </div>
-            <div className="flex items-center gap-2.5 shrink-0">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-4 py-2.5 sm:py-2 rounded-lg text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 cursor-pointer"
-              >
-                Tutup
-              </button>
-              <button
-                type="submit"
-                className="px-5 py-2.5 sm:py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-2xs cursor-pointer"
-              >
-                Simpan Pengaturan
-              </button>
-            </div>
-          </div>
-        }
       >
         {activeTab === 'mode' && (
           <div className="space-y-4">
@@ -1098,32 +1124,6 @@ export default function ReceiptSettingsModal({
                       </div>
                     )}
                   </div>
-
-                  {/* Category -> Station Mapping */}
-                  {modularStations.length > 0 && loadedCategories.length > 0 && (
-                    <div className="pt-3 border-t border-slate-100 space-y-2">
-                      <div className="text-[11px] font-bold text-slate-600 uppercase">Pemetaan Kategori Menu ke Stasiun</div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
-                        {loadedCategories.map((cat) => (
-                          <div key={cat.id} className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-50 border border-slate-200">
-                            <span className="text-xs font-medium text-slate-800 truncate">{cat.name}</span>
-                            <select
-                              value={cat.production_station_id || ''}
-                              onChange={(e) => handleCategoryStationChange(cat.id, e.target.value)}
-                              className="px-2 py-1 text-[11px] border border-slate-300 rounded bg-white"
-                            >
-                              <option value="">-- Tidak Dipetakan --</option>
-                              {modularStations.map((st) => (
-                                <option key={st.id} value={st.id}>
-                                  {st.name}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
                 </>
               )}
             </div>

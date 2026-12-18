@@ -38,6 +38,9 @@ export default function ProductionStationsTab({
   // Detail Edit state
   const [editName, setEditName] = useState('')
   const [editIcon, setEditIcon] = useState('🍳')
+  const [categorySearch, setCategorySearch] = useState('')
+  const [optimisticCatMap, setOptimisticCatMap] = useState<Record<string, string | null>>({})
+  const [savingCatId, setSavingCatId] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null)
 
   useEffect(() => {
@@ -70,8 +73,26 @@ export default function ProductionStationsTab({
     if (selectedStation) {
       setEditName(selectedStation.name || '')
       setEditIcon(selectedStation.icon || '🍳')
+      setCategorySearch('')
     }
   }, [selectedStation?.id, selectedStation?.name, selectedStation?.icon])
+
+  // Clear optimistic overrides once authoritative categories prop refreshes
+  useEffect(() => {
+    setOptimisticCatMap({})
+  }, [categories])
+
+  const getEffectiveCategoryStationId = (cat: PrinterCategoryOption): string | null => {
+    if (Object.prototype.hasOwnProperty.call(optimisticCatMap, cat.id)) {
+      return optimisticCatMap[cat.id] ?? null
+    }
+    return cat.production_station_id ?? null
+  }
+
+  const filteredCategories = useMemo(() => {
+    const q = categorySearch.trim().toLowerCase()
+    return q ? categories.filter((c) => c.name.toLowerCase().includes(q)) : categories
+  }, [categories, categorySearch])
 
   const buildHeaders = () => {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
@@ -89,7 +110,7 @@ export default function ProductionStationsTab({
   }
 
   const getStationCategories = (stationId: string) =>
-    categories.filter((c) => c.production_station_id === stationId)
+    categories.filter((c) => getEffectiveCategoryStationId(c) === stationId)
 
   const openAddView = () => {
     setAddName('')
@@ -261,9 +282,15 @@ export default function ProductionStationsTab({
   }
 
   const handleToggleStationCategory = async (stationId: string, cat: PrinterCategoryOption) => {
-    const isCurrentlyAssigned = cat.production_station_id === stationId
+    if (savingCatId === cat.id) return
+    const prevStationId = getEffectiveCategoryStationId(cat)
+    const isCurrentlyAssigned = prevStationId === stationId
     const nextStationId = isCurrentlyAssigned ? null : stationId
+
     setFeedback(null)
+    setSavingCatId(cat.id)
+    setOptimisticCatMap((prev) => ({ ...prev, [cat.id]: nextStationId }))
+
     try {
       const res = await fetch('/api/pos/stations', {
         method: 'POST',
@@ -274,13 +301,19 @@ export default function ProductionStationsTab({
           station_id: nextStationId
         })
       })
+      const data = await res.json().catch(() => null)
       if (!res.ok) {
-        setFeedback({ type: 'err', msg: 'Gagal memperbarui kategori stasiun.' })
+        // Rollback optimistic change on failure and show server error
+        setOptimisticCatMap((prev) => ({ ...prev, [cat.id]: prevStationId }))
+        setFeedback({ type: 'err', msg: data?.error || 'Gagal memperbarui kategori stasiun.' })
         return
       }
       await onStationsChanged()
     } catch {
+      setOptimisticCatMap((prev) => ({ ...prev, [cat.id]: prevStationId }))
       setFeedback({ type: 'err', msg: 'Gagal terhubung ke server.' })
+    } finally {
+      setSavingCatId(null)
     }
   }
 
@@ -591,41 +624,77 @@ export default function ProductionStationsTab({
             </div>
           </div>
 
-          {/* Category Mapping (Synced in Business DB) */}
-          <div className="px-4 py-3 space-y-2">
-            <div className="text-xs font-semibold text-slate-900">
-              Kategori Menu ({assignedCats.length} dipilih)
+          {/* Category Mapping (Clean Vertical List, Synced in Business DB) */}
+          <div className="px-4 py-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-semibold text-slate-900">
+                  Kategori Menu ({assignedCats.length} dipilih)
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Otomatis tersimpan di bisnis &amp; berlaku di semua perangkat.
+                </p>
+              </div>
             </div>
-            <p className="text-[11px] text-slate-500">
-              Tersimpan di bisnis — otomatis berlaku jika membuka akun ini di perangkat lain.
-            </p>
+
+            {categories.length > 6 && (
+              <input
+                type="text"
+                value={categorySearch}
+                onChange={(e) => setCategorySearch(e.target.value)}
+                placeholder="Cari kategori..."
+                className="w-full px-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
+              />
+            )}
+
             {categories.length === 0 ? (
               <p className="text-xs text-slate-400">Belum ada kategori produk.</p>
             ) : (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {categories.map((cat) => {
-                  const checked = cat.production_station_id === selectedStation.id
-                  const otherStation =
-                    !checked && cat.production_station_id
-                      ? stations.find((s) => s.id === cat.production_station_id)
-                      : null
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => handleToggleStationCategory(selectedStation.id, cat)}
-                      className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-medium border cursor-pointer transition-colors ${
-                        checked
-                          ? 'bg-emerald-600 text-white border-emerald-600'
-                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                      }`}
-                    >
-                      {checked ? '✓ ' : ''}
-                      {cat.name}
-                      {otherStation ? ` (${otherStation.name})` : ''}
-                    </button>
-                  )
-                })}
+              <div className="border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100 bg-white max-h-72 overflow-y-auto">
+                {filteredCategories.map((cat) => {
+                    const effectiveStId = getEffectiveCategoryStationId(cat)
+                    const checked = effectiveStId === selectedStation.id
+                    const otherStation =
+                      !checked && effectiveStId
+                        ? stations.find((s) => s.id === effectiveStId)
+                        : null
+                    const isBusy = savingCatId === cat.id
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleToggleStationCategory(selectedStation.id, cat)}
+                        className={`w-full px-3.5 py-2.5 min-h-[44px] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer disabled:opacity-60 ${
+                          checked ? 'bg-emerald-50/60' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-slate-900 truncate">{cat.name}</div>
+                          {otherStation && (
+                            <div className="text-[11px] text-amber-700 truncate">
+                              Dipakai di: {otherStation.icon || '🍳'} {otherStation.name}
+                            </div>
+                          )}
+                        </div>
+                        <span
+                          className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                            checked
+                              ? 'bg-emerald-600 border-emerald-600 text-white'
+                              : 'bg-white border-slate-300 text-transparent'
+                          }`}
+                        >
+                          <svg className="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                            <path
+                              fillRule="evenodd"
+                              d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0 01-1.127.075l-4.5-4.5a.75.75 0 011.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 011.05-.143z"
+                              clipRule="evenodd"
+                            />
+                          </svg>
+                        </span>
+                      </button>
+                    )
+                  })}
               </div>
             )}
           </div>

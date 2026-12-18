@@ -9,29 +9,42 @@ const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.tes
 // GET /api/pos/stations - Fetch stations and mapped categories for active business
 export async function GET(req: Request) {
   try {
-    const ctx = await getApiContext()
+    const ctx = await getApiContext({ req })
     if (ctx.error) return ctx.error
     const { businessId, supabase, supabaseAdmin } = ctx
     const dbClient = supabaseAdmin || supabase
 
-    // 1. Fetch stations
-    const { data: stations, error: stErr } = await dbClient
-      .from('pos_production_stations')
-      .select('*')
-      .eq('business_id', businessId)
-      .order('sort_order', { ascending: true })
-      .order('created_at', { ascending: true })
+    // Run all 4 independent business queries in parallel for minimal latency
+    const [stRes, catRes, bizRes, prtRes] = await Promise.all([
+      dbClient
+        .from('pos_production_stations')
+        .select('*')
+        .eq('business_id', businessId)
+        .order('sort_order', { ascending: true })
+        .order('created_at', { ascending: true }),
+      dbClient
+        .from('categories')
+        .select('id, name, production_station_id')
+        .eq('business_id', businessId)
+        .order('name', { ascending: true }),
+      dbClient
+        .from('businesses')
+        .select('pos_mode, industry')
+        .eq('id', businessId)
+        .maybeSingle(),
+      dbClient
+        .from('pos_printer_devices')
+        .select('id, name, connection_type, paper_size, address, is_default')
+        .eq('business_id', businessId)
+        .order('name', { ascending: true })
+    ])
 
-    if (stErr && !stErr.message?.includes('does not exist')) {
-      return NextResponse.json({ error: stErr.message }, { status: 500 })
+    if (stRes.error && !stRes.error.message?.includes('does not exist')) {
+      return NextResponse.json({ error: stRes.error.message }, { status: 500 })
     }
 
-    // 2. Fetch all categories for this business with mapped station
-    let { data: categories, error: catErr } = await dbClient
-      .from('categories')
-      .select('id, name, production_station_id')
-      .eq('business_id', businessId)
-      .order('name', { ascending: true })
+    let categories: any[] | null = catRes.data
+    let catErr = catRes.error
 
     // Resilient fallback if production_station_id migration has not been run yet
     if (catErr && (catErr.message?.includes('production_station_id') || catErr.message?.includes('does not exist'))) {
@@ -48,26 +61,12 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: catErr.message }, { status: 500 })
     }
 
-    // 3. Fetch current business pos_mode
-    const { data: biz } = await dbClient
-      .from('businesses')
-      .select('pos_mode, industry')
-      .eq('id', businessId)
-      .maybeSingle()
-
-    // 4. Fetch registered printer devices for selection
-    const { data: printers } = await dbClient
-      .from('pos_printer_devices')
-      .select('id, name, connection_type, paper_size, address, is_default')
-      .eq('business_id', businessId)
-      .order('name', { ascending: true })
-
     return NextResponse.json({
-      stations: stations || [],
+      stations: stRes.data || [],
       categories: categories || [],
-      printers: printers || [],
-      posMode: biz?.pos_mode || 'retail',
-      industry: biz?.industry || 'retail'
+      printers: prtRes.data || [],
+      posMode: bizRes.data?.pos_mode || 'retail',
+      industry: bizRes.data?.industry || 'retail'
     })
   } catch (err: any) {
     return NextResponse.json({ error: err.message || 'Terjadi kesalahan server' }, { status: 500 })
@@ -77,7 +76,7 @@ export async function GET(req: Request) {
 // POST /api/pos/stations - Upsert, delete station or update POS mode
 export async function POST(req: Request) {
   try {
-    const ctx = await getApiContext()
+    const ctx = await getApiContext({ req })
     if (ctx.error) return ctx.error
     const { businessId, supabase, supabaseAdmin } = ctx
     const dbClient = supabaseAdmin || supabase
@@ -116,17 +115,36 @@ export async function POST(req: Request) {
       }
       const targetStationId = isUuid(station_id) ? station_id : null
 
-      const { error: catErr } = await dbClient
+      const { data: updatedCat, error: catErr } = await dbClient
         .from('categories')
         .update({ production_station_id: targetStationId })
         .eq('id', category_id)
         .eq('business_id', businessId)
+        .select('id, production_station_id')
+        .maybeSingle()
 
       if (catErr) {
-        return NextResponse.json({ error: 'Gagal memperbarui stasiun kategori: ' + catErr.message }, { status: 500 })
+        const msg = catErr.message || ''
+        if (msg.includes('production_station_id') || msg.includes('does not exist') || msg.includes('schema cache')) {
+          return NextResponse.json(
+            {
+              error:
+                'Kolom stasiun produksi di database belum aktif. Jalankan migrasi SQL pos_production_stations lalu reload schema.'
+            },
+            { status: 500 }
+          )
+        }
+        return NextResponse.json({ error: 'Gagal memperbarui stasiun kategori: ' + msg }, { status: 500 })
       }
 
-      return NextResponse.json({ success: true, category_id, station_id: targetStationId })
+      if (!updatedCat) {
+        return NextResponse.json(
+          { error: 'Kategori tidak ditemukan pada unit bisnis aktif.' },
+          { status: 404 }
+        )
+      }
+
+      return NextResponse.json({ success: true, category_id, station_id: updatedCat.production_station_id ?? targetStationId })
     }
 
     // 2. Delete station
