@@ -101,8 +101,10 @@ interface L1PosCatalogEntry {
   products: PosCatalogItem[]
   categories: PosCategoryItem[]
   ts: number
+  catSchemaV?: number
 }
 
+const CAT_SCHEMA_VERSION = 2
 const L1_STALE_MS = 60_000        // Background recheck after 60s
 const L2_TTL_MS = 10 * 60_000     // sessionStorage valid for 10 minutes
 const BROADCAST_CHANNEL_NAME = 'shapeup_pos_catalog_sync_v2'
@@ -153,11 +155,17 @@ function readL2Cache(businessId: string): L1PosCatalogEntry | null {
   }
 }
 
+function needsCategoryRevalidation(entry?: L1PosCatalogEntry | null): boolean {
+  if (!entry) return true
+  return entry.catSchemaV !== CAT_SCHEMA_VERSION
+}
+
 function writeL2Cache(
   businessId: string,
   products: PosCatalogItem[],
   categories: PosCategoryItem[],
-  ts = Date.now()
+  ts = Date.now(),
+  catSchemaV?: number
 ) {
   if (typeof window === 'undefined' || !businessId) return
   try {
@@ -188,7 +196,7 @@ function writeL2Cache(
 
     sessionStorage.setItem(
       getL2Key(businessId),
-      JSON.stringify({ products: slimProducts, categories, ts })
+      JSON.stringify({ products: slimProducts, categories, ts, catSchemaV })
     )
   } catch {
     // If quota exceeded, silently continue (L1 RAM cache still works 100%)
@@ -295,8 +303,9 @@ export function upsertPosCatalogItems(
   )
 
   const now = Date.now()
-  l1Store.set(businessId, { products: updatedProducts, categories: currentCats, ts: now })
-  writeL2Cache(businessId, updatedProducts, currentCats, now)
+  const preservedSchemaV = entry?.catSchemaV
+  l1Store.set(businessId, { products: updatedProducts, categories: currentCats, ts: now, catSchemaV: preservedSchemaV })
+  writeL2Cache(businessId, updatedProducts, currentCats, now, preservedSchemaV)
   emitChange(businessId)
 
   if (broadcast && typeof window !== 'undefined') {
@@ -355,8 +364,8 @@ export function applyLocalStockDecrement(
   })
 
   const now = Date.now()
-  l1Store.set(businessId, { products: nextProducts, categories: entry.categories, ts: now })
-  writeL2Cache(businessId, nextProducts, entry.categories, now)
+  l1Store.set(businessId, { products: nextProducts, categories: entry.categories, ts: now, catSchemaV: entry.catSchemaV })
+  writeL2Cache(businessId, nextProducts, entry.categories, now, entry.catSchemaV)
   emitChange(businessId)
 
   if (broadcast && typeof window !== 'undefined') {
@@ -378,6 +387,83 @@ export function applyLocalStockDecrement(
 
 // ─── Fetcher & Prefetcher ───────────────────────────────────────────────────
 
+async function fetchBusinessCategories(
+  supabaseClient: any,
+  businessId: string,
+  hasCategorizedProducts: boolean,
+  previousCategories: PosCategoryItem[] = []
+): Promise<{ categories: PosCategoryItem[]; ok: boolean }> {
+  let directError: any = null
+
+  // Stage 1: Deterministic chunked query on real schema columns (id, business_id, name)
+  try {
+    const rows = await fetchAllSupabaseRows<PosCategoryItem>((from, to) =>
+      supabaseClient
+        .from('categories')
+        .select('id, business_id, name')
+        .eq('business_id', businessId)
+        .order('name', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to)
+    )
+    if (rows.length > 0 || !hasCategorizedProducts) {
+      return { categories: rows, ok: true }
+    }
+  } catch (err) {
+    directError = err
+    // Stage 2: Minimal select('id, name') fallback
+    try {
+      const { data, error } = await supabaseClient
+        .from('categories')
+        .select('id, name')
+        .eq('business_id', businessId)
+        .order('name', { ascending: true })
+      if (!error && Array.isArray(data)) {
+        const mapped: PosCategoryItem[] = data.map((c: any) => ({
+          id: c.id,
+          business_id: businessId,
+          name: c.name
+        }))
+        if (mapped.length > 0 || !hasCategorizedProducts) {
+          return { categories: mapped, ok: true }
+        }
+      } else if (error) {
+        directError = error
+      }
+    } catch (stage2Err) {
+      directError = stage2Err
+    }
+  }
+
+  // Stage 3: Multi-tenant API fallback (/api/pos/stations with explicit business_id + x-business-id)
+  // Triggered only if browser client errored or returned 0 categories despite categorized products
+  if (typeof window !== 'undefined' && (directError || hasCategorizedProducts)) {
+    try {
+      const res = await fetch(`/api/pos/stations?business_id=${encodeURIComponent(businessId)}`, {
+        headers: { 'x-business-id': businessId }
+      })
+      const data = res.ok ? await res.json().catch(() => null) : null
+      if (Array.isArray(data?.categories) && data.categories.length > 0) {
+        const apiCats: PosCategoryItem[] = data.categories.map((c: any) => ({
+          id: c.id,
+          business_id: businessId,
+          name: c.name
+        }))
+        return { categories: apiCats, ok: true }
+      }
+    } catch {
+      // Non-blocking fallback
+    }
+  }
+
+  if (directError) {
+    console.warn('[posCatalogStore] Categories fetch error:', directError)
+    return { categories: previousCategories, ok: false }
+  }
+
+  return { categories: [], ok: true }
+}
+
 export async function fetchPosCatalog(
   supabaseClient: any,
   businessId: string,
@@ -389,7 +475,7 @@ export async function fetchPosCatalog(
 
   if (!force) {
     const l1 = l1Store.get(businessId)
-    if (l1 && Date.now() - l1.ts < L1_STALE_MS) {
+    if (l1 && Date.now() - l1.ts < L1_STALE_MS && !needsCategoryRevalidation(l1)) {
       return { products: l1.products, categories: l1.categories }
     }
   }
@@ -399,30 +485,46 @@ export async function fetchPosCatalog(
     return existingPromise
   }
 
-  const fetchTask = (async () => {
+  const prevCached = l1Store.get(businessId) || readL2Cache(businessId)
+  const prevCats = Array.isArray(prevCached?.categories) ? prevCached.categories : []
+
+  let fetchTask: Promise<{ products: PosCatalogItem[]; categories: PosCategoryItem[] }> | undefined
+  fetchTask = (async () => {
     try {
-      const [prods, catsRes] = await Promise.all([
+      const [prods, initialCatsRes] = await Promise.all([
         fetchAllBusinessProducts<PosCatalogItem>(supabaseClient, businessId, {
           selectWithVariants: POS_SLIM_PRODUCT_SELECT_VARIANTS,
           selectVariantsOnly: POS_SLIM_PRODUCT_SELECT_VARIANTS_ONLY,
           selectFallback: POS_SLIM_PRODUCT_SELECT_FALLBACK,
         }),
-        supabaseClient
-          .from('categories')
-          .select('id, business_id, name, color')
-          .eq('business_id', businessId)
-          .order('name', { ascending: true })
+        fetchBusinessCategories(supabaseClient, businessId, false, prevCats)
       ])
 
       const cleanProducts = (prods || []).map((p: any) => ({
         ...p,
         has_variants: Boolean((Array.isArray(p.product_variants) && p.product_variants.length > 0) || p.has_variants)
       }))
-      const cleanCategories = (catsRes?.data as PosCategoryItem[]) || []
+
+      const hasCategorizedProducts = cleanProducts.some((p) => Boolean(p?.category_id))
+      let cleanCategories = initialCatsRes.categories
+      let catOk = initialCatsRes.ok
+
+      // If direct client returned empty while products reference category_id, run API fallback
+      if (cleanCategories.length === 0 && hasCategorizedProducts) {
+        const retryCats = await fetchBusinessCategories(supabaseClient, businessId, true, prevCats)
+        cleanCategories = retryCats.categories
+        catOk = retryCats.ok
+      }
 
       const now = Date.now()
-      l1Store.set(businessId, { products: cleanProducts, categories: cleanCategories, ts: now })
-      writeL2Cache(businessId, cleanProducts, cleanCategories, now)
+      const nextSchemaV = catOk ? CAT_SCHEMA_VERSION : undefined
+      l1Store.set(businessId, {
+        products: cleanProducts,
+        categories: cleanCategories,
+        ts: now,
+        catSchemaV: nextSchemaV
+      })
+      writeL2Cache(businessId, cleanProducts, cleanCategories, now, nextSchemaV)
       emitChange(businessId)
 
       return { products: cleanProducts, categories: cleanCategories }
@@ -431,7 +533,7 @@ export async function fetchPosCatalog(
 
       // Fallback chunked query tanpa relasi jika chunked query dengan varian gagal
       try {
-        const [fallbackProds, directCats] = await Promise.all([
+        const [fallbackProds, directCatsRes] = await Promise.all([
           fetchAllSupabaseRows<PosCatalogItem>((from, to) =>
             supabaseClient
               .from('products')
@@ -442,11 +544,7 @@ export async function fetchPosCatalog(
               .order('id', { ascending: true })
               .range(from, to)
           ),
-          supabaseClient
-            .from('categories')
-            .select('id, business_id, name, color')
-            .eq('business_id', businessId)
-            .order('name', { ascending: true })
+          fetchBusinessCategories(supabaseClient, businessId, false, prevCats)
         ])
 
         if (fallbackProds && Array.isArray(fallbackProds) && fallbackProds.length > 0) {
@@ -454,10 +552,23 @@ export async function fetchPosCatalog(
             ...p,
             has_variants: Boolean((Array.isArray(p.product_variants) && p.product_variants.length > 0) || p.has_variants)
           }))
-          const fallbackCats = (directCats?.data as PosCategoryItem[]) || []
+          const hasCatProds = cleanFallback.some((p) => Boolean(p?.category_id))
+          let fallbackCats = directCatsRes.categories
+          let catOk = directCatsRes.ok
+          if (fallbackCats.length === 0 && hasCatProds) {
+            const retryCats = await fetchBusinessCategories(supabaseClient, businessId, true, prevCats)
+            fallbackCats = retryCats.categories
+            catOk = retryCats.ok
+          }
           const now = Date.now()
-          l1Store.set(businessId, { products: cleanFallback, categories: fallbackCats, ts: now })
-          writeL2Cache(businessId, cleanFallback, fallbackCats, now)
+          const nextSchemaV = catOk ? CAT_SCHEMA_VERSION : undefined
+          l1Store.set(businessId, {
+            products: cleanFallback,
+            categories: fallbackCats,
+            ts: now,
+            catSchemaV: nextSchemaV
+          })
+          writeL2Cache(businessId, cleanFallback, fallbackCats, now, nextSchemaV)
           emitChange(businessId)
           return { products: cleanFallback, categories: fallbackCats }
         }
@@ -471,7 +582,9 @@ export async function fetchPosCatalog(
         categories: Array.isArray(fallback?.categories) ? fallback.categories : []
       }
     } finally {
-      inFlightFetches.delete(businessId)
+      if (inFlightFetches.get(businessId) === fetchTask) {
+        inFlightFetches.delete(businessId)
+      }
     }
   })()
 
@@ -613,7 +726,7 @@ export async function searchPosCatalogServer(
 export function prefetchPosCatalog(supabaseClient: any, businessId: string): void {
   if (!businessId) return
   const l1 = l1Store.get(businessId)
-  if (l1 && Date.now() - l1.ts < L1_STALE_MS) {
+  if (l1 && Date.now() - l1.ts < L1_STALE_MS && !needsCategoryRevalidation(l1)) {
     return // Already fresh in memory
   }
   fetchPosCatalog(supabaseClient, businessId).catch(() => {})
@@ -733,11 +846,18 @@ export function usePosCatalog(
 
     listeners.add(handleStoreChange)
 
-    // Check if stale or empty on mount/business change
-    const isStale = !l1 || Date.now() - l1.ts >= L1_STALE_MS
+    // Check if stale, empty, or missing categories from legacy cache on mount/business change
+    const needsCatHeal = Boolean(l1 && needsCategoryRevalidation(l1))
+    const isStale = !l1 || Date.now() - l1.ts >= L1_STALE_MS || needsCatHeal
     if (isStale) {
       if (!l1) {
-        setState((prev) => ({ ...prev, loading: true }))
+        setState({
+          products: [],
+          categories: [],
+          loading: true,
+          isSyncing: false,
+          lastSyncedAt: null
+        })
       } else {
         setState((prev) => ({ ...prev, isSyncing: true }))
       }
@@ -766,7 +886,7 @@ export function usePosCatalog(
     const revalidateIfStale = () => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return
       const current = l1Store.get(resolvedBid)
-      if (!current || Date.now() - current.ts >= L1_STALE_MS) {
+      if (!current || Date.now() - current.ts >= L1_STALE_MS || needsCategoryRevalidation(current)) {
         syncInBackground()
       }
     }

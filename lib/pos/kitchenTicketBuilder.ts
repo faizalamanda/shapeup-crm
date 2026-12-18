@@ -202,7 +202,7 @@ export function buildKitchenTicketsFromItems(
         modularTickets.push({
           stationId: st.id,
           stationName: st.name,
-          stationLabel: (st.code || st.name).toUpperCase(),
+          stationLabel: (st.name || st.code || 'DAPUR').toUpperCase(),
           stationIcon: st.icon || '🍳',
           businessName,
           orderNumber,

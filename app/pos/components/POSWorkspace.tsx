@@ -178,6 +178,22 @@ export default function POSWorkspace({
   const [isSearchingServer, setIsSearchingServer] = useState(false)
   const [showAllSimilarMatches, setShowAllSimilarMatches] = useState(false)
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null)
+
+  // Reset selected category on business switch or if category no longer exists in active catalog
+  useEffect(() => {
+    setSelectedCategoryId(null)
+  }, [activeBusiness?.id])
+
+  useEffect(() => {
+    if (
+      selectedCategoryId &&
+      Array.isArray(categories) &&
+      categories.length > 0 &&
+      !categories.some((c) => c.id === selectedCategoryId)
+    ) {
+      setSelectedCategoryId(null)
+    }
+  }, [categories, selectedCategoryId])
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid')
   const [activeTab, setActiveTab] = useState<'catalog' | 'keypad'>('catalog')
   const [visibleProductCount, setVisibleProductCount] = useState<number>(60)

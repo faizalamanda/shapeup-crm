@@ -151,7 +151,7 @@ export function routeItemsToProductionStations(
       resultTickets.push({
         stationId: st.id as any,
         stationName: st.name,
-        stationLabel: (st.code || st.name).toUpperCase(),
+        stationLabel: (st.name || st.code || 'DAPUR').toUpperCase(),
         stationIcon: st.icon || '🍳',
         businessName,
         orderNumber,
