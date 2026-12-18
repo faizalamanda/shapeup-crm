@@ -68,7 +68,7 @@ function applyCustomerFilters(query: any, search: string, rules: FilterRule[], p
   }
 
   for (const rule of rules) {
-    if (!rule.value) continue
+    if (!rule.value && rule.operator !== 'is_empty') continue
     const { field, operator, value } = rule
 
     if (['ltv', 'aov', 'total_order_count', 'days_since_last_order'].includes(field)) {
@@ -137,6 +137,29 @@ function applyCustomerFilters(query: any, search: string, rules: FilterRule[], p
         else query = query.gt('total_order_count', 0)
       }
     }
+
+    if (field === 'tags') {
+      if (operator === 'is_empty') {
+        query = query.or('tags.is.null,tags.eq.[]')
+      } else {
+        const selectedTags = value.split(',').map(s => s.trim()).filter(Boolean)
+        if (selectedTags.length > 0) {
+          if (operator === 'is_all') {
+            query = query.contains('tags', selectedTags)
+          } else if (operator === 'is_not') {
+            for (const t of selectedTags) {
+              query = query.not('tags', 'cs', JSON.stringify([t]))
+            }
+          } else {
+            if (selectedTags.length === 1) {
+              query = query.contains('tags', [selectedTags[0]])
+            } else {
+              query = query.or(selectedTags.map(t => `tags.cs.${JSON.stringify(JSON.stringify([t]))}`).join(','))
+            }
+          }
+        }
+      }
+    }
   }
 
   return query
@@ -150,6 +173,7 @@ export default function CustomerPage() {
   const [totalCount, setTotalCount]       = useState<number>(0)
   const [overallTotalCount, setOverallTotalCount] = useState<number>(0)
   const [isFetching, setIsFetching]       = useState(false)
+  const [fetchError, setFetchError]       = useState<string | null>(null)
   const [isBackground, setIsBackground]   = useState(false)
   const [currentPage, setCurrentPage]     = useState<number>(1)
   const [pageSize, setPageSize]           = useState<number>(25)
@@ -187,8 +211,10 @@ export default function CustomerPage() {
     limit: number,
     background = false
   ) => {
-    if (!background) setIsFetching(true)
-    else setIsBackground(true)
+    if (!background) {
+      setIsFetching(true)
+      setFetchError(null)
+    } else setIsBackground(true)
 
     const from = (page - 1) * limit
     const to = page * limit - 1
@@ -240,14 +266,21 @@ export default function CustomerPage() {
           const metaRes = await fetch('/api/customers/metadata', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ids: pageCustomerIds })
+            body: JSON.stringify({ ids: pageCustomerIds, business_id: bid })
           })
           const metaResult = await metaRes.json()
           if (metaRes.ok && metaResult.metadataMap) {
-            finalPageData = finalPageData.map((c: any) => ({
-              ...c,
-              metadata: metaResult.metadataMap[c.customer_id] || {}
-            }))
+            finalPageData = finalPageData.map((c: any) => {
+              const meta = metaResult.metadataMap[c.customer_id] || {}
+              const rowTags = Array.isArray(meta.tags)
+                ? meta.tags
+                : (Array.isArray(c.tags) ? c.tags : [])
+              return {
+                ...c,
+                tags: rowTags,
+                metadata: { ...meta, tags: rowTags }
+              }
+            })
           }
         } catch (mErr) {
           console.error('[ShapeUp] Failed to fetch customer metadata:', mErr)
@@ -287,7 +320,10 @@ export default function CustomerPage() {
                 .eq('business_id', bid)
 
               statsQuery = applyCustomerFilters(statsQuery, search, rulesArray, productCustomerIds)
-              statsQuery = statsQuery.range(chunkFrom, chunkTo)
+              statsQuery = statsQuery
+                .order('ltv', { ascending: false })
+                .order('customer_id', { ascending: true })
+                .range(chunkFrom, chunkTo)
 
               chunkPromises.push(statsQuery)
             }
@@ -312,8 +348,14 @@ export default function CustomerPage() {
         }
       }
 
-    } catch (err) {
+    } catch (err: any) {
       console.error('[ShapeUp] Error fetching customer page:', err)
+      const msg = String(err?.message || '')
+      if (err?.code === '42703' || err?.code === 'PGRST204' || msg.includes('tags')) {
+        setFetchError('Kolom label belum tersedia di database. Pastikan migrasi SQL terbaru sudah dijalankan.')
+      } else {
+        setFetchError(msg || 'Gagal memuat data pelanggan.')
+      }
     } finally {
       setIsFetching(false)
       setIsBackground(false)
@@ -365,14 +407,42 @@ export default function CustomerPage() {
     const handleGlobalUpdate = () => {
       try { sessionStorage.removeItem(getCacheKey(businessId)) } catch {}
       const rulesArray = JSON.parse(serializedRules)
+      loadTags(businessId)
       fetchCustomerData(businessId, debouncedSearch, rulesArray, currentPage, pageSize, true)
     }
     window.addEventListener('shapeup:customer_updated', handleGlobalUpdate)
     return () => window.removeEventListener('shapeup:customer_updated', handleGlobalUpdate)
   }, [businessId, debouncedSearch, serializedRules, currentPage, pageSize, fetchCustomerData])
 
-  // ─── Fetch available products for filter ───────────────────────────────
+  // ─── Fetch available products & customer tags for filter ───────────────
   const [availableProducts, setAvailableProducts] = useState<string[]>([])
+  const [availableTags, setAvailableTags] = useState<{ tag: string; count: number }[]>([])
+
+  const loadTags = useCallback(async (bid: string) => {
+    if (!bid) return
+    try {
+      const { data, error } = await supabase.rpc('get_customer_tags_summary', {
+        p_business_id: bid
+      })
+      if (!error && Array.isArray(data)) {
+        setAvailableTags(
+          data
+            .filter((row: any) => row?.tag)
+            .map((row: any) => ({
+              tag: String(row.tag),
+              count: Number(row.customer_count || 0)
+            }))
+        )
+      }
+    } catch (err) {
+      console.warn('[ShapeUp] Customer tags summary RPC not ready yet:', err)
+    }
+  }, [supabase])
+
+  useEffect(() => {
+    if (!businessId) return
+    loadTags(businessId)
+  }, [businessId, loadTags])
 
   useEffect(() => {
     if (!businessId) return
@@ -413,10 +483,12 @@ export default function CustomerPage() {
       try { sessionStorage.removeItem(getCacheKey(businessId)) } catch {}
     }
     notifyCustomerDirectoryUpdate({ id: customerId, business_id: businessId, metadata: { tags: newTags } }, 'upsert', businessId)
+    loadTags(businessId)
     setCustomers(prev => prev.map(c => {
       if (c.customer_id === customerId || c.id === customerId) {
         return {
           ...c,
+          tags: newTags,
           metadata: {
             ...(c.metadata || {}),
             tags: newTags
@@ -596,6 +668,22 @@ export default function CustomerPage() {
       <StatsPanel customers={statsCustomers} totalCount={totalCount} />
 
       {/* ── Filter Bar ────────────────────────────────────────────────────── */}
+      {fetchError && (
+        <div style={{
+          marginBottom: '16px', padding: '12px 16px', borderRadius: '10px',
+          background: '#FEF2F2', border: '1px solid #FCA5A5', color: '#B91C1C',
+          fontSize: '12px', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px'
+        }}>
+          <span>⚠️ {fetchError}</span>
+          <button
+            type="button"
+            onClick={() => setFetchError(null)}
+            style={{ border: 'none', background: 'none', color: '#B91C1C', cursor: 'pointer', fontWeight: 800 }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
       <FilterBar
         searchQuery={searchQuery}
         rules={rules}
@@ -607,6 +695,7 @@ export default function CustomerPage() {
         setShowCharts={setShowCharts}
         availableStatuses={availableStatuses}
         availableProducts={availableProducts}
+        availableTags={availableTags}
         businessId={businessId}
         userId={userId}
         isFetching={isFetching}

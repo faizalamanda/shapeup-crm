@@ -4,8 +4,8 @@ import { supabase } from '@/lib/supabase'
 
 export interface FilterRule {
   id: string
-  field: 'ltv' | 'aov' | 'total_order_count' | 'days_since_last_order' | 'last_order_status' | 'last_order_date' | 'joined_at' | 'rfm_segment' | 'product_name'
-  operator: 'greater_or_equal' | 'less_or_equal' | 'equal' | 'greater' | 'less' | 'after' | 'before' | 'between' | 'is' | 'is_not' | 'contains'
+  field: 'ltv' | 'aov' | 'total_order_count' | 'days_since_last_order' | 'last_order_status' | 'last_order_date' | 'joined_at' | 'rfm_segment' | 'product_name' | 'tags'
+  operator: 'greater_or_equal' | 'less_or_equal' | 'equal' | 'greater' | 'less' | 'after' | 'before' | 'between' | 'is' | 'is_not' | 'is_all' | 'is_empty' | 'contains'
   value: string
 }
 
@@ -17,6 +17,7 @@ interface FilterBarProps {
   setShowCharts: (show: boolean) => void
   availableStatuses: string[]
   availableProducts: string[]
+  availableTags?: { tag: string; count: number }[]
   businessId: string
   userId: string
   isFetching?: boolean
@@ -42,6 +43,8 @@ const DEFAULT_PRESETS = [
   { key: 'one_time', label: 'One-Timer',        emoji: '👤', rules: [{ field: 'total_order_count', operator: 'equal', value: '1' }] },
 ]
 
+const PRESET_TAG_SUGGESTIONS = ['VIP', 'RESELLER', 'GROSIR', 'DROPSHIP', 'PRIORITY', 'REPEAT', 'PROMO']
+
 function uid() { return Math.random().toString(36).slice(2) }
 
 export function FilterBar({
@@ -52,6 +55,7 @@ export function FilterBar({
   setShowCharts,
   availableStatuses,
   availableProducts,
+  availableTags = [],
   businessId,
   userId,
   isFetching = false,
@@ -62,7 +66,7 @@ export function FilterBar({
 
   // Unified Filter Popover State
   const [popoverOpen, setPopoverOpen] = useState(false)
-  const [activeCategory, setActiveCategory] = useState<'main' | 'product' | 'status' | 'ltv' | 'date' | 'rfm' | 'order_count' | 'days_since'>('main')
+  const [activeCategory, setActiveCategory] = useState<'main' | 'product' | 'status' | 'ltv' | 'date' | 'rfm' | 'order_count' | 'days_since' | 'tags'>('main')
 
   // Product Filter State
   const existingProductRule = pendingRules.find(r => r.field === 'product_name')
@@ -93,6 +97,18 @@ export function FilterBar({
   const [daysOperator, setDaysOperator] = useState<'greater_or_equal' | 'less_or_equal'>((existingDaysRule?.operator as any) || 'greater_or_equal')
   const [daysInput, setDaysInput] = useState(existingDaysRule?.value || '')
 
+  // Tags / Labels Filter State
+  const existingTagsRule = pendingRules.find(r => r.field === 'tags')
+  const [tagOperator, setTagOperator] = useState<'is' | 'is_all' | 'is_not' | 'is_empty'>(
+    (existingTagsRule?.operator as any) || 'is'
+  )
+  const [selectedTagsInput, setSelectedTagsInput] = useState<string[]>(
+    existingTagsRule?.value && existingTagsRule.operator !== 'is_empty'
+      ? existingTagsRule.value.split(',').map(s => s.trim()).filter(Boolean)
+      : []
+  )
+  const [tagSearchInput, setTagSearchInput] = useState('')
+
   // Presets & Modal State
   const [savedPresets, setSavedPresets] = useState<any[]>([])
   const [activePresetKey, setActivePresetKey] = useState<string>('all')
@@ -122,6 +138,18 @@ export function FilterBar({
     if (pr) {
       setProductOperator((pr.operator as any) || 'contains')
       setProductSearchInput(pr.value || '')
+    }
+    const tr = rules.find(r => r.field === 'tags')
+    if (tr) {
+      setTagOperator((tr.operator as any) || 'is')
+      setSelectedTagsInput(
+        tr.value && tr.operator !== 'is_empty'
+          ? tr.value.split(',').map(s => s.trim()).filter(Boolean)
+          : []
+      )
+    } else {
+      setTagOperator('is')
+      setSelectedTagsInput([])
     }
   }, [rules])
 
@@ -355,6 +383,37 @@ export function FilterBar({
     setActiveCategory('main')
   }
 
+  const handleApplyTagsFilter = (opOverride?: 'is' | 'is_all' | 'is_not' | 'is_empty') => {
+    const op = opOverride || tagOperator
+    const existing = pendingRules.filter(r => r.field !== 'tags')
+    if (op === 'is_empty') {
+      setPendingRules([...existing, {
+        id: uid(),
+        field: 'tags',
+        operator: 'is_empty',
+        value: '__empty__'
+      }])
+    } else if (selectedTagsInput.length === 0) {
+      setPendingRules(existing)
+    } else {
+      setPendingRules([...existing, {
+        id: uid(),
+        field: 'tags',
+        operator: op,
+        value: selectedTagsInput.join(',')
+      }])
+    }
+    setActivePresetKey('custom')
+    setPopoverOpen(false)
+    setActiveCategory('main')
+  }
+
+  const toggleSelectedTag = (tagVal: string) => {
+    setSelectedTagsInput(prev =>
+      prev.includes(tagVal) ? prev.filter(t => t !== tagVal) : [...prev, tagVal]
+    )
+  }
+
   const removeRule = (id: string) => {
     const removedRule = pendingRules.find(r => r.id === id)
     setPendingRules(pendingRules.filter(r => r.id !== id))
@@ -367,6 +426,11 @@ export function FilterBar({
     }
     if (removedRule?.field === 'total_order_count') setCountInput('')
     if (removedRule?.field === 'days_since_last_order') setDaysInput('')
+    if (removedRule?.field === 'tags') {
+      setSelectedTagsInput([])
+      setTagOperator('is')
+      setTagSearchInput('')
+    }
   }
 
   // Multi-select for Last Order Status
@@ -403,7 +467,20 @@ export function FilterBar({
   }
 
   // Format Chip Text for Badge
-  const getRuleChipLabel = (rule: FilterRule): { fieldLabel: string; valueLabel: string; category: 'product' | 'status' | 'ltv' | 'date' | 'rfm' | 'order_count' | 'days_since' } => {
+  const getRuleChipLabel = (rule: FilterRule): { fieldLabel: string; valueLabel: string; category: 'product' | 'status' | 'ltv' | 'date' | 'rfm' | 'order_count' | 'days_since' | 'tags' } => {
+    if (rule.field === 'tags') {
+      if (rule.operator === 'is_empty') {
+        return { fieldLabel: 'Label', valueLabel: 'Tanpa Label', category: 'tags' }
+      }
+      const tagsList = rule.value.split(',').map(s => s.trim()).filter(Boolean)
+      if (rule.operator === 'is_all') {
+        return { fieldLabel: 'Label (Semua)', valueLabel: tagsList.join(' & '), category: 'tags' }
+      }
+      if (rule.operator === 'is_not') {
+        return { fieldLabel: 'Bukan Label', valueLabel: tagsList.join(', '), category: 'tags' }
+      }
+      return { fieldLabel: 'Label', valueLabel: tagsList.join(' / '), category: 'tags' }
+    }
     if (rule.field === 'product_name') {
       const opLabel = rule.operator === 'contains' ? 'berisi' : rule.operator === 'is_not' ? 'tidak berisi' : '='
       return { fieldLabel: 'Produk Order', valueLabel: `${opLabel} "${rule.value}"`, category: 'product' }
@@ -501,6 +578,7 @@ export function FilterBar({
               {pendingRules.map(rule => {
                 const { fieldLabel, valueLabel, category } = getRuleChipLabel(rule)
                 const isProduct = rule.field === 'product_name'
+                const isTags = rule.field === 'tags'
                 return (
                   <span
                     key={rule.id}
@@ -511,10 +589,10 @@ export function FilterBar({
                     style={{
                       display: 'inline-flex', alignItems: 'center', gap: '6px',
                       padding: '4px 10px', borderRadius: '7px', cursor: 'pointer',
-                      background: isProduct ? '#FEF3C7' : 'var(--su-primary-light)',
-                      border: isProduct ? '1px solid rgba(245,158,11,0.35)' : '1px solid rgba(37,99,235,0.25)',
+                      background: isProduct ? '#FEF3C7' : isTags ? '#F5F3FF' : 'var(--su-primary-light)',
+                      border: isProduct ? '1px solid rgba(245,158,11,0.35)' : isTags ? '1px solid rgba(124,58,237,0.3)' : '1px solid rgba(37,99,235,0.25)',
                       fontSize: '12px', fontWeight: 700,
-                      color: isProduct ? '#B45309' : 'var(--su-primary)',
+                      color: isProduct ? '#B45309' : isTags ? '#6D28D9' : 'var(--su-primary)',
                       boxShadow: '0 1px 2px rgba(0,0,0,0.03)',
                       transition: 'transform 0.1s',
                     }}
@@ -637,6 +715,9 @@ export function FilterBar({
                   setEndDateInput('')
                   setCountInput('')
                   setDaysInput('')
+                  setSelectedTagsInput([])
+                  setTagOperator('is')
+                  setTagSearchInput('')
                   onApplyFilters('', [])
                 }}
                 style={{
@@ -690,6 +771,7 @@ export function FilterBar({
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <span style={{ fontSize: '13px', fontWeight: 800, color: 'var(--su-text)' }}>
                   {activeCategory === 'main' ? 'Pilih Kategori Filter Pelanggan' :
+                   activeCategory === 'tags' ? 'Label / Tag Pelanggan' :
                    activeCategory === 'product' ? 'Produk yang Pernah Di-order' :
                    activeCategory === 'ltv' ? 'Total Belanja (LTV)' :
                    activeCategory === 'status' ? 'Status Order Terakhir' :
@@ -751,7 +833,33 @@ export function FilterBar({
                   </div>
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    
+
+                    {/* 0. Label / Tag Pelanggan Category */}
+                    <button
+                      onClick={() => setActiveCategory('tags')}
+                      style={{
+                        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                        padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--su-border)',
+                        background: existingTagsRule ? '#F5F3FF' : 'white', cursor: 'pointer', textAlign: 'left',
+                        fontSize: '13px', fontWeight: 600, color: 'var(--su-text)', transition: 'all 0.12s',
+                      }}
+                      onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = 'var(--su-bg)' }}
+                      onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = existingTagsRule ? '#F5F3FF' : 'white' }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                        <span style={{ fontSize: '16px' }}>🏷️</span>
+                        <div>
+                          <div>Label / Tag Pelanggan</div>
+                          <div style={{ fontSize: '11px', color: 'var(--su-text-muted)', fontWeight: 400 }}>
+                            {existingTagsRule
+                              ? (existingTagsRule.operator === 'is_empty' ? 'Tanpa Label' : existingTagsRule.value)
+                              : 'Filter berdasarkan label VIP, Reseller, Grosir, dll.'}
+                          </div>
+                        </div>
+                      </div>
+                      <span style={{ fontSize: '12px', color: 'var(--su-primary)', fontWeight: 700 }}>Pilih ▾</span>
+                    </button>
+
                     {/* 1. Product Filter Category */}
                     <button
                       onClick={() => setActiveCategory('product')}
@@ -919,6 +1027,196 @@ export function FilterBar({
                   </div>
                 </div>
               )}
+
+              {/* ── 1b. TAGS / LABEL FILTER FORM ────────────────────────────── */}
+              {activeCategory === 'tags' && (() => {
+                const tagMap = new Map<string, number>()
+                availableTags.forEach(item => tagMap.set(item.tag, item.count))
+                PRESET_TAG_SUGGESTIONS.forEach(preset => {
+                  if (!tagMap.has(preset)) tagMap.set(preset, 0)
+                })
+                selectedTagsInput.forEach(sel => {
+                  if (!tagMap.has(sel)) tagMap.set(sel, 0)
+                })
+                const mergedTags = Array.from(tagMap.entries())
+                  .map(([tag, count]) => ({ tag, count }))
+                  .filter(item =>
+                    !tagSearchInput.trim() ||
+                    item.tag.toLowerCase().includes(tagSearchInput.trim().toLowerCase())
+                  )
+                const cleanCustomTag = tagSearchInput.trim().toUpperCase()
+                const exactTagExists = mergedTags.some(t => t.tag.toUpperCase() === cleanCustomTag)
+
+                return (
+                  <div>
+                    {/* Mode Operator */}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '6px', marginBottom: '10px' }}>
+                      {([
+                        { id: 'is', label: 'Salah satu (OR)' },
+                        { id: 'is_all', label: 'Semua label (AND)' },
+                        { id: 'is_not', label: 'Kecualikan' },
+                        { id: 'is_empty', label: 'Tanpa Label' },
+                      ] as const).map(op => (
+                        <button
+                          key={op.id}
+                          type="button"
+                          onClick={() => setTagOperator(op.id)}
+                          style={{
+                            padding: '6px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 700, cursor: 'pointer',
+                            border: tagOperator === op.id ? '1.5px solid #6D28D9' : '1px solid var(--su-border)',
+                            background: tagOperator === op.id ? '#F5F3FF' : 'white',
+                            color: tagOperator === op.id ? '#6D28D9' : 'var(--su-text-muted)',
+                          }}
+                        >
+                          {op.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {tagOperator !== 'is_empty' ? (
+                      <>
+                        <div style={{ marginBottom: '8px' }}>
+                          <input
+                            type="text"
+                            placeholder="Cari atau ketik nama label..."
+                            value={tagSearchInput}
+                            onChange={e => setTagSearchInput(e.target.value)}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter' && cleanCustomTag) {
+                                e.preventDefault()
+                                if (!selectedTagsInput.includes(cleanCustomTag)) {
+                                  setSelectedTagsInput(prev => [...prev, cleanCustomTag])
+                                }
+                                setTagSearchInput('')
+                              }
+                            }}
+                            style={{
+                              width: '100%', padding: '7px 10px', borderRadius: '7px',
+                              border: '1px solid var(--su-border)', fontSize: '12px', outline: 'none',
+                              boxSizing: 'border-box', fontWeight: 500,
+                            }}
+                          />
+                        </div>
+
+                        <div style={{
+                          maxHeight: '170px', overflowY: 'auto', border: '1px solid var(--su-border)',
+                          borderRadius: '8px', padding: '4px', background: '#FAFAFA', marginBottom: '12px',
+                          display: 'flex', flexDirection: 'column', gap: '2px',
+                        }}>
+                          {cleanCustomTag && !exactTagExists && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!selectedTagsInput.includes(cleanCustomTag)) {
+                                  setSelectedTagsInput(prev => [...prev, cleanCustomTag])
+                                }
+                                setTagSearchInput('')
+                              }}
+                              style={{
+                                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                                padding: '6px 8px', borderRadius: '6px', border: '1px dashed #6D28D9',
+                                background: '#F5F3FF', color: '#6D28D9', fontSize: '11px', fontWeight: 700, cursor: 'pointer',
+                              }}
+                            >
+                              <span>+ Pilih label "{cleanCustomTag}"</span>
+                            </button>
+                          )}
+
+                          {mergedTags.length === 0 ? (
+                            <div style={{ fontSize: '11px', color: 'var(--su-text-faint)', padding: '8px', fontStyle: 'italic' }}>
+                              Tidak ada label yang cocok.
+                            </div>
+                          ) : (
+                            mergedTags.map(({ tag, count }) => {
+                              const checked = selectedTagsInput.includes(tag)
+                              return (
+                                <label
+                                  key={tag}
+                                  style={{
+                                    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                                    padding: '6px 8px', borderRadius: '6px', cursor: 'pointer',
+                                    background: checked ? '#F5F3FF' : 'transparent',
+                                    fontSize: '12px', fontWeight: checked ? 700 : 500,
+                                    color: checked ? '#5B21B6' : 'var(--su-text)',
+                                  }}
+                                >
+                                  <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => toggleSelectedTag(tag)}
+                                      style={{ cursor: 'pointer' }}
+                                    />
+                                    <span>{tag}</span>
+                                  </span>
+                                  {count > 0 && (
+                                    <span style={{
+                                      fontSize: '10px', fontWeight: 700, color: '#6B7280',
+                                      background: '#E5E7EB', padding: '1px 6px', borderRadius: '99px',
+                                    }}>
+                                      {count.toLocaleString('id-ID')}
+                                    </span>
+                                  )}
+                                </label>
+                              )
+                            })
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <div style={{
+                        padding: '10px 12px', borderRadius: '8px', background: '#F5F3FF',
+                        border: '1px solid rgba(109,40,217,0.2)', fontSize: '12px', color: '#5B21B6',
+                        marginBottom: '12px', fontWeight: 600,
+                      }}>
+                        Menampilkan pelanggan yang belum memiliki label sama sekali.
+                      </div>
+                    )}
+
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', paddingTop: '8px', borderTop: '1px solid var(--su-border)' }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedTagsInput([])
+                          setPendingRules(pendingRules.filter(r => r.field !== 'tags'))
+                          setPopoverOpen(false)
+                          setActiveCategory('main')
+                        }}
+                        style={{
+                          border: 'none', background: 'none', fontSize: '11px',
+                          color: 'var(--su-danger)', cursor: 'pointer', fontWeight: 700,
+                        }}
+                      >
+                        Hapus Filter Label
+                      </button>
+                      <div style={{ display: 'flex', gap: '8px' }}>
+                        <button
+                          type="button"
+                          onClick={() => setActiveCategory('main')}
+                          style={{
+                            padding: '6px 14px', borderRadius: '7px', cursor: 'pointer',
+                            background: 'white', border: '1px solid var(--su-border)',
+                            fontSize: '12px', fontWeight: 600, color: 'var(--su-text-muted)',
+                          }}
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleApplyTagsFilter()}
+                          style={{
+                            padding: '6px 16px', borderRadius: '7px', cursor: 'pointer',
+                            background: '#6D28D9', border: 'none', color: 'white',
+                            fontSize: '12px', fontWeight: 800, boxShadow: '0 1px 3px rgba(109,40,217,0.3)',
+                          }}
+                        >
+                          Terapkan
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )
+              })()}
 
               {/* ── 2. PRODUCT FILTER FORM ─────────────────────────────────── */}
               {activeCategory === 'product' && (

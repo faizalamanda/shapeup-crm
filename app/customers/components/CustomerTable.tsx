@@ -103,7 +103,9 @@ function CustomerTagList({ c, onTagUpdate }: { c: any; onTagUpdate?: (id: string
   const [saving, setSaving] = useState(false)
   const [deletingTag, setDeletingTag] = useState<string | null>(null)
 
-  const customTags: string[] = c.metadata?.tags || []
+  const customTags: string[] = Array.isArray(c.metadata?.tags)
+    ? c.metadata.tags
+    : (Array.isArray(c.tags) ? c.tags : [])
 
   const handleAddTag = async (newTag: string) => {
     const cleanTag = newTag.trim().toUpperCase()

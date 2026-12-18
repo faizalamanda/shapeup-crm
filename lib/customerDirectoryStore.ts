@@ -126,10 +126,11 @@ function clearAnalyticsCache(businessId?: string) {
   try {
     if (businessId) {
       sessionStorage.removeItem(getAnalyticsCacheKey(businessId))
+      sessionStorage.removeItem(`su_customers_v3_${businessId}`)
     } else {
       for (let i = sessionStorage.length - 1; i >= 0; i--) {
         const k = sessionStorage.key(i)
-        if (k && (k.startsWith('su_customers_v2_') || k.startsWith('su_cust_dir_v1_'))) {
+        if (k && (k.startsWith('su_customers_v2_') || k.startsWith('su_customers_v3_') || k.startsWith('su_cust_dir_v1_'))) {
           sessionStorage.removeItem(k)
         }
       }
