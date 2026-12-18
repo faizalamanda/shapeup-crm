@@ -91,7 +91,7 @@ export default function ProductionStationsTab({
 
   const filteredCategories = useMemo(() => {
     const q = categorySearch.trim().toLowerCase()
-    return q ? categories.filter((c) => c.name.toLowerCase().includes(q)) : categories
+    return q ? categories.filter((c) => (c.name || '').toLowerCase().includes(q)) : categories
   }, [categories, categorySearch])
 
   const buildHeaders = () => {

@@ -146,6 +146,7 @@ export default function ReceiptSettingsModal({
 
   const [activeTab, setActiveTab] = useState<string>('printers')
   const prevIsOpenRef = useRef(false)
+  const lastLocalModeChangeAtRef = useRef<number>(0)
 
   // Device Printers Registry State
   const [devicePrinters, setDevicePrinters] = useState<DevicePrinterEntry[]>([])
@@ -212,8 +213,12 @@ export default function ReceiptSettingsModal({
           setLoadedCategories(data.categories)
         }
         syncProductionStationCache(data.stations || [], data.categories || [])
-        const serverMode = data.posMode === 'retail' || data.posMode === 'fnb' ? data.posMode : null
-        if (serverMode) {
+        const recentlyChangedLocally = Date.now() - lastLocalModeChangeAtRef.current < 2000
+        const serverMode =
+          data.posModePersisted !== false && (data.posMode === 'retail' || data.posMode === 'fnb')
+            ? data.posMode
+            : null
+        if (serverMode && !recentlyChangedLocally) {
           setCurrentPosMode(resolvePosMode(activeBusiness, serverMode))
           if (typeof window !== 'undefined') {
             localStorage.setItem('shapeup_pos_mode', serverMode)
@@ -249,6 +254,7 @@ export default function ReceiptSettingsModal({
 
     if (isTransitionToOpen) {
       hasHydratedRef.current = false
+      setCurrentPosMode(resolvePosMode(activeBusiness))
       const s = getStoredReceiptSettings(defaultBusinessName)
       setStoreName(s.storeName)
       setAddress(s.address)
@@ -371,6 +377,7 @@ export default function ReceiptSettingsModal({
   }
 
   const handleChangePosMode = async (newMode: 'retail' | 'fnb') => {
+    lastLocalModeChangeAtRef.current = Date.now()
     setCurrentPosMode(resolvePosMode(activeBusiness, newMode))
     if (newMode === 'retail' && activeTab === 'stations') {
       setActiveTab('mode')
@@ -796,7 +803,7 @@ export default function ReceiptSettingsModal({
           />
         )}
 
-        {activeTab === 'stations' && !posMode.isRetail && (
+        {activeTab === 'stations' && (
           <ProductionStationsTab
             businessId={targetBizId}
             stations={modularStations}

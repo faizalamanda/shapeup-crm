@@ -340,7 +340,11 @@ export default function POSWorkspace({
         const data = res.ok ? await res.json().catch(() => null) : null
         if (!cancelled && data) {
           syncProductionStationCache(data.stations || [], data.categories || [])
-          if ((data.posMode === 'retail' || data.posMode === 'fnb') && typeof window !== 'undefined') {
+          if (
+            data.posModePersisted !== false &&
+            (data.posMode === 'retail' || data.posMode === 'fnb') &&
+            typeof window !== 'undefined'
+          ) {
             localStorage.setItem('shapeup_pos_mode', data.posMode)
             window.dispatchEvent(new CustomEvent('shapeup:pos-mode-changed', { detail: { mode: data.posMode } }))
           }

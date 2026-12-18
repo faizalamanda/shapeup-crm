@@ -61,11 +61,13 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: catErr.message }, { status: 500 })
     }
 
+    const hasPersistedMode = !bizRes.error && Boolean(bizRes.data?.pos_mode)
     return NextResponse.json({
       stations: stRes.data || [],
       categories: categories || [],
       printers: prtRes.data || [],
-      posMode: bizRes.data?.pos_mode || 'retail',
+      posMode: hasPersistedMode ? bizRes.data!.pos_mode : null,
+      posModePersisted: hasPersistedMode,
       industry: bizRes.data?.industry || 'retail'
     })
   } catch (err: any) {
