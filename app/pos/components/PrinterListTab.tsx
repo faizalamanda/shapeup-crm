@@ -104,10 +104,8 @@ export default function PrinterListTab({
   const platformLabel = useMemo(() => detectDevicePlatformLabel(), [])
   const deviceId = useMemo(() => getOrCreatePrinterDeviceId(), [])
 
-  // Responsive layout state: Smartphone (<768px) drill-down vs Tablet/Desktop (>=768px) Master-Detail
-  const [isMobileView, setIsMobileView] = useState(false)
-  const [mobilePane, setMobilePane] = useState<'list' | DetailPaneMode>('list')
-  const [desktopPane, setDesktopPane] = useState<DetailPaneMode>('detail')
+  // Single-pane drill-down on right side of SettingsModal (keeps overall modal 2-column on desktop/tablet)
+  const [activePane, setActivePane] = useState<'list' | DetailPaneMode>('list')
   const [selectedPrinterId, setSelectedPrinterId] = useState<string | null>(() => printers[0]?.id ?? null)
 
   // Local Print Agent state (Desktop & PC Sharing)
@@ -145,15 +143,11 @@ export default function PrinterListTab({
 
   useEffect(() => {
     setSelectedAgentOs(detectClientPcOs())
-    const syncViewport = () => setIsMobileView(window.innerWidth < 768)
-    syncViewport()
-    window.addEventListener('resize', syncViewport)
-    return () => window.removeEventListener('resize', syncViewport)
   }, [])
 
-  // Hardware Back support on smartphone drill-down (LIFO inside SettingsModal)
-  useModalBackHandler(isMobileView && mobilePane !== 'list', () => {
-    setMobilePane('list')
+  // Hardware Back support for drill-down (LIFO inside SettingsModal)
+  useModalBackHandler(activePane !== 'list', () => {
+    setActivePane('list')
   })
 
   // Keep selectedPrinterId valid when printers array updates
@@ -272,7 +266,7 @@ export default function PrinterListTab({
     setWebBtDevices(collected)
   }, [isNativeAndroid, agentPrinters])
 
-  const isAddViewActive = isMobileView ? mobilePane === 'add' : desktopPane === 'add'
+  const isAddViewActive = activePane === 'add'
 
   useEffect(() => {
     if (isAddViewActive && !isNativeAndroid) {
@@ -314,11 +308,7 @@ export default function PrinterListTab({
     setRemoteAgentMsg(null)
     setStatusFeedback(null)
 
-    if (isMobileView) {
-      setMobilePane('add')
-    } else {
-      setDesktopPane('add')
-    }
+    setActivePane('add')
 
     if (isNativeAndroid) {
       onRefreshAndroidPaired()
@@ -388,8 +378,7 @@ export default function PrinterListTab({
     setSelectedPrinterId(entry.id)
     setShowCalibration(false)
     setShowManualAdd(false)
-    setDesktopPane('detail')
-    setMobilePane('detail')
+    setActivePane('detail')
     setStatusFeedback({
       type: 'ok',
       msg: `Printer "${entry.name}" ditambahkan. Atur tugasnya di bawah lalu Uji Cetak.`
@@ -433,9 +422,7 @@ export default function PrinterListTab({
     const nextList = printers.filter((p) => p.id !== printerId)
     onUpdatePrinters(nextList)
     setSelectedPrinterId(nextList[0]?.id ?? null)
-    if (isMobileView) {
-      setMobilePane('list')
-    }
+    setActivePane('list')
     setStatusFeedback({ type: 'ok', msg: `Printer "${target.name}" dihapus dari perangkat ini.` })
   }
 
@@ -646,8 +633,25 @@ export default function PrinterListTab({
         </div>
 
         {selectedAgentOs === 'linux' && (
-          <div className="bg-white/90 border border-amber-200 rounded-lg p-2.5 space-y-1.5 text-[11px]">
-            <div>Jalankan 1 kali di Terminal (otomatis aktif di background &amp; restart PC):</div>
+          <div className="bg-white/90 border border-amber-200 rounded-lg p-2.5 space-y-2 text-[11px]">
+            <div>
+              <span className="font-semibold text-slate-800">1. Pastikan Node.js terpasang</span> (jika belum):
+            </div>
+            <div className="flex items-center gap-1.5">
+              <code className="flex-1 bg-slate-900 text-emerald-300 px-2 py-1 rounded font-mono text-[10px] overflow-x-auto">
+                sudo apt update &amp;&amp; sudo apt install -y nodejs
+              </code>
+              <button
+                type="button"
+                onClick={() => handleCopyCommand('sudo apt update && sudo apt install -y nodejs')}
+                className="px-2 py-1 rounded bg-slate-200 text-slate-800 text-[10px] font-semibold shrink-0 cursor-pointer"
+              >
+                {copiedCmd === 'sudo apt update && sudo apt install -y nodejs' ? 'Tersalin' : 'Salin'}
+              </button>
+            </div>
+            <div>
+              <span className="font-semibold text-slate-800">2. Jalankan 1x di Terminal</span> (otomatis aktif di background &amp; saat PC restart):
+            </div>
             <div className="flex items-center gap-1.5">
               <code className="flex-1 bg-slate-900 text-emerald-300 px-2 py-1 rounded font-mono text-[10px] overflow-x-auto">
                 chmod +x shapeup-print-agent-ubuntu.sh &amp;&amp; ./shapeup-print-agent-ubuntu.sh
@@ -664,6 +668,9 @@ export default function PrinterListTab({
                   : 'Salin'}
               </button>
             </div>
+            <div>
+              <span className="font-semibold text-slate-800">3. Buka akses firewall</span> (opsional jika diakses dari HP/Tablet WiFi):
+            </div>
             <div className="flex items-center gap-1.5">
               <code className="flex-1 bg-slate-900 text-emerald-300 px-2 py-1 rounded font-mono text-[10px] overflow-x-auto">
                 sudo ufw allow 19191/tcp
@@ -676,18 +683,33 @@ export default function PrinterListTab({
                 {copiedCmd === 'sudo ufw allow 19191/tcp' ? 'Tersalin' : 'Salin'}
               </button>
             </div>
+            <div className="text-[10px] text-slate-500 pt-0.5">
+              Cek status service: <code className="font-mono text-slate-700">systemctl --user status shapeup-print-agent.service</code>
+            </div>
           </div>
         )}
 
         {selectedAgentOs === 'windows' && (
-          <div className="bg-white/90 border border-amber-200 rounded-lg p-2.5 text-[11px] text-slate-700">
-            Klik ganda <code>shapeup-print-agent-windows.bat</code> (cukup 1 kali; otomatis jalan terus di background).
+          <div className="bg-white/90 border border-amber-200 rounded-lg p-2.5 space-y-1.5 text-[11px] text-slate-700">
+            <div>
+              <span className="font-semibold text-slate-800">1. Pastikan Node.js LTS terpasang</span> dari{' '}
+              <span className="font-mono text-slate-900">https://nodejs.org</span>.
+            </div>
+            <div>
+              <span className="font-semibold text-slate-800">2. Klik ganda</span>{' '}
+              <code>shapeup-print-agent-windows.bat</code> (cukup 1 kali; otomatis jalan senyap di background termasuk saat Windows restart).
+            </div>
+            <div className="text-[10px] text-slate-500">
+              Jika muncul pop-up Windows Defender Firewall, klik <strong>Allow access</strong>.
+            </div>
           </div>
         )}
 
         {selectedAgentOs === 'macos' && (
           <div className="bg-white/90 border border-amber-200 rounded-lg p-2.5 space-y-1.5 text-[11px]">
-            <div>Jalankan 1 kali di Terminal (otomatis jalan terus di background):</div>
+            <div>
+              <span className="font-semibold text-slate-800">1. Pastikan Node.js terpasang</span>, lalu jalankan 1x di Terminal (otomatis jalan terus di background):
+            </div>
             <div className="flex items-center gap-1.5">
               <code className="flex-1 bg-slate-900 text-emerald-300 px-2 py-1 rounded font-mono text-[10px] overflow-x-auto">
                 chmod +x shapeup-print-agent-mac.command &amp;&amp; ./shapeup-print-agent-mac.command
@@ -728,24 +750,38 @@ export default function PrinterListTab({
       </div>
 
       {!isNativeAndroid && (
-        <button
-          type="button"
-          onClick={() => (agentOnline ? refreshLocalAgent(true) : setShowAgentGuide((v) => !v))}
-          className={`w-full text-left px-3 py-2 rounded-xl border text-[11px] font-medium flex items-center justify-between cursor-pointer ${
+        <div
+          className={`w-full px-3.5 py-2.5 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
             agentOnline
-              ? 'bg-emerald-50/70 border-emerald-200 text-emerald-800'
-              : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+              ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+              : 'bg-slate-50 border-slate-200 text-slate-700'
           }`}
         >
-          <span>
+          <span className="font-semibold">
             {isCheckingAgent
-              ? 'Memeriksa printer PC...'
+              ? 'Memeriksa service printer PC...'
               : agentOnline
-              ? `Printer PC Aktif (${agentPrinters.length})`
-              : 'Hubungkan Printer PC (Ubuntu / Win)'}
+              ? `Service Printer PC Aktif (${agentPrinters.length} printer)`
+              : 'Service Printer PC Belum Aktif'}
           </span>
-          <span className="text-slate-400">›</span>
-        </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowAgentGuide((v) => !v)}
+              className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer"
+            >
+              {showAgentGuide ? 'Tutup Panduan' : 'Panduan'}
+            </button>
+            <button
+              type="button"
+              disabled={isCheckingAgent}
+              onClick={() => refreshLocalAgent(true)}
+              className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-semibold text-blue-600 cursor-pointer disabled:opacity-50"
+            >
+              {isCheckingAgent ? 'Cek...' : 'Cek Ulang'}
+            </button>
+          </div>
+        </div>
       )}
 
       {printers.length === 0 ? (
@@ -756,7 +792,6 @@ export default function PrinterListTab({
       ) : (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100 shadow-2xs">
           {printers.map((printer) => {
-            const isSelected = !isMobileView && desktopPane === 'detail' && selectedPrinterId === printer.id
             return (
               <button
                 key={printer.id}
@@ -765,25 +800,19 @@ export default function PrinterListTab({
                   setSelectedPrinterId(printer.id)
                   setShowCalibration(false)
                   setStatusFeedback(null)
-                  if (isMobileView) {
-                    setMobilePane('detail')
-                  } else {
-                    setDesktopPane('detail')
-                  }
+                  setActivePane('detail')
                 }}
-                className={`w-full text-left px-3.5 py-3 min-h-[54px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                  isSelected ? 'bg-blue-50/80' : 'hover:bg-slate-50 active:bg-slate-100'
-                }`}
+                className="w-full text-left px-3.5 py-3 min-h-[54px] flex items-center justify-between gap-2 transition-colors cursor-pointer hover:bg-slate-50 active:bg-slate-100"
               >
                 <div className="min-w-0">
-                  <div className={`text-sm truncate ${isSelected ? 'font-bold text-blue-700' : 'font-semibold text-slate-900'}`}>
+                  <div className="text-sm truncate font-semibold text-slate-900">
                     {printer.name}
                   </div>
                   <div className="text-[11px] text-slate-500 truncate mt-0.5">
                     {formatPrinterSubtitle(printer)}
                   </div>
                 </div>
-                <span className={`text-base leading-none shrink-0 ${isSelected ? 'text-blue-600' : 'text-slate-300'}`}>
+                <span className="text-base leading-none shrink-0 text-slate-300">
                   ›
                 </span>
               </button>
@@ -798,30 +827,19 @@ export default function PrinterListTab({
   const renderAddPrinterPanel = () => (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          {isMobileView && (
-            <button
-              type="button"
-              onClick={() => setMobilePane('list')}
-              className="min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 cursor-pointer"
-            >
-              ‹ Kembali
-            </button>
-          )}
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setActivePane('list')}
+            className="min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer shrink-0"
+          >
+            ‹ Daftar Printer
+          </button>
           <div>
             <h4 className="text-sm font-bold text-slate-900">Tambah Printer</h4>
             <p className="text-[11px] text-slate-500">Ketuk nama printer untuk langsung menambahkan.</p>
           </div>
         </div>
-        {!isMobileView && printers.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setDesktopPane('detail')}
-            className="text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
-          >
-            Batal
-          </button>
-        )}
       </div>
 
       {/* Connection Selector */}
@@ -1286,6 +1304,21 @@ export default function PrinterListTab({
             </div>
           ) : (
             <>
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-[11px]">
+                <span className="text-slate-600">
+                  {agentOnline
+                    ? `Print Agent PC aktif (${agentPrinters.length} printer terdeteksi).`
+                    : 'Aktifkan service Print Agent agar cetak USB/PC berjalan langsung tanpa dialog.'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowAgentGuide((v) => !v)}
+                  className="font-semibold text-blue-600 hover:underline cursor-pointer shrink-0"
+                >
+                  {showAgentGuide ? 'Tutup Panduan' : 'Panduan Aktivasi Service PC'}
+                </button>
+              </div>
+
               {(agentPrinters.length > 0 || osDetectedPrinters.length > 0) ? (
                 <div className="bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
                   {(agentPrinters.length > 0 ? agentPrinters : osDetectedPrinters).map((p) => (
@@ -1383,16 +1416,14 @@ export default function PrinterListTab({
       <div className="space-y-3">
         {/* Header */}
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            {isMobileView && (
-              <button
-                type="button"
-                onClick={() => setMobilePane('list')}
-                className="min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 shrink-0 cursor-pointer"
-              >
-                ‹ Daftar
-              </button>
-            )}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setActivePane('list')}
+              className="min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0 cursor-pointer"
+            >
+              ‹ Daftar Printer
+            </button>
             <div className="min-w-0">
               <h4 className="text-sm font-bold text-slate-900 truncate">{selectedPrinter.name}</h4>
               <div className="text-[11px] text-slate-500 truncate">
@@ -1566,16 +1597,11 @@ export default function PrinterListTab({
         </div>
       )}
 
-      {isMobileView ? (
-        mobilePane === 'list' ? renderMasterList() : mobilePane === 'add' ? renderAddPrinterPanel() : renderDetailPanel()
-      ) : (
-        <div className="grid grid-cols-12 gap-4 items-start">
-          <div className="col-span-5 lg:col-span-4">{renderMasterList()}</div>
-          <div className="col-span-7 lg:col-span-8">
-            {desktopPane === 'add' ? renderAddPrinterPanel() : renderDetailPanel()}
-          </div>
-        </div>
-      )}
+      {activePane === 'list'
+        ? renderMasterList()
+        : activePane === 'add'
+        ? renderAddPrinterPanel()
+        : renderDetailPanel()}
     </div>
   )
 }

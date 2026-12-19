@@ -25,9 +25,7 @@ export default function ProductionStationsTab({
   onUpdatePrinters,
   onStationsChanged
 }: Props) {
-  const [isMobileView, setIsMobileView] = useState(false)
-  const [mobilePane, setMobilePane] = useState<'list' | 'detail' | 'add'>('list')
-  const [desktopPane, setDesktopPane] = useState<'detail' | 'add'>('detail')
+  const [activePane, setActivePane] = useState<'list' | 'detail' | 'add'>('list')
   const [selectedStationId, setSelectedStationId] = useState<string | null>(() => stations[0]?.id ?? null)
 
   // Add Station form state
@@ -43,15 +41,8 @@ export default function ProductionStationsTab({
   const [savingCatId, setSavingCatId] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null)
 
-  useEffect(() => {
-    const syncViewport = () => setIsMobileView(window.innerWidth < 768)
-    syncViewport()
-    window.addEventListener('resize', syncViewport)
-    return () => window.removeEventListener('resize', syncViewport)
-  }, [])
-
-  useModalBackHandler(isMobileView && mobilePane !== 'list', () => {
-    setMobilePane('list')
+  useModalBackHandler(activePane !== 'list', () => {
+    setActivePane('list')
   })
 
   useEffect(() => {
@@ -116,11 +107,7 @@ export default function ProductionStationsTab({
     setAddName('')
     setAddIcon('🍳')
     setFeedback(null)
-    if (isMobileView) {
-      setMobilePane('add')
-    } else {
-      setDesktopPane('add')
-    }
+    setActivePane('add')
   }
 
   const handleCreateStation = async (e?: React.FormEvent) => {
@@ -160,8 +147,7 @@ export default function ProductionStationsTab({
       if (data?.station?.id) {
         setSelectedStationId(data.station.id)
       }
-      setDesktopPane('detail')
-      setMobilePane('detail')
+      setActivePane('detail')
       setFeedback({ type: 'ok', msg: `Stasiun "${cleanName}" ditambahkan. Pilih kategori menu dan printer tujuannya.` })
     } catch {
       setFeedback({ type: 'err', msg: 'Gagal terhubung ke server.' })
@@ -348,9 +334,7 @@ export default function ProductionStationsTab({
       onUpdatePrinters(nextPrinters)
 
       await onStationsChanged()
-      if (isMobileView) {
-        setMobilePane('list')
-      }
+      setActivePane('list')
       setFeedback({ type: 'ok', msg: `Stasiun "${station.name}" dihapus dari bisnis.` })
     } finally {
       setIsSaving(false)
@@ -383,7 +367,6 @@ export default function ProductionStationsTab({
       ) : (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100 shadow-2xs">
           {stations.map((st) => {
-            const isSelected = !isMobileView && desktopPane === 'detail' && selectedStationId === st.id
             const assignedPrinter = getStationAssignedPrinter(st)
             const catCount = getStationCategories(st.id).length
             return (
@@ -393,24 +376,14 @@ export default function ProductionStationsTab({
                 onClick={() => {
                   setSelectedStationId(st.id)
                   setFeedback(null)
-                  if (isMobileView) {
-                    setMobilePane('detail')
-                  } else {
-                    setDesktopPane('detail')
-                  }
+                  setActivePane('detail')
                 }}
-                className={`w-full text-left px-3.5 py-3 min-h-[54px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                  isSelected ? 'bg-emerald-50/80' : 'hover:bg-slate-50 active:bg-slate-100'
-                }`}
+                className="w-full text-left px-3.5 py-3 min-h-[54px] flex items-center justify-between gap-2 transition-colors cursor-pointer hover:bg-slate-50 active:bg-slate-100"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <span className="text-base shrink-0">{st.icon || '🍳'}</span>
                   <div className="min-w-0">
-                    <div
-                      className={`text-sm truncate ${
-                        isSelected ? 'font-bold text-emerald-800' : 'font-semibold text-slate-900'
-                      }`}
-                    >
+                    <div className="text-sm truncate font-semibold text-slate-900">
                       {st.name}
                     </div>
                     <div className="text-[11px] text-slate-500 truncate mt-0.5">
@@ -418,7 +391,7 @@ export default function ProductionStationsTab({
                     </div>
                   </div>
                 </div>
-                <span className={`text-base leading-none shrink-0 ${isSelected ? 'text-emerald-600' : 'text-slate-300'}`}>
+                <span className="text-base leading-none shrink-0 text-slate-300">
                   ›
                 </span>
               </button>
@@ -432,30 +405,19 @@ export default function ProductionStationsTab({
   const renderAddPanel = () => (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          {isMobileView && (
-            <button
-              type="button"
-              onClick={() => setMobilePane('list')}
-              className="min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 cursor-pointer"
-            >
-              ‹ Kembali
-            </button>
-          )}
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setActivePane('list')}
+            className="min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer shrink-0"
+          >
+            ‹ Daftar Stasiun
+          </button>
           <div>
             <h4 className="text-sm font-bold text-slate-900">Tambah Stasiun</h4>
             <p className="text-[11px] text-slate-500">Berlaku otomatis untuk seluruh kasir di bisnis ini.</p>
           </div>
         </div>
-        {!isMobileView && stations.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setDesktopPane('detail')}
-            className="text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
-          >
-            Batal
-          </button>
-        )}
       </div>
 
       <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3 shadow-2xs">
@@ -529,16 +491,14 @@ export default function ProductionStationsTab({
     return (
       <div className="space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            {isMobileView && (
-              <button
-                type="button"
-                onClick={() => setMobilePane('list')}
-                className="min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 shrink-0 cursor-pointer"
-              >
-                ‹ Daftar
-              </button>
-            )}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setActivePane('list')}
+              className="min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0 cursor-pointer"
+            >
+              ‹ Daftar Stasiun
+            </button>
             <div className="min-w-0">
               <h4 className="text-sm font-bold text-slate-900 truncate">
                 {selectedStation.icon || '🍳'} {selectedStation.name}
@@ -728,16 +688,11 @@ export default function ProductionStationsTab({
         </div>
       )}
 
-      {isMobileView ? (
-        mobilePane === 'list' ? renderMasterList() : mobilePane === 'add' ? renderAddPanel() : renderDetailPanel()
-      ) : (
-        <div className="grid grid-cols-12 gap-4 items-start">
-          <div className="col-span-5 lg:col-span-4">{renderMasterList()}</div>
-          <div className="col-span-7 lg:col-span-8">
-            {desktopPane === 'add' ? renderAddPanel() : renderDetailPanel()}
-          </div>
-        </div>
-      )}
+      {activePane === 'list'
+        ? renderMasterList()
+        : activePane === 'add'
+        ? renderAddPanel()
+        : renderDetailPanel()}
     </div>
   )
 }
