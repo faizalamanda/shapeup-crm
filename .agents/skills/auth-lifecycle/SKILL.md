@@ -178,3 +178,20 @@ Di `/register` dan `/reset-password`, sediakan indikator visual langsung saat pe
   </div>
 )}
 ```
+
+---
+
+### 5. Preservasi Key Perangkat POS saat Logout & Ganti Kasir (`UserContext.tsx`)
+
+Di [`components/UserContext.tsx`](file:///home/faiz-jazuli/shapeup-crm/components/UserContext.tsx), pembersihan `localStorage` pada 3 jalur (`loadProfileAndBusinesses`, `clearCachedUserData`, dan `handleLogout`) **WAJIB** menggunakan guard `!isPreservedDeviceLocalKey(key)` agar konfigurasi perangkat keras & antrian offline tidak ikut terhapus saat logout, sesi habis, atau ganti kasir di device yang sama.
+
+- **Key yang WAJIB dipertahankan:**
+  - `shapeup_pos_printer_device_id` & `shapeup_pos_device_printers_v1_*` (daftar printer fisik perangkat)
+  - `shapeup_pos_bt_*` (pairing printer Bluetooth)
+  - `shapeup_pos_receipt_settings` & `shapeup_pos_kitchen_settings` (kalibrasi kertas, header/footer, aturan cetak)
+  - `shapeup_pos_device_tag_v1`, `shapeup_pos_local_seq_v2_*`, `shapeup_pos_offline_seq_v1_*`, `shapeup_pos_outbox_mirror_v1_*` (antrian & nomor urut offline)
+- **Key yang TETAP WAJIB dihapus:**
+  - `sb-*` (token & sesi Supabase Auth)
+  - `su_*` & `cache_*` (profil, bisnis aktif, cache dashboard/direktori/POS hub)
+  - `shapeup_pos_stations`, `shapeup_pos_cat_map`, `shapeup_pos_mode` (di-sync ulang dari server sesuai bisnis aktif)
+  - `sessionStorage.clear()` saat logout tetap dijalankan.

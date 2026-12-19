@@ -92,6 +92,7 @@ Semua modal fitur yang berfungsi sebagai layar kerja/detail (misal: Detail Pesan
 Untuk modal pengaturan multi-bagian (`@/components/SettingsModal`), gunakan pola adaptif berikut:
 - **Mobile (`< 768px`):** Tampil full-screen (`h-[100dvh]`) dengan tampilan awal berupa daftar menu kartu putih berkelompok (*grouped list* ala iOS/Zoho) yang memiliki ikon, label, subjudul opsional, badge, dan chevron `>`. Mengetuk item membuka panel detail dengan tombol `‹ Menu` di header, dan wajib mendaftarkan `useModalBackHandler` bertingkat (Back pertama kembali ke daftar menu, Back kedua menutup modal).
 - **Tablet & Desktop (`>= 768px`):** Tampil sebagai *master-detail* kiri-kanan (`md:w-64` sidebar menu berkelompok di kiri + panel konten di kanan).
+- **Larangan Nested 3-Kolom (Max 2 Tingkat):** Di dalam panel konten kanan `SettingsModal`, **DILARANG** membagi lagi ruang menjadi grid master-detail bersarang (mis. `grid-cols-12` daftar + detail) yang menciptakan 3 kolom sekaligus. Gunakan *single-pane drill-down* penuh di sisi kanan: tampilkan daftar penuh terlebih dahulu, lalu saat item atau tombol **+ Tambah** diklik, ganti panel kanan penuh ke tampilan detail/form lengkap dengan tombol `‹ Daftar ...` dan `useModalBackHandler` LIFO.
 - Properti tambahan `SettingsModalTab` (`group`, `subtitle`, `badge`) bersifat opsional agar tetap 100% kompatibel dengan seluruh modul pemanggil.
 
 ---

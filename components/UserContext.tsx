@@ -5,6 +5,28 @@ import { supabase } from '@/lib/supabase'
 import { logoutAction } from '@/app/auth/actions'
 import { fetchUserBusinessContext } from '@/lib/userBusinessHelper'
 
+/**
+ * Device-scoped POS hardware, calibration, and offline queue keys that must survive
+ * logout, expired-session cleanup, and cashier account switches on the same physical device.
+ */
+function isPreservedDeviceLocalKey(key: string): boolean {
+  if (
+    key === 'shapeup_pos_printer_device_id' ||
+    key === 'shapeup_pos_receipt_settings' ||
+    key === 'shapeup_pos_kitchen_settings' ||
+    key === 'shapeup_pos_device_tag_v1'
+  ) {
+    return true
+  }
+  return (
+    key.startsWith('shapeup_pos_device_printers_v1_') ||
+    key.startsWith('shapeup_pos_bt_') ||
+    key.startsWith('shapeup_pos_local_seq_v2_') ||
+    key.startsWith('shapeup_pos_offline_seq_v1_') ||
+    key.startsWith('shapeup_pos_outbox_mirror_v1_')
+  )
+}
+
 export interface UserContextType {
   userProfile: any | null
   activeBusiness: any | null
@@ -133,7 +155,11 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
           const keysToRemove: string[] = []
           for (let i = 0; i < localStorage.length; i++) {
             const key = localStorage.key(i)
-            if (key && (key.startsWith('su_') || key.startsWith('cache_') || key.startsWith('shapeup_'))) {
+            if (
+              key &&
+              !isPreservedDeviceLocalKey(key) &&
+              (key.startsWith('su_') || key.startsWith('cache_') || key.startsWith('shapeup_'))
+            ) {
               keysToRemove.push(key)
             }
           }
@@ -230,7 +256,11 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
         const keysToRemove: string[] = []
         for (let i = 0; i < localStorage.length; i++) {
           const key = localStorage.key(i)
-          if (key && (key.startsWith('su_') || key.startsWith('cache_') || key.startsWith('shapeup_') || key.startsWith('sb-'))) {
+          if (
+            key &&
+            !isPreservedDeviceLocalKey(key) &&
+            (key.startsWith('su_') || key.startsWith('cache_') || key.startsWith('shapeup_') || key.startsWith('sb-'))
+          ) {
             keysToRemove.push(key)
           }
         }
@@ -438,7 +468,11 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
           const keysToRemove: string[] = []
           for (let i = 0; i < localStorage.length; i++) {
             const key = localStorage.key(i)
-            if (key && (key.startsWith('su_') || key.startsWith('cache_') || key.startsWith('shapeup_') || key.startsWith('sb-'))) {
+            if (
+              key &&
+              !isPreservedDeviceLocalKey(key) &&
+              (key.startsWith('su_') || key.startsWith('cache_') || key.startsWith('shapeup_') || key.startsWith('sb-'))
+            ) {
               keysToRemove.push(key)
             }
           }
