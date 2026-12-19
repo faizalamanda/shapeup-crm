@@ -16,11 +16,27 @@ echo "=================================================="
 NODE_BIN="$(command -v node || true)"
 if [ -z "$NODE_BIN" ]; then
   echo ""
-  echo "[ERROR] Node.js belum terpasang di komputer ini."
-  echo "Silakan pasang terlebih dahulu dengan perintah:"
-  echo "  sudo apt update && sudo apt install -y nodejs"
+  echo "[INFO] Node.js belum terpasang di komputer ini."
+  echo "       Memasang Node.js secara otomatis (pastikan koneksi internet aktif)..."
   echo ""
-  exit 1
+  if command -v apt-get >/dev/null 2>&1; then
+    if [ "$(id -u)" -eq 0 ]; then
+      apt-get update && apt-get install -y nodejs
+    else
+      sudo apt-get update && sudo apt-get install -y nodejs
+    fi
+  fi
+  NODE_BIN="$(command -v node || true)"
+  if [ -z "$NODE_BIN" ]; then
+    echo ""
+    echo "[ERROR] Gagal memasang Node.js secara otomatis."
+    echo "Pastikan koneksi internet aktif, lalu pasang manual dengan:"
+    echo "  sudo apt update && sudo apt install -y nodejs"
+    echo ""
+    exit 1
+  fi
+  echo "[OK] Node.js berhasil dipasang ($NODE_BIN)."
+  echo ""
 fi
 
 mkdir -p "$INSTALL_DIR"

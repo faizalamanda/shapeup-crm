@@ -635,22 +635,7 @@ export default function PrinterListTab({
         {selectedAgentOs === 'linux' && (
           <div className="bg-white/90 border border-amber-200 rounded-lg p-2.5 space-y-2 text-[11px]">
             <div>
-              <span className="font-semibold text-slate-800">1. Pastikan Node.js terpasang</span> (jika belum):
-            </div>
-            <div className="flex items-center gap-1.5">
-              <code className="flex-1 bg-slate-900 text-emerald-300 px-2 py-1 rounded font-mono text-[10px] overflow-x-auto">
-                sudo apt update &amp;&amp; sudo apt install -y nodejs
-              </code>
-              <button
-                type="button"
-                onClick={() => handleCopyCommand('sudo apt update && sudo apt install -y nodejs')}
-                className="px-2 py-1 rounded bg-slate-200 text-slate-800 text-[10px] font-semibold shrink-0 cursor-pointer"
-              >
-                {copiedCmd === 'sudo apt update && sudo apt install -y nodejs' ? 'Tersalin' : 'Salin'}
-              </button>
-            </div>
-            <div>
-              <span className="font-semibold text-slate-800">2. Jalankan 1x di Terminal</span> (otomatis aktif di background &amp; saat PC restart):
+              <span className="font-semibold text-slate-800">1. Unduh lalu jalankan 1x di Terminal</span> (otomatis memasang Node.js jika belum ada &amp; aktif di background saat PC restart):
             </div>
             <div className="flex items-center gap-1.5">
               <code className="flex-1 bg-slate-900 text-emerald-300 px-2 py-1 rounded font-mono text-[10px] overflow-x-auto">
@@ -668,8 +653,11 @@ export default function PrinterListTab({
                   : 'Salin'}
               </button>
             </div>
+            <div className="text-[10px] text-amber-800 font-medium">
+              ⚠️ Pastikan komputer <strong>terhubung ke koneksi internet</strong> saat pertama kali menjalankan file ini (dan siapkan password sudo jika diminta).
+            </div>
             <div>
-              <span className="font-semibold text-slate-800">3. Buka akses firewall</span> (opsional jika diakses dari HP/Tablet WiFi):
+              <span className="font-semibold text-slate-800">2. Buka akses firewall</span> (opsional jika diakses dari HP/Tablet WiFi):
             </div>
             <div className="flex items-center gap-1.5">
               <code className="flex-1 bg-slate-900 text-emerald-300 px-2 py-1 rounded font-mono text-[10px] overflow-x-auto">
@@ -692,12 +680,11 @@ export default function PrinterListTab({
         {selectedAgentOs === 'windows' && (
           <div className="bg-white/90 border border-amber-200 rounded-lg p-2.5 space-y-1.5 text-[11px] text-slate-700">
             <div>
-              <span className="font-semibold text-slate-800">1. Pastikan Node.js LTS terpasang</span> dari{' '}
-              <span className="font-mono text-slate-900">https://nodejs.org</span>.
+              <span className="font-semibold text-slate-800">1. Unduh lalu klik ganda</span>{' '}
+              <code>shapeup-print-agent-windows.bat</code> (cukup 1 kali — otomatis memasang Node.js jika belum ada dan langsung berjalan di background termasuk saat Windows restart).
             </div>
-            <div>
-              <span className="font-semibold text-slate-800">2. Klik ganda</span>{' '}
-              <code>shapeup-print-agent-windows.bat</code> (cukup 1 kali; otomatis jalan senyap di background termasuk saat Windows restart).
+            <div className="text-[10px] text-amber-800 font-medium">
+              ⚠️ Pastikan komputer <strong>terhubung ke koneksi internet</strong> saat pertama kali menjalankan file ini.
             </div>
             <div className="text-[10px] text-slate-500">
               Jika muncul pop-up Windows Defender Firewall, klik <strong>Allow access</strong>.
@@ -708,7 +695,7 @@ export default function PrinterListTab({
         {selectedAgentOs === 'macos' && (
           <div className="bg-white/90 border border-amber-200 rounded-lg p-2.5 space-y-1.5 text-[11px]">
             <div>
-              <span className="font-semibold text-slate-800">1. Pastikan Node.js terpasang</span>, lalu jalankan 1x di Terminal (otomatis jalan terus di background):
+              <span className="font-semibold text-slate-800">1. Unduh lalu jalankan 1x di Terminal</span> (otomatis memasang Node.js jika belum ada &amp; jalan terus di background):
             </div>
             <div className="flex items-center gap-1.5">
               <code className="flex-1 bg-slate-900 text-emerald-300 px-2 py-1 rounded font-mono text-[10px] overflow-x-auto">
@@ -725,6 +712,9 @@ export default function PrinterListTab({
                   ? 'Tersalin'
                   : 'Salin'}
               </button>
+            </div>
+            <div className="text-[10px] text-amber-800 font-medium">
+              ⚠️ Pastikan Mac <strong>terhubung ke koneksi internet</strong> saat pertama kali menjalankan file ini (dan masukkan password Mac jika diminta).
             </div>
           </div>
         )}

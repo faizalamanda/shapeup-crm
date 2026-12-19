@@ -7,14 +7,38 @@ echo  ShapeUp POS Print Agent Setup (Windows)
 echo ==================================================
 echo.
 
+set "NODE_EXE=node"
 where node >nul 2>&1
 if errorlevel 1 (
-    echo [ERROR] Node.js belum terpasang di Windows ini.
-    echo Silakan unduh dan pasang Node.js LTS dari: https://nodejs.org
-    echo Setelah terpasang, tutup dan klik ganda file ini lagi.
-    echo.
-    pause
-    exit /b 1
+    if exist "%ProgramFiles%\nodejs\node.exe" (
+        set "NODE_EXE=%ProgramFiles%\nodejs\node.exe"
+        set "PATH=%ProgramFiles%\nodejs;%PATH%"
+    ) else (
+        echo [INFO] Node.js belum terpasang. Memasang Node.js LTS secara otomatis...
+        echo        Pastikan komputer terhubung ke koneksi internet.
+        echo.
+        where winget >nul 2>&1
+        if not errorlevel 1 (
+            winget install --id OpenJS.NodeJS.LTS -e --accept-package-agreements --accept-source-agreements --silent
+        ) else (
+            echo [INFO] Mengunduh installer resmi Node.js LTS...
+            powershell -NoProfile -Command "try { $dist = Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' -TimeoutSec 15; $lts = $dist | Where-Object { $_.lts -ne $false } | Select-Object -First 1; $arch = if ([Environment]::Is64BitOperatingSystem) { 'x64' } else { 'x86' }; $url = 'https://nodejs.org/dist/' + $lts.version + '/node-' + $lts.version + '-' + $arch + '.msi'; $out = Join-Path $env:TEMP 'nodejs-lts-installer.msi'; Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing -TimeoutSec 60; Start-Process msiexec.exe -ArgumentList '/i', ('\"' + $out + '\"'), '/qn', '/norestart' -Wait; Remove-Item -Force $out -ErrorAction SilentlyContinue; exit 0 } catch { exit 1 }"
+        )
+
+        if exist "%ProgramFiles%\nodejs\node.exe" (
+            set "NODE_EXE=%ProgramFiles%\nodejs\node.exe"
+            set "PATH=%ProgramFiles%\nodejs;%PATH%"
+            echo [OK] Node.js LTS berhasil dipasang.
+            echo.
+        ) else (
+            echo [ERROR] Gagal memasang Node.js secara otomatis.
+            echo Pastikan koneksi internet stabil, lalu coba jalankan ulang file ini.
+            echo Atau pasang manual dari: https://nodejs.org ^(pilih versi LTS^).
+            echo.
+            pause
+            exit /b 1
+        )
+    )
 )
 
 set "INSTALL_DIR=%LOCALAPPDATA%\ShapeUpPrintAgent"
@@ -40,7 +64,7 @@ powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $
 
 (
   echo Set WshShell = CreateObject^("WScript.Shell"^)
-  echo WshShell.Run "cmd /c node ""%AGENT_FILE%""", 0, False
+  echo WshShell.Run """%NODE_EXE%"" ""%AGENT_FILE%""", 0, False
 ) > "%STARTUP_VBS%"
 
 wscript.exe "%STARTUP_VBS%"

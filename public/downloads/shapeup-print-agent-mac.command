@@ -16,11 +16,38 @@ echo "=================================================="
 NODE_BIN="$(command -v node || true)"
 if [ -z "$NODE_BIN" ]; then
   echo ""
-  echo "[ERROR] Node.js belum terpasang di Mac ini."
-  echo "Silakan pasang via Homebrew: brew install node"
-  echo "Atau unduh installer resmi dari: https://nodejs.org"
+  echo "[INFO] Node.js belum terpasang di Mac ini."
+  echo "       Memasang Node.js secara otomatis (pastikan koneksi internet aktif)..."
   echo ""
-  exit 1
+  if command -v brew >/dev/null 2>&1; then
+    brew install node
+  elif command -v curl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+    NODE_VER="$(curl -fsSL --connect-timeout 10 https://nodejs.org/dist/index.json | python3 -c "import sys,json; data=json.load(sys.stdin); print(next(x['version'] for x in data if x.get('lts')))" 2>/dev/null || true)"
+    if [ -n "$NODE_VER" ]; then
+      TMP_PKG="/tmp/nodejs-lts-${NODE_VER}.pkg"
+      echo "[INFO] Mengunduh installer resmi Node.js $NODE_VER..."
+      if curl -fsSL --connect-timeout 15 "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}.pkg" -o "$TMP_PKG"; then
+        echo "[INFO] Memasang Node.js (mungkin meminta password Mac Anda)..."
+        sudo installer -pkg "$TMP_PKG" -target /
+        rm -f "$TMP_PKG"
+      else
+        rm -f "$TMP_PKG"
+      fi
+    fi
+  fi
+  export PATH="/usr/local/bin:/opt/homebrew/bin:$PATH"
+  NODE_BIN="$(command -v node || true)"
+  if [ -z "$NODE_BIN" ]; then
+    echo ""
+    echo "[ERROR] Gagal memasang Node.js secara otomatis."
+    echo "Pastikan koneksi internet aktif, lalu pasang manual via Homebrew:"
+    echo "  brew install node"
+    echo "Atau unduh installer resmi dari: https://nodejs.org"
+    echo ""
+    exit 1
+  fi
+  echo "[OK] Node.js berhasil dipasang ($NODE_BIN)."
+  echo ""
 fi
 
 mkdir -p "$INSTALL_DIR" "$LAUNCH_DIR"
