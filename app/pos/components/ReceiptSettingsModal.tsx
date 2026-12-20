@@ -34,7 +34,7 @@ import {
   saveStoredKitchenSettings,
   KitchenStationId
 } from '@/lib/pos/kitchenSettings'
-import { resolvePosMode, PosModeResolution } from '@/lib/pos/posMode'
+import { resolvePosMode, PosModeResolution, getFnbTemplate, setFnbTemplate, PosFnbTemplate } from '@/lib/pos/posMode'
 import { ProductionStation, syncProductionStationCache } from '@/lib/pos/productionRoutingService'
 import {
   type DevicePrinterEntry,
@@ -142,6 +142,14 @@ export default function ReceiptSettingsModal({
   const targetBizId = businessId || activeBusiness?.id
   const [currentPosMode, setCurrentPosMode] = useState<PosModeResolution>(() => resolvePosMode(activeBusiness))
   const posMode = currentPosMode
+  const [fnbTemplate, setFnbTemplateState] = useState<PosFnbTemplate>(() => getFnbTemplate(targetBizId))
+  useEffect(() => {
+    setFnbTemplateState(getFnbTemplate(targetBizId))
+  }, [targetBizId])
+  const handleChangeFnbTemplate = (next: PosFnbTemplate) => {
+    setFnbTemplateState(next)
+    setFnbTemplate(targetBizId, next)
+  }
   const [modularStations, setModularStations] = useState<ProductionStation[]>([])
 
   const [activeTab, setActiveTab] = useState<string>('printers')
@@ -730,17 +738,26 @@ export default function ReceiptSettingsModal({
                   className={`text-[11px] font-semibold px-2.5 py-1 rounded-full border ${
                     posMode.isRetail
                       ? 'bg-blue-50 text-blue-700 border-blue-200'
+                      : fnbTemplate === 'quickboard'
+                      ? 'bg-amber-50 text-amber-800 border-amber-300'
                       : 'bg-emerald-50 text-emerald-700 border-emerald-200'
                   }`}
                 >
-                  {posMode.isRetail ? 'Ritel & Fashion Aktif' : 'Resto & F&B Aktif'}
+                  {posMode.isRetail
+                    ? 'Ritel & Fashion Aktif'
+                    : fnbTemplate === 'quickboard'
+                    ? 'F&B QuickBoard Aktif'
+                    : 'Resto & F&B Aktif'}
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <button
                   type="button"
-                  onClick={() => handleChangePosMode('retail')}
+                  onClick={() => {
+                    handleChangeFnbTemplate('classic')
+                    handleChangePosMode('retail')
+                  }}
                   className={`p-4 rounded-xl border text-left transition-all cursor-pointer ${
                     posMode.isRetail
                       ? 'bg-blue-50/70 border-blue-600 ring-1 ring-blue-600'
@@ -748,37 +765,70 @@ export default function ReceiptSettingsModal({
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-bold text-slate-900">Mode Ritel &amp; Fashion</span>
+                    <span className="text-sm font-bold text-slate-900">Ritel &amp; Fashion</span>
                     {posMode.isRetail && (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-600 text-white">
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-600 text-white shrink-0">
                         Aktif
                       </span>
                     )}
                   </div>
                   <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-                    Cocok untuk toko pakaian, minimarket, dan barang. Fokus pada barcode scanner, varian produk, dan cetak struk kasir utama. Tiket dapur otomatis disembunyikan.
+                    Cocok untuk toko pakaian, minimarket, dan barang. Fokus barcode scanner, varian, &amp; struk kasir. Tiket dapur disembunyikan.
                   </p>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => handleChangePosMode('fnb')}
+                  onClick={() => {
+                    handleChangeFnbTemplate('classic')
+                    handleChangePosMode('fnb')
+                  }}
                   className={`p-4 rounded-xl border text-left transition-all cursor-pointer ${
-                    !posMode.isRetail
+                    !posMode.isRetail && fnbTemplate !== 'quickboard'
                       ? 'bg-emerald-50/70 border-emerald-600 ring-1 ring-emerald-600'
                       : 'bg-white border-slate-200 hover:bg-slate-50'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-bold text-slate-900">Mode Resto, Kafe &amp; F&amp;B</span>
-                    {!posMode.isRetail && (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-600 text-white">
+                    <span className="text-sm font-bold text-slate-900">Resto, Kafe &amp; F&amp;B</span>
+                    {!posMode.isRetail && fnbTemplate !== 'quickboard' && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-600 text-white shrink-0">
                         Aktif
                       </span>
                     )}
                   </div>
                   <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-                    Cocok untuk restoran, kafe, dan kuliner. Mengaktifkan pemilihan nomor meja, stasiun produksi (Dapur, Bar), serta cetak kategori menu ke printer berbeda.
+                    Tampilan kasir klasik untuk restoran &amp; kafe. Mengaktifkan nomor meja, stasiun dapur/bar, &amp; cetak kategori menu.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleChangeFnbTemplate('quickboard')
+                    handleChangePosMode('fnb')
+                  }}
+                  className={`p-4 rounded-xl border text-left transition-all cursor-pointer ${
+                    !posMode.isRetail && fnbTemplate === 'quickboard'
+                      ? 'bg-amber-50/70 border-amber-600 ring-1 ring-amber-600'
+                      : 'bg-white border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-sm font-bold text-slate-900 truncate">F&amp;B QuickBoard</span>
+                      <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 shrink-0">
+                        BETA
+                      </span>
+                    </div>
+                    {!posMode.isRetail && fnbTemplate === 'quickboard' && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-600 text-white shrink-0">
+                        Aktif
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+                    Papan menu favorit editable warna solid, multi-halaman, &amp; tombol custom. Fitur F&amp;B &amp; stasiun dapur otomatis aktif.
                   </p>
                 </button>
               </div>

@@ -79,3 +79,29 @@ export function resolvePosMode(business?: any, localOverrideMode?: PosMode | nul
   }
 }
 
+export type PosFnbTemplate = 'classic' | 'quickboard'
+
+const FNB_TEMPLATE_KEY_PREFIX = 'shapeup_pos_fnb_template_'
+
+/**
+ * Returns the selected F&B cashier workspace template for a specific business.
+ * Defaults to 'classic' so existing F&B stores experience zero unexpected layout change.
+ */
+export function getFnbTemplate(businessId?: string): PosFnbTemplate {
+  if (typeof window === 'undefined' || !businessId) return 'classic'
+  try {
+    const val = localStorage.getItem(`${FNB_TEMPLATE_KEY_PREFIX}${businessId}`)
+    if (val === 'quickboard') return 'quickboard'
+  } catch {}
+  return 'classic'
+}
+
+export function setFnbTemplate(businessId: string | undefined, template: PosFnbTemplate): void {
+  if (typeof window === 'undefined' || !businessId) return
+  try {
+    localStorage.setItem(`${FNB_TEMPLATE_KEY_PREFIX}${businessId}`, template)
+    window.dispatchEvent(
+      new CustomEvent('shapeup:pos-mode-changed', { detail: { fnbTemplate: template, businessId } })
+    )
+  } catch {}
+}

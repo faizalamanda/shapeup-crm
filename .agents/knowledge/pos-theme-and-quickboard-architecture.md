@@ -1,0 +1,69 @@
+# Arsitektur Theme / Template POS Baru & F&B QuickBoard (BETA)
+
+Panduan standar dan *anti-regression blueprint* untuk membuat tampilan/theme kasir POS baru di ShapeUp CRM (seperti **`F&B QuickBoard (BETA)`**) tanpa menduplikasi `POSWorkspace.tsx` dan tanpa mengganggu pengguna lama.
+
+---
+
+## 1. Prinsip Utama: Isolated Beta Shell + Reuse Shared Engines
+
+**DILARANG KERAS** melakukan *full copy-paste* `POSWorkspace.tsx` (~3.700 baris) maupun mengubah `POSWorkspace.tsx` / `POSHub.tsx` saat bereksperimen dengan tampilan baru.
+
+Gunakan pola **Isolated Beta Shell**:
+1. Buat folder khusus untuk theme baru (contoh: `app/pos/fnb-beta/`).
+2. Integrasikan di **`app/pos/POSContainer.tsx`** dengan menambah union `currentView` (`'hub' | 'workspace' | 'fnb_beta'`), mempertahankan:
+   - **`preloadedSession`** handoff 0ms dari `POSHub`
+   - **1 instance tunggal** `OrderHistoryModal` & `POSOrderDetailModal`
+   - **LIFO back handler** `useModalBackHandler(currentView === 'workspace' || currentView === 'fnb_beta', handleBackToHub)`
+   - **Business-switch guard**: `setCurrentView((v) => (v === 'fnb_beta' ? 'hub' : v))` agar unit bisnis lain (mis. Ritel) tidak pernah tertahan di layar F&B.
+3. **1 Tombol `Buka Register Kasir` di `POSHub.tsx`:** Jangan menambahkan tombol cabang terpisah di Hub. Routing otomatis terjadi di `POSContainer.tsx` (`handleOpenWorkspace`) berdasarkan preferensi mode aktif yang dipilih sejajar di `ReceiptSettingsModal.tsx` (**Mode Operasional POS**).
+4. **Zero Impact untuk Pengguna Lama:**
+   - Default preferensi template **wajib** `'classic'` (`getFnbTemplate(businessId)` → `'classic'`).
+   - Database `businesses.pos_mode` tetap menggunakan `'retail' | 'fnb' | 'custom'` (zero migration). Theme F&B QuickBoard memakai `pos_mode = 'fnb'` + key lokal `shapeup_pos_fnb_template_${businessId}`.
+   - Jika theme baru membutuhkan fitur F&B di layar sukses pembayaran, gunakan prop opsional `forceFnbMode?: boolean` (default `false`) pada `PaymentSuccessView.tsx`.
+
+---
+
+## 2. Daftar Kontrak Backend & Shared Engine yang WAJIB Cocok (Anti-Miss Checklist)
+
+Berdasarkan audit lapangan selama pembangunan `F&B QuickBoard (BETA)`, berikut **12 jebakan nyata** yang wajib dicek setiap kali membuat theme POS baru:
+
+| # | Area / Modul | Kontrak Wajib (Benar) | Jebakan yang Sering Terjadi |
+| :---: | :--- | :--- | :--- |
+| **1** | `updateLocalStock` (`lib/posCatalogStore.ts`) | `[{ productId, variantId, quantity }]` | Mengirim `qtyDelta: -qty` → stok lokal gagal berkurang / `NaN` |
+| **2** | `POST /api/pos/hold` | `action: 'save'`, `hold_id`, `customer_id`, `customer_name`, `cart_json`, `total_items`, `grand_total`, `note` | Lupa `action: 'save'` / mengirim `total_amount` → draft tersimpan Rp 0 |
+| **3** | `POST /api/pos/order` (`itemsPayload`) | `id`, `name` (nama induk saja), `price`, `quantity`, `discount`, `variantId`, `variantName`, `costPrice`, `modifiers`, `note` | Mengirim `variant_id` / `selected_modifiers` → modifier hilang dari metadata pesanan |
+| **4** | `CartLine` shape | Gunakan **`selectedVariant`** (bukan `variant`) | Draft Hold dari `POSWorkspace` tidak terbaca di theme baru & sebaliknya |
+| **5** | Variant Cost Inheritance | `varCost > 0 ? varCost : parentCost` + total `costPrice` modifier | Memakai `??` saat `variant.cost_price === 0` → HPP tercatat Rp 0 |
+| **6** | Customer Walk-in Checkout | `effectiveCustomerId = selectedCustomer?.id \|\| 'guest'` | Mengirim `null` berbeda dari jalur Walk-in legacy |
+| **7** | `subscribeOutboxChanged` (`lib/pos/posOutboxDb.ts`) | `subscribeOutboxChanged(businessId, listener)` (**2 argumen**) | Mengirim 1 argumen (`listener`) → badge antrean tidak update & error TS |
+| **8** | `submitPosCheckout` | Sertakan **`cashierName`**, `authorizations`, dan set **`isSyncingOrderNumber(false)`** langsung | Menahan `isSyncingOrderNumber = true` → cetak struk 0ms offline terblokir |
+| **9** | Fallback Query `accounts` & `pos_registers` | `.in('type', ['ASSET', 'EQUITY'])` (HURUF BESAR) & `pos_registers.eq('status', 'active')` | `.eq('type', 'asset')` → mengembalikan 0 akun |
+| **10** | `VariantSelectorModal` | Prop callback **`onAddToCart`** + wajib kirim **`existingProductQtyInCart`** & **`existingVariantQtyMap`** | Salah pakai `onConfirm` / lupa prop stok → stepper `+` tembus batas stok |
+| **11** | `ShiftModal`, `AddCustomerModal`, `POSBluetoothStatusBar`, `FullScreenModal` | `ShiftModal`: `onOpenShift`/`onCloseShift`/`posRegisters`; `AddCustomerModal`: `onSave`; `POSBluetoothStatusBar`: `onOpenQuickModal`; `FullScreenModal`: **named import** `{ FullScreenModal }` | Salah nama prop atau default import `FullScreenModal` |
+| **12** | Scan Barcode & Price Guard | Cek `stock_type === 'unavailable'`, cek `hasRequiredModifiers` sebelum auto-add varian, dan **re-index** key `item_N` di `authorizations` saat baris dihapus | Auto-add varian melewati modifier wajib / otorisasi bergeser ke produk lain |
+
+---
+
+## 3. Standar Penyimpanan Layout Theme (`quickBoardStore.ts` & `/api/pos/quickboard`)
+
+- **Zero Migration (Opsi A):** Simpan konfigurasi layout per unit bisnis di tabel `integrations` (`platform_name = 'pos_fnb_quickboard'`, filter `api_credentials->>business_id = businessId`).
+- **Cache Local-First (0ms):**
+  - Gunakan prefix **`su_pos_`** (contoh: `su_pos_quickboard_v1_${businessId}`, tanpa fallback `'default'`) agar `UserContext.tsx` otomatis membersihkan cache saat pengguna berpindah unit bisnis.
+  - Simpan preferensi template di key terpisah **`shapeup_pos_fnb_template_${businessId}`** agar pilihan mode per bisnis **tidak ikut terhapus** saat berpindah bisnis.
+- **API Guard:** Gunakan `getApiContext({ req, requestedBusinessId })`, `preferredRegion = 'sin1'`, `isUuid()`, dan `req.json().catch(() => null)`.
+- **Legacy Device Armor:** Gunakan warna solid opaque (`QUICKBOARD_COLORS`). **Dilarang** `bg-gradient-*` dan `backdrop-blur-*` pada tile grid & chrome theme kasir.
+- **Tipe Tile Standar:** `'product' | 'category' | 'custom_item'` (mendukung tombol cepat custom nominal non-stok tanpa mengotori `/products`).
+- **Interaksi Edit Dual-Input:** Drag & Drop (desktop) + *Tap-to-Select → Tap-to-Swap* (`Pindah`, tablet/HP). Semua aksi tambah/ganti nama/hapus halaman wajib memakai dialog in-app ber-`useModalBackHandler` (zero `window.prompt` / `window.confirm`).
+- **RBAC:** Untuk `F&B QuickBoard`, seluruh anggota unit bisnis (**Owner, Admin, dan Staf/Kasir**) diizinkan menyusun grid favorit.
+- **Keyboard-First & HID Scanner (Bab 33):** Teruskan `hasExternalModalOpen` dari `POSContainer.tsx`, masukkan ke `isAnyModalOpen`, terapkan cooldown `350ms` (`lastBarcodeSubmitAtRef`), dan selalu cek `!document.querySelector('[role="dialog"], .su-modal-dialog')`.
+- **Branding:** Jangan menyebut merek POS pihak ketiga di nama file, komponen, maupun UI; gunakan nama template internal ShapeUp (contoh: **`QuickBoard`**).
+
+---
+
+## 4. Peta File Referensi (`F&B QuickBoard BETA`)
+
+- [`lib/pos/quickBoardStore.ts`](file:///home/antigravity/faizalamanda/shapeup-crm/lib/pos/quickBoardStore.ts) — tipe, palet solid, sanitasi, L1/L2 cache & SWR helper
+- [`app/api/pos/quickboard/route.ts`](file:///home/antigravity/faizalamanda/shapeup-crm/app/api/pos/quickboard/route.ts) — `GET/POST` config per `business_id` di tabel `integrations`
+- [`app/pos/fnb-beta/POSQuickBoardWorkspace.tsx`](file:///home/antigravity/faizalamanda/shapeup-crm/app/pos/fnb-beta/POSQuickBoardWorkspace.tsx) — shell kasir terisolasi (Favorit | Semua Menu | Keypad + F&B + Price Guard + HID Scanner)
+- [`app/pos/fnb-beta/QuickBoardGrid.tsx`](file:///home/antigravity/faizalamanda/shapeup-crm/app/pos/fnb-beta/QuickBoardGrid.tsx) — matriks multi-halaman editable (drag-and-drop & tap-to-swap)
+- [`app/pos/fnb-beta/QuickBoardTileModal.tsx`](file:///home/antigravity/faizalamanda/shapeup-crm/app/pos/fnb-beta/QuickBoardTileModal.tsx) — editor slot tile (DOM windowing 50 item, `prevIsOpenRef`)

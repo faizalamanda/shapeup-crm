@@ -3,10 +3,12 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import POSHub from './components/POSHub'
 import POSWorkspace from './components/POSWorkspace'
+import POSQuickBoardWorkspace from './fnb-beta/POSQuickBoardWorkspace'
 import OrderHistoryModal from '../orders/pos/components/OrderHistoryModal'
 import POSOrderDetailModal from './components/POSOrderDetailModal'
 import { useUserContext } from '@/components/UserContext'
 import { useModalBackHandler } from '@/hooks/useModalBackHandler'
+import { resolvePosMode, getFnbTemplate } from '@/lib/pos/posMode'
 
 export interface PreloadedPOSSession {
   activeShift: any | null
@@ -17,7 +19,7 @@ export interface PreloadedPOSSession {
 
 export default function POSContainer() {
   const { activeBusiness, userProfile } = useUserContext()
-  const [currentView, setCurrentView] = useState<'hub' | 'workspace'>('hub')
+  const [currentView, setCurrentView] = useState<'hub' | 'workspace' | 'fnb_beta'>('hub')
   const [preloadedSession, setPreloadedSession] = useState<PreloadedPOSSession | null>(null)
 
   // Single Unified Layanan Nota & Detail Modal State (shared by Hub & Workspace)
@@ -34,6 +36,7 @@ export default function POSContainer() {
       setSelectedOrderForDetail(null)
       setPreloadedSession(null)
       setLastPatchedOrder(null)
+      setCurrentView((v) => (v === 'fnb_beta' ? 'hub' : v))
     }
     prevBusinessIdRef.current = activeBusiness?.id
   }, [activeBusiness?.id])
@@ -42,8 +45,14 @@ export default function POSContainer() {
     if (sessionData) {
       setPreloadedSession(sessionData)
     }
-    setCurrentView('workspace')
-  }, [])
+    const modeInfo = resolvePosMode(activeBusiness)
+    const template = getFnbTemplate(activeBusiness?.id)
+    if (modeInfo.isFnb && template === 'quickboard') {
+      setCurrentView('fnb_beta')
+    } else {
+      setCurrentView('workspace')
+    }
+  }, [activeBusiness])
 
   const handleBackToHub = useCallback((updatedSession?: Partial<PreloadedPOSSession>) => {
     if (updatedSession) {
@@ -59,8 +68,8 @@ export default function POSContainer() {
     }
   }, [])
 
-  // Manage LIFO back navigation so pressing Back in POS Workspace returns to POS Hub
-  useModalBackHandler(currentView === 'workspace', handleBackToHub)
+  // Manage LIFO back navigation so pressing Back in POS Workspace / QuickBoard Beta returns to POS Hub
+  useModalBackHandler(currentView === 'workspace' || currentView === 'fnb_beta', handleBackToHub)
 
   const effectiveCashierName =
     preloadedSession?.cashierName ||
@@ -77,6 +86,13 @@ export default function POSContainer() {
           onOpenOrderHistory={() => setIsOrderHistoryOpen(true)}
           onOpenOrderDetail={(ord) => setSelectedOrderForDetail(ord)}
           orderRefreshNonce={orderRefreshNonce}
+          hasExternalModalOpen={isOrderHistoryOpen || Boolean(selectedOrderForDetail)}
+        />
+      ) : currentView === 'fnb_beta' ? (
+        <POSQuickBoardWorkspace
+          onBackToHub={handleBackToHub}
+          preloadedSession={preloadedSession || undefined}
+          onOpenOrderHistory={() => setIsOrderHistoryOpen(true)}
           hasExternalModalOpen={isOrderHistoryOpen || Boolean(selectedOrderForDetail)}
         />
       ) : (

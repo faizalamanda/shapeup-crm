@@ -1432,3 +1432,19 @@ $$\text{POSWorkspace (Keranjang)} \xrightarrow{\text{Enter / NumpadEnter}} \text
 - **Unified Mode POS & Anti-Kebocoran Tiket Dapur:** Mode POS (`Ritel` vs `F&B`) dikelola langsung di dalam `ReceiptSettingsModal` (`PrinterListTab`) tanpa modal bersarang terpisah, menyinkronkan `x-business-id` dan event `shapeup:pos-mode-changed`. `PaymentSuccessView` wajib mem-blok `handlePrintKitchen` saat `!posMode.enableProductionTickets` dan hanya meneruskan `receipt.orderNote` (bukan `receipt.note` / `footerNote`), serta `extractTableNumber()` wajib memakai word boundary `\b`.
 - Untuk detail lengkap, baca [knowledge multi-station printer routing](../../knowledge/pos-multi-station-printer-routing.md).
 
+---
+
+## 35. Arsitektur Theme / Template POS Baru & Blueprint `F&B QuickBoard (BETA)`
+
+- **Isolated Beta Shell (Dilarang Duplikasi `POSWorkspace.tsx`):**
+  - Theme kasir baru **wajib** dibuat sebagai modul UI terpisah (contoh: `app/pos/fnb-beta/`), dirender via `POSContainer.tsx` (`currentView: 'hub' | 'workspace' | 'fnb_beta'`) agar tetap berbagi `preloadedSession`, 1 instance tunggal `OrderHistoryModal` & `POSOrderDetailModal`, LIFO `useModalBackHandler`, dan guard *business-switch* (`fnb_beta → hub`).
+  - `POSHub.tsx` tetap mempertahankan **1 tombol `Buka Register Kasir`** (routing otomatis di `POSContainer.tsx`), sementara pemilihan mode (**Ritel & Fashion** | **Resto, Kafe & F&B** | **F&B QuickBoard BETA**) ditampilkan sejajar di `ReceiptSettingsModal.tsx` (**Mode Operasional POS**).
+- **Zero Impact Pengguna Lama & Zero Migration:**
+  - Default `getFnbTemplate(businessId)` **wajib** `'classic'` (key `shapeup_pos_fnb_template_${businessId}` agar tidak ter-purge saat pindah bisnis).
+  - Layout QuickBoard disimpan di tabel `integrations` (`platform_name = 'pos_fnb_quickboard'`) dengan cache local-first berawalan `su_pos_` (`su_pos_quickboard_v1_${businessId}`), warna solid opaque (tanpa `bg-gradient-*` / `backdrop-blur-*`), dan mendukung tile `product | category | custom_item`.
+  - `PaymentSuccessView` menerima prop opsional `forceFnbMode?: boolean` (default `false`) agar theme F&B otomatis mengaktifkan nota dapur tanpa mengubah pemanggil lama.
+- **Anti-Miss Parity Checklist (12 Kontrak Wajib):**
+  - Sebelum merilis theme POS baru, **wajib** memverifikasi seluruh 12 kontrak shared engine di dokumen knowledge: `updateLocalStock` (`quantity`), `POST /api/pos/hold` (`action: 'save'`, `total_items`, `grand_total`), `itemsPayload` (`variantId`, `variantName`, `costPrice`, `modifiers`), `CartLine.selectedVariant`, pewarisan HPP varian, Walk-in `'guest'`, `subscribeOutboxChanged(businessId, listener)`, `submitPosCheckout` (`cashierName`, `authorizations`, `isSyncingOrderNumber = false`), fallback `accounts` (`['ASSET', 'EQUITY']`), `VariantSelectorModal` (`onAddToCart`, `existingProductQtyInCart`, `existingVariantQtyMap`), named import `{ FullScreenModal }`, serta guard `unavailable` + `hasRequiredModifiers` + re-index `authorizations` saat hapus baris.
+- Untuk panduan lengkap dan peta file, baca [knowledge POS theme & QuickBoard architecture](../../knowledge/pos-theme-and-quickboard-architecture.md).
+
+

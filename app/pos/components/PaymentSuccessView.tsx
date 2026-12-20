@@ -34,6 +34,7 @@ type Props = {
   checkoutAttemptId?: string | null
   isSyncingOrderNumber?: boolean
   onVoidSuccess?: () => void
+  forceFnbMode?: boolean
 }
 
 const formatIDR = (val: number) =>
@@ -50,7 +51,8 @@ export default function PaymentSuccessView({
   orderId,
   checkoutAttemptId,
   isSyncingOrderNumber = false,
-  onVoidSuccess
+  onVoidSuccess,
+  forceFnbMode = false
 }: Props) {
   const { activeBusiness } = useUserContext()
   const [posModeVersion, setPosModeVersion] = useState(0)
@@ -60,7 +62,10 @@ export default function PaymentSuccessView({
     return () => window.removeEventListener('shapeup:pos-mode-changed', onModeChanged)
   }, [])
 
-  const posMode = useMemo(() => resolvePosMode(activeBusiness), [activeBusiness, posModeVersion])
+  const posMode = useMemo(
+    () => resolvePosMode(activeBusiness, forceFnbMode ? 'fnb' : undefined),
+    [activeBusiness, posModeVersion, forceFnbMode]
+  )
 
   const [mounted, setMounted] = useState(false)
   const [paperSize, setPaperSize] = useState<PaperSize>(() => {
