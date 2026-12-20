@@ -25,7 +25,7 @@ Gunakan pola **Isolated Beta Shell**:
 
 ## 2. Daftar Kontrak Backend & Shared Engine yang WAJIB Cocok (Anti-Miss Checklist)
 
-Berdasarkan audit lapangan selama pembangunan `F&B QuickBoard (BETA)`, berikut **12 jebakan nyata** yang wajib dicek setiap kali membuat theme POS baru:
+Berdasarkan audit lapangan selama pembangunan `F&B QuickBoard (BETA)`, berikut **13 jebakan nyata** yang wajib dicek setiap kali membuat theme POS baru:
 
 | # | Area / Modul | Kontrak Wajib (Benar) | Jebakan yang Sering Terjadi |
 | :---: | :--- | :--- | :--- |
@@ -68,4 +68,27 @@ Berdasarkan audit lapangan selama pembangunan `F&B QuickBoard (BETA)`, berikut *
 - [`app/api/pos/quickboard/route.ts`](file:///home/antigravity/faizalamanda/shapeup-crm/app/api/pos/quickboard/route.ts) — `GET/POST` config per `business_id` di tabel `integrations`
 - [`app/pos/fnb-beta/POSQuickBoardWorkspace.tsx`](file:///home/antigravity/faizalamanda/shapeup-crm/app/pos/fnb-beta/POSQuickBoardWorkspace.tsx) — shell kasir terisolasi (Favorit | Semua Menu | Keypad + F&B + Price Guard + HID Scanner)
 - [`app/pos/fnb-beta/QuickBoardGrid.tsx`](file:///home/antigravity/faizalamanda/shapeup-crm/app/pos/fnb-beta/QuickBoardGrid.tsx) — matriks multi-halaman editable (drag-and-drop & tap-to-swap)
-- [`app/pos/fnb-beta/QuickBoardTileModal.tsx`](file:///home/antigravity/faizalamanda/shapeup-crm/app/pos/fnb-beta/QuickBoardTileModal.tsx) — editor slot tile (DOM windowing 50 item, `prevIsOpenRef`)
+- [`app/pos/fnb-beta/QuickBoardTileModal.tsx`](file:///home/antigravity/faizalamanda/shapeup-crm/app/pos/fnb-beta/QuickBoardTileModal.tsx) — editor slot tile *Dual-Mode* (*Quick Picker* 1-tap untuk tambah/ganti + *Inspector* untuk edit warna/ukuran/label, DOM windowing 50 item, `prevIsOpenRef`)
+
+---
+
+## 5. Standar UI/UX QuickBoard (Luxury Minimalist, Zero Layout Shift & Dual-Mode Editor)
+
+1. **Kanvas & Navigasi Editorial Bersih:**
+   - Tab navigasi atas (`Menu Grup | Semua Menu | Keypad`) memakai *underline tabs* (`border-b-2 border-slate-950`, `h-12`, `px-3 sm:px-4`, `gap-3.5 sm:gap-5`), search bar `rounded-full bg-slate-100/80`, dan tombol aksi ikon netral (`w-8 h-8`).
+   - Header kolom grup memakai tipografi gelap editorial + jumlah item redup + `border-b-2 border-slate-200` (tanpa blok hitam tebal). Header panel keranjang menampilkan judul `Pesanan` + *badge* jumlah item + tombol pemilih pelanggan dengan ikon *chevron*.
+2. **Height-Aware Horizontal Columns & Scroll Desktop:**
+   - Konstanta `ResizeObserver` di `QuickBoardGrid.tsx` **wajib** sinkron 1:1 dengan CSS (`TILE_MIN_HEIGHT = 92`, `TILE_GAP = 10` untuk `gap-2.5`, `HEADER_HEIGHT = 50` untuk `h-[38px] mb-3`, `BOARD_VERTICAL_PADDING = 28` untuk `py-3 md:pb-4`).
+   - **Mode Operasional (`!isEditMode`)**: klik normal tanpa *drag-scroll* / *long-press*. Gunakan listener `wheel` (`passive: false`) yang mengonversi `deltaY` mouse wheel menjadi `scrollLeft` horizontal, plus tombol panah mengambang `<` / `>` (`hidden md:flex`) saat konten overflow.
+   - **Mode Edit (`isEditMode`)**: Drag & Drop aktif untuk mengurutkan kolom grup (`moveGroup`) maupun tile menu (`moveOrSwapTile`), ditambah tombol panah & `Pindah/Tujuan` untuk layar sentuh.
+3. **Zero Layout Shift pada Badge Keranjang (`cartQty`):**
+   - *Badge* jumlah di keranjang **wajib** diposisikan `absolute top-2.5 right-2.5` (lingkaran putih `min-w-[22px] h-[22px] rounded-full shadow-xs`, angka murni tanpa `×`, `pointer-events-none`) dengan ruang `pr-6` tetap di area judul. Dilarang merender baris kondisional di atas nama produk agar tinggi tile tidak pernah loncat saat item diklik.
+4. **Paritas Visual `Menu Grup` ↔ `Semua Menu` & Jarak Kategori:**
+   - Kartu `Semua Menu` **wajib** memakai blok warna kategori solid yang sama dengan `Menu Grup` (`catToken.bg`, `catToken.hoverBg`, `border-black/10`, `catToken.text`, `catToken.subText`), radius `rounded-xl`, `min-h-[96px]`, dan badge `HABIS` putih redup di **kiri atas**.
+   - Bar kategori di `Semua Menu` wajib lega: container `px-4 py-2.5 border-b border-slate-200/80`, jarak antar-pill `gap-2.5`, pill `px-3.5 py-1.5 rounded-full shrink-0`.
+   - Pisahkan `cursor-not-allowed` dari `cursor-pointer active:scale-[0.98]` agar item `HABIS` tidak membal saat diklik.
+5. **Dual-Mode Tile Editor (`QuickBoardTileModal.tsx`):**
+   - **Dilarang** menumpuk pencarian 50 produk + *color picker* + *size picker* + *label* dalam satu layar yang sama.
+   - **Mode Tambah (`!initialTile`) — *Quick Picker***: tab `Produk`/`Kategori` hanya menampilkan pencarian & daftar item. Ketuk 1 item → langsung simpan (warna kategori deterministik, `1×1`) & tutup modal.
+   - **Mode Edit (`initialTile`) — *Inspector***: menampilkan *live preview* tile aktif + tombol `Ganti Produk`/`Ganti Kategori`, `Label Pendek`, `Warna Tile`, `Ukuran Tile`, `Hapus Slot`, dan `Simpan Tile`. Memilih item pengganti di *picker* langsung menyimpan perubahan (warna & ukuran tetap terjaga, `shortLabel` di-reset jika target berubah) & menutup modal.
+
