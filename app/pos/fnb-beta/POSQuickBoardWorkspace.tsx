@@ -1403,41 +1403,27 @@ export default function POSQuickBoardWorkspace({
       {/* Main Split Body */}
       <div className="flex-1 flex overflow-hidden min-h-0 min-w-0 relative">
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden bg-slate-100">
-          {/* Unified Single Navigation Bar: Custom Favorite Pages | Semua Menu | Keypad  +  Edit Grid | Sinkron */}
+          {/* Unified Single Navigation Bar: Menu Grup | Semua Menu | Keypad  +  Inline Search  +  Icon Actions */}
           <div className="px-3 sm:px-4 py-2 bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-1.5 overflow-x-auto min-w-0 py-0.5 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
-              {boardConfig.pages.map((page) => {
-                const currentPageId = boardConfig.activePageId || boardConfig.pages[0]?.id
-                const isActive = activeModeTab === 'favorites' && page.id === currentPageId
-                return (
-                  <button
-                    key={page.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveModeTab('favorites')
-                      if (page.id !== currentPageId) {
-                        void handleUpdateBoardConfig({ ...boardConfig, activePageId: page.id }, false)
-                      }
-                    }}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer shrink-0 border ${
-                      isActive
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
-                    }`}
-                  >
-                    {page.name}
-                  </button>
-                )
-              })}
-
-              <div className="h-5 w-px bg-slate-200 mx-0.5 shrink-0" aria-hidden="true" />
-
+            <div className="flex items-center gap-1.5 min-w-0 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveModeTab('favorites')
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer shrink-0 border ${
+                  activeModeTab === 'favorites'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                }`}
+              >
+                Menu Grup
+              </button>
               <button
                 type="button"
                 onClick={() => {
                   setIsBoardEditMode(false)
                   setActiveModeTab('catalog')
-                  setTimeout(() => searchInputRef.current?.focus(), 0)
                 }}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer shrink-0 border ${
                   activeModeTab === 'catalog'
@@ -1463,44 +1449,139 @@ export default function POSQuickBoardWorkspace({
               </button>
             </div>
 
+            {/* Inline Always-Visible Search / Scan SKU Bar (sm+) */}
+            <div className="hidden sm:flex items-center relative flex-1 min-w-[140px] max-w-md mx-1">
+              <svg
+                className="w-4 h-4 text-slate-400 absolute left-2.5 pointer-events-none"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z" />
+              </svg>
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => {
+                  const val = e.target.value
+                  setSearchQuery(val)
+                  setVisibleCatalogCount(VISIBLE_CATALOG_BATCH)
+                  if (val.trim().length > 0) {
+                    setIsBoardEditMode(false)
+                    if (activeModeTab !== 'catalog') setActiveModeTab('catalog')
+                  } else if (activeModeTab === 'catalog' && !selectedCategoryId) {
+                    setActiveModeTab('favorites')
+                  }
+                }}
+                onKeyDown={(e) => {
+                  const isEnter = e.key === 'Enter' || e.code === 'NumpadEnter'
+                  if (!isEnter) return
+                  e.preventDefault()
+                  if (searchQuery.trim().length > 0) {
+                    handleBarcodeSubmit(searchQuery)
+                  } else if (
+                    !e.repeat &&
+                    !e.ctrlKey &&
+                    !e.metaKey &&
+                    !e.altKey &&
+                    !e.shiftKey &&
+                    cart.length > 0 &&
+                    !isAnyModalOpen &&
+                    performance.now() - lastBarcodeSubmitAtRef.current >= 350 &&
+                    !document.querySelector('[role="dialog"], .su-modal-dialog')
+                  ) {
+                    searchInputRef.current?.blur()
+                    handleOpenPayment()
+                  }
+                }}
+                placeholder="Cari menu / scan SKU..."
+                className="w-full pl-8 pr-8 py-1.5 rounded-lg border border-slate-300 bg-slate-50 focus:bg-white text-xs font-medium text-slate-900 outline-none focus:border-blue-600"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('')
+                    setVisibleCatalogCount(VISIBLE_CATALOG_BATCH)
+                    if (!selectedCategoryId) setActiveModeTab('favorites')
+                    searchInputRef.current?.focus()
+                  }}
+                  className="w-6 h-6 rounded flex items-center justify-center text-slate-400 hover:text-slate-700 absolute right-1.5 cursor-pointer"
+                  title="Hapus pencarian"
+                  aria-label="Hapus pencarian"
+                >
+                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
+              )}
+            </div>
+
+            {/* Right SVG Icon Actions (36x36px touch target) */}
             <div className="flex items-center gap-1.5 shrink-0">
               {savingBoard && (
-                <span className="text-[11px] font-semibold text-slate-400 hidden lg:inline">Menyimpan...</span>
+                <span className="text-[11px] font-semibold text-slate-400 hidden xl:inline mr-1">Menyimpan...</span>
               )}
+
+              {/* Mobile Search Icon (< sm) */}
+              <button
+                type="button"
+                onClick={() => {
+                  setIsBoardEditMode(false)
+                  setActiveModeTab('catalog')
+                }}
+                className="sm:hidden w-9 h-9 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 flex items-center justify-center cursor-pointer"
+                title="Cari menu / scan SKU"
+                aria-label="Cari menu / scan SKU"
+              >
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z" />
+                </svg>
+              </button>
+
               {activeModeTab === 'favorites' && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsBoardEditMode(false)
-                      setActiveModeTab('catalog')
-                      setTimeout(() => searchInputRef.current?.focus(), 0)
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer whitespace-nowrap"
-                    title="Cari produk / scan SKU"
-                  >
-                    Cari
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIsBoardEditMode((v) => !v)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer whitespace-nowrap ${
-                      isBoardEditMode
-                        ? 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700'
-                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-                    }`}
-                  >
-                    {isBoardEditMode ? 'Selesai Edit' : 'Edit Grid'}
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => setIsBoardEditMode((v) => !v)}
+                  className={`w-9 h-9 rounded-lg border flex items-center justify-center transition cursor-pointer ${
+                    isBoardEditMode
+                      ? 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                  }`}
+                  title={isBoardEditMode ? 'Selesai Edit' : 'Edit Grid'}
+                  aria-label={isBoardEditMode ? 'Selesai Edit' : 'Edit Grid'}
+                >
+                  {isBoardEditMode ? (
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                    </svg>
+                  ) : (
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897L16.863 4.487z" />
+                    </svg>
+                  )}
+                </button>
               )}
+
               <button
                 type="button"
                 onClick={() => refreshCatalog()}
                 disabled={catalogSyncing}
-                className="hidden sm:inline-flex px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer disabled:opacity-50"
+                className="w-9 h-9 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 flex items-center justify-center cursor-pointer disabled:opacity-50"
+                title="Sinkron Katalog"
+                aria-label="Sinkron Katalog"
               >
-                {catalogSyncing ? 'Sinkron...' : 'Sinkron'}
+                <svg
+                  className={`w-4 h-4 ${catalogSyncing ? 'animate-spin' : ''}`}
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                >
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h5M20 20v-5h-5M5.64 17.36A9 9 0 0019.77 9M18.36 6.64A9 9 0 004.23 15" />
+                </svg>
               </button>
             </div>
           </div>
@@ -1535,10 +1616,10 @@ export default function POSQuickBoardWorkspace({
 
             {activeModeTab === 'catalog' && (
               <div className="flex-1 flex flex-col min-h-0">
-                <div className="px-3 sm:px-4 py-2.5 bg-white border-b border-slate-200 space-y-2 shrink-0">
-                  <div className="flex items-center gap-2">
+                <div className="px-3 sm:px-4 py-2 bg-white border-b border-slate-200 space-y-2 shrink-0">
+                  {/* Mobile-only Search Input (< sm) */}
+                  <div className="flex sm:hidden items-center gap-2">
                     <input
-                      ref={searchInputRef}
                       type="text"
                       value={searchQuery}
                       onChange={(e) => {
@@ -1546,36 +1627,24 @@ export default function POSQuickBoardWorkspace({
                         setVisibleCatalogCount(VISIBLE_CATALOG_BATCH)
                       }}
                       onKeyDown={(e) => {
-                        const isEnter = e.key === 'Enter' || e.code === 'NumpadEnter'
-                        if (!isEnter) return
-                        e.preventDefault()
-                        if (searchQuery.trim().length > 0) {
+                        if (e.key === 'Enter' && searchQuery.trim().length > 0) {
+                          e.preventDefault()
                           handleBarcodeSubmit(searchQuery)
-                        } else if (
-                          !e.repeat &&
-                          !e.ctrlKey &&
-                          !e.metaKey &&
-                          !e.altKey &&
-                          !e.shiftKey &&
-                          cart.length > 0 &&
-                          !isAnyModalOpen &&
-                          performance.now() - lastBarcodeSubmitAtRef.current >= 350 &&
-                          !document.querySelector('[role="dialog"], .su-modal-dialog')
-                        ) {
-                          searchInputRef.current?.blur()
-                          handleOpenPayment()
                         }
                       }}
-                      placeholder="Cari menu atau scan barcode SKU..."
-                      className="flex-1 px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 focus:bg-white text-base sm:text-xs font-medium outline-none focus:border-blue-600"
+                      placeholder="Cari menu / scan SKU..."
+                      className="flex-1 px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 focus:bg-white text-base font-medium outline-none focus:border-blue-600"
                     />
                     {searchQuery && (
                       <button
                         type="button"
                         onClick={() => setSearchQuery('')}
-                        className="px-3 py-2 rounded-lg bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+                        className="w-9 h-9 rounded-lg bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer"
+                        aria-label="Hapus pencarian"
                       >
-                        Reset
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                        </svg>
                       </button>
                     )}
                   </div>

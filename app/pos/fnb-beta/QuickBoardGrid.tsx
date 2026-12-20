@@ -1,15 +1,11 @@
 "use client"
 
-import { useState, useMemo, useRef } from 'react'
+import { useState, useMemo, useRef, useEffect } from 'react'
 import {
   QuickBoardConfig,
   QuickBoardPage,
   QuickBoardTile,
   MAX_QUICKBOARD_PAGES,
-  MIN_GRID_COLS,
-  MAX_GRID_COLS,
-  MIN_GRID_ROWS,
-  MAX_GRID_ROWS,
   DEFAULT_QUICKBOARD_COLS,
   DEFAULT_QUICKBOARD_ROWS,
   createQuickBoardPageId,
@@ -36,6 +32,20 @@ interface QuickBoardGridProps {
   cartQtyByProductId?: Map<string, number>
 }
 
+const TILE_MIN_HEIGHT = 92
+const TILE_GAP = 8
+const HEADER_HEIGHT = 44
+const BOARD_VERTICAL_PADDING = 24
+
+function getNextAvailableSlotIndex(page: QuickBoardPage): number {
+  const used = new Set((page.tiles || []).map((t) => t.slotIndex))
+  const maxSlots = Math.max(page.columns * page.rows, (page.tiles?.length || 0) + 1)
+  for (let i = 0; i < maxSlots; i++) {
+    if (!used.has(i)) return i
+  }
+  return maxSlots
+}
+
 export default function QuickBoardGrid({
   config,
   onUpdateConfig,
@@ -49,7 +59,6 @@ export default function QuickBoardGrid({
   onTapCustomItem,
   isEditMode: controlledEditMode,
   onToggleEditMode,
-  hidePagesBar = false,
   cartQtyByProductId
 }: QuickBoardGridProps) {
   const [internalEditMode, setInternalEditMode] = useState(false)
@@ -60,35 +69,60 @@ export default function QuickBoardGrid({
     } else {
       setInternalEditMode(next)
     }
-    if (!next) setSelectedSwapSlot(null)
+    if (!next) setSelectedSwapTile(null)
   }
-  const [editingSlotIndex, setEditingSlotIndex] = useState<number | null>(null)
-  const [selectedSwapSlot, setSelectedSwapSlot] = useState<number | null>(null)
-  const dragSlotRef = useRef<number | null>(null)
 
-  // Page add/rename/delete in-app dialogs (zero window.prompt / window.confirm)
+  // Tile editing & swap state scoped by (pageId, slotIndex)
+  const [editingTarget, setEditingTarget] = useState<{ pageId: string; slotIndex: number } | null>(null)
+  const [selectedSwapTile, setSelectedSwapTile] = useState<{ pageId: string; slotIndex: number } | null>(null)
+  const dragTileRef = useRef<{ pageId: string; slotIndex: number } | null>(null)
+  const dragGroupIdRef = useRef<string | null>(null)
+
+  // Group add / rename / delete in-app dialogs (zero window.prompt / window.confirm)
   const [isPageDialogOpen, setIsPageDialogOpen] = useState(false)
   const [pageDialogMode, setPageDialogMode] = useState<'add' | 'rename'>('add')
+  const [targetPageId, setTargetPageId] = useState<string | null>(null)
   const [pageNameInput, setPageNameInput] = useState('')
-  const [isDeletePageConfirmOpen, setIsDeletePageConfirmOpen] = useState(false)
+  const [deletePageTarget, setDeletePageTarget] = useState<QuickBoardPage | null>(null)
 
   useModalBackHandler(isPageDialogOpen, () => setIsPageDialogOpen(false))
-  useModalBackHandler(isDeletePageConfirmOpen, () => setIsDeletePageConfirmOpen(false))
+  useModalBackHandler(Boolean(deletePageTarget), () => setDeletePageTarget(null))
+
+  // Viewport height-aware row calculation (ResizeObserver -> dynamic grid-flow-col)
+  const boardContainerRef = useRef<HTMLDivElement | null>(null)
+  const [rowsThatFit, setRowsThatFit] = useState<number>(5)
+
+  useEffect(() => {
+    const el = boardContainerRef.current
+    if (!el) return
+
+    const updateRows = (height: number) => {
+      const usable = height - BOARD_VERTICAL_PADDING - HEADER_HEIGHT - 16 - (isEditMode ? 48 : 0)
+      const computed = Math.floor((usable + TILE_GAP) / (TILE_MIN_HEIGHT + TILE_GAP))
+      setRowsThatFit(Math.max(2, Math.min(10, computed)))
+    }
+
+    updateRows(el.clientHeight)
+
+    if (typeof ResizeObserver === 'undefined') {
+      const onResize = () => updateRows(el.clientHeight)
+      window.addEventListener('resize', onResize)
+      return () => window.removeEventListener('resize', onResize)
+    }
+
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        updateRows(entry.contentRect.height)
+      }
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [isEditMode])
 
   const productMap = useMemo(() => {
     const map = new Map<string, any>()
     for (const p of products || []) {
       if (p?.id) map.set(p.id, p)
-    }
-    return map
-  }, [products])
-
-  const categoryCounts = useMemo(() => {
-    const map = new Map<string, number>()
-    for (const p of products || []) {
-      if (p?.category_id) {
-        map.set(p.category_id, (map.get(p.category_id) || 0) + 1)
-      }
     }
     return map
   }, [products])
@@ -101,71 +135,113 @@ export default function QuickBoardGrid({
     return map
   }, [categories])
 
-  const activePage: QuickBoardPage = useMemo(() => {
-    const found = config.pages.find((p) => p.id === config.activePageId)
-    return found || config.pages[0]
-  }, [config])
-
-  const tileBySlot = useMemo(() => {
-    const map = new Map<number, QuickBoardTile>()
-    for (const t of activePage.tiles || []) {
-      map.set(t.slotIndex, t)
+  const categoryCounts = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const p of products || []) {
+      if (p?.category_id) {
+        map.set(p.category_id, (map.get(p.category_id) || 0) + 1)
+      }
     }
     return map
-  }, [activePage])
+  }, [products])
 
-  const totalSlots = activePage.columns * activePage.rows
-  const slots = useMemo(() => Array.from({ length: totalSlots }, (_, i) => i), [totalSlots])
-
-  const updateActivePage = (updater: (page: QuickBoardPage) => QuickBoardPage, persist = true) => {
-    const nextPages = config.pages.map((p) => (p.id === activePage.id ? updater(p) : p))
-    onUpdateConfig({ ...config, pages: nextPages, activePageId: activePage.id }, persist)
+  const updatePageById = (pageId: string, updater: (page: QuickBoardPage) => QuickBoardPage) => {
+    const nextPages = config.pages.map((p) => (p.id === pageId ? updater(p) : p))
+    onUpdateConfig({ ...config, pages: nextPages }, true)
   }
 
-  const swapSlots = (fromSlot: number, toSlot: number) => {
-    if (fromSlot === toSlot || fromSlot < 0 || toSlot < 0 || fromSlot >= totalSlots || toSlot >= totalSlots) return
-    updateActivePage((page) => {
-      const fromTile = page.tiles.find((t) => t.slotIndex === fromSlot)
-      const toTile = page.tiles.find((t) => t.slotIndex === toSlot)
-      const rest = page.tiles.filter((t) => t.slotIndex !== fromSlot && t.slotIndex !== toSlot)
-      if (fromTile) rest.push({ ...fromTile, slotIndex: toSlot })
-      if (toTile) rest.push({ ...toTile, slotIndex: fromSlot })
-      return { ...page, tiles: rest.sort((a, b) => a.slotIndex - b.slotIndex) }
+  // Reorder group columns (left/right arrows or drag-and-drop)
+  const moveGroup = (fromPageId: string, toIndex: number) => {
+    const fromIndex = config.pages.findIndex((p) => p.id === fromPageId)
+    if (fromIndex < 0 || toIndex < 0 || toIndex >= config.pages.length || fromIndex === toIndex) return
+    const nextPages = [...config.pages]
+    const [moved] = nextPages.splice(fromIndex, 1)
+    nextPages.splice(toIndex, 0, moved)
+    onUpdateConfig({ ...config, pages: nextPages }, true)
+  }
+
+  // Swap or move tiles inside the same group OR across different groups
+  const moveOrSwapTile = (
+    from: { pageId: string; slotIndex: number },
+    to: { pageId: string; slotIndex: number }
+  ) => {
+    if (from.pageId === to.pageId && from.slotIndex === to.slotIndex) return
+    if (from.pageId === to.pageId) {
+      updatePageById(from.pageId, (page) => {
+        const fromTile = page.tiles.find((t) => t.slotIndex === from.slotIndex)
+        const toTile = page.tiles.find((t) => t.slotIndex === to.slotIndex)
+        const rest = page.tiles.filter(
+          (t) => t.slotIndex !== from.slotIndex && t.slotIndex !== to.slotIndex
+        )
+        if (fromTile) rest.push({ ...fromTile, slotIndex: to.slotIndex })
+        if (toTile) rest.push({ ...toTile, slotIndex: from.slotIndex })
+        return { ...page, tiles: rest.sort((a, b) => a.slotIndex - b.slotIndex) }
+      })
+      return
+    }
+
+    // Cross-group move/swap
+    const fromPage = config.pages.find((p) => p.id === from.pageId)
+    const toPage = config.pages.find((p) => p.id === to.pageId)
+    if (!fromPage || !toPage) return
+    const fromTile = fromPage.tiles.find((t) => t.slotIndex === from.slotIndex)
+    const toTile = toPage.tiles.find((t) => t.slotIndex === to.slotIndex)
+    if (!fromTile) return
+
+    const nextPages = config.pages.map((p) => {
+      if (p.id === from.pageId) {
+        const rest = p.tiles.filter((t) => t.slotIndex !== from.slotIndex)
+        if (toTile) rest.push({ ...toTile, slotIndex: from.slotIndex })
+        return { ...p, tiles: rest.sort((a, b) => a.slotIndex - b.slotIndex) }
+      }
+      if (p.id === to.pageId) {
+        const rest = p.tiles.filter((t) => t.slotIndex !== to.slotIndex)
+        rest.push({ ...fromTile, slotIndex: to.slotIndex })
+        return { ...p, tiles: rest.sort((a, b) => a.slotIndex - b.slotIndex) }
+      }
+      return p
     })
+    onUpdateConfig({ ...config, pages: nextPages }, true)
   }
 
   const handleSaveTile = (tile: QuickBoardTile) => {
-    updateActivePage((page) => {
+    if (!editingTarget) return
+    updatePageById(editingTarget.pageId, (page) => {
       const rest = page.tiles.filter((t) => t.slotIndex !== tile.slotIndex)
       rest.push(tile)
-      return { ...page, tiles: rest.sort((a, b) => a.slotIndex - b.slotIndex) }
+      // Expand virtual capacity safely if a new item was appended beyond default cols*rows
+      const requiredSlots = Math.max(page.columns * page.rows, tile.slotIndex + 1)
+      const nextRows = Math.max(page.rows, Math.ceil(requiredSlots / Math.max(1, page.columns)))
+      return {
+        ...page,
+        rows: Math.min(8, nextRows),
+        tiles: rest.sort((a, b) => a.slotIndex - b.slotIndex)
+      }
     })
-    setSelectedSwapSlot(null)
+    setSelectedSwapTile(null)
   }
 
   const handleRemoveTile = (slotIdx: number) => {
-    updateActivePage((page) => ({
+    if (!editingTarget) return
+    updatePageById(editingTarget.pageId, (page) => ({
       ...page,
       tiles: page.tiles.filter((t) => t.slotIndex !== slotIdx)
     }))
-    setSelectedSwapSlot(null)
+    setSelectedSwapTile(null)
   }
 
-  const handleSwitchPage = (pageId: string) => {
-    setSelectedSwapSlot(null)
-    onUpdateConfig({ ...config, activePageId: pageId }, false)
-  }
-
-  const handleOpenAddPage = () => {
+  const handleOpenAddGroup = () => {
     if (config.pages.length >= MAX_QUICKBOARD_PAGES) return
     setPageDialogMode('add')
+    setTargetPageId(null)
     setPageNameInput('')
     setIsPageDialogOpen(true)
   }
 
-  const handleOpenRenamePage = () => {
+  const handleOpenRenameGroup = (page: QuickBoardPage) => {
     setPageDialogMode('rename')
-    setPageNameInput(activePage.name)
+    setTargetPageId(page.id)
+    setPageNameInput(page.name)
     setIsPageDialogOpen(true)
   }
 
@@ -176,8 +252,8 @@ export default function QuickBoardGrid({
       const newPage: QuickBoardPage = {
         id: createQuickBoardPageId(),
         name: clean.slice(0, 32),
-        columns: activePage.columns || DEFAULT_QUICKBOARD_COLS,
-        rows: activePage.rows || DEFAULT_QUICKBOARD_ROWS,
+        columns: DEFAULT_QUICKBOARD_COLS,
+        rows: DEFAULT_QUICKBOARD_ROWS,
         tiles: []
       }
       onUpdateConfig(
@@ -188,18 +264,18 @@ export default function QuickBoardGrid({
         },
         true
       )
-    } else {
-      updateActivePage((p) => ({ ...p, name: clean.slice(0, 32) }), true)
+    } else if (targetPageId) {
+      updatePageById(targetPageId, (p) => ({ ...p, name: clean.slice(0, 32) }))
     }
     setIsPageDialogOpen(false)
   }
 
   const handleConfirmDeletePage = () => {
-    if (config.pages.length <= 1) {
-      setIsDeletePageConfirmOpen(false)
+    if (!deletePageTarget || config.pages.length <= 1) {
+      setDeletePageTarget(null)
       return
     }
-    const nextPages = config.pages.filter((p) => p.id !== activePage.id)
+    const nextPages = config.pages.filter((p) => p.id !== deletePageTarget.id)
     onUpdateConfig(
       {
         ...config,
@@ -208,34 +284,32 @@ export default function QuickBoardGrid({
       },
       true
     )
-    setSelectedSwapSlot(null)
-    setIsDeletePageConfirmOpen(false)
+    setSelectedSwapTile(null)
+    setDeletePageTarget(null)
   }
 
-  const handleSlotClick = (slotIdx: number, tile?: QuickBoardTile) => {
+  const handleTileClick = (pageId: string, tile: QuickBoardTile) => {
     if (isEditMode) {
-      if (selectedSwapSlot !== null) {
-        if (selectedSwapSlot === slotIdx) {
-          // Second tap on same slot -> open editor
-          setSelectedSwapSlot(null)
-          setEditingSlotIndex(slotIdx)
+      if (selectedSwapTile) {
+        if (selectedSwapTile.pageId === pageId && selectedSwapTile.slotIndex === tile.slotIndex) {
+          setSelectedSwapTile(null)
+          setEditingTarget({ pageId, slotIndex: tile.slotIndex })
           return
         }
-        // Swap / move
-        swapSlots(selectedSwapSlot, slotIdx)
-        setSelectedSwapSlot(null)
+        moveOrSwapTile(selectedSwapTile, { pageId, slotIndex: tile.slotIndex })
+        setSelectedSwapTile(null)
         return
       }
-      setEditingSlotIndex(slotIdx)
+      setEditingTarget({ pageId, slotIndex: tile.slotIndex })
       return
     }
 
-    // Cashier transaction mode
-    if (!tile) return
     if (tile.type === 'product') {
       const prod = productMap.get(tile.targetId)
       if (!prod) return
-      const isOutOfStock = prod.stock_type === 'unavailable' || (prod.stock_type === 'tracked' && Number(prod.stock_quantity || 0) <= 0)
+      const isOutOfStock =
+        prod.stock_type === 'unavailable' ||
+        (prod.stock_type === 'tracked' && Number(prod.stock_quantity || 0) <= 0)
       if (isOutOfStock) return
       onTapProduct(prod)
       return
@@ -249,142 +323,29 @@ export default function QuickBoardGrid({
     }
   }
 
-  // Responsive grid template: mobile defaults to 3 columns; tablet/desktop uses configured columns
-  const desktopColsClass =
-    activePage.columns === 3
-      ? 'sm:grid-cols-3'
-      : activePage.columns === 4
-      ? 'sm:grid-cols-4'
-      : activePage.columns === 6
-      ? 'sm:grid-cols-6'
-      : 'sm:grid-cols-5'
+  const editingTile = useMemo(() => {
+    if (!editingTarget) return null
+    const page = config.pages.find((p) => p.id === editingTarget.pageId)
+    return page?.tiles.find((t) => t.slotIndex === editingTarget.slotIndex) || null
+  }, [editingTarget, config.pages])
+
+  const totalTilesAllGroups = useMemo(
+    () => config.pages.reduce((sum, p) => sum + (p.tiles?.length || 0), 0),
+    [config.pages]
+  )
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      {/* Pages Bar & Edit Toggle (hidden when unified into parent navigation bar) */}
-      {!hidePagesBar && (
-      <div className="px-3 sm:px-4 py-2 bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-1.5 overflow-x-auto min-w-0 py-0.5 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
-          {config.pages.map((page) => {
-            const active = page.id === activePage.id
-            return (
-              <button
-                key={page.id}
-                type="button"
-                onClick={() => handleSwitchPage(page.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer shrink-0 border ${
-                  active
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
-                }`}
-              >
-                {page.name}
-              </button>
-            )
-          })}
-
-          {isEditMode && config.pages.length < MAX_QUICKBOARD_PAGES && (
-            <button
-              type="button"
-              onClick={handleOpenAddPage}
-              className="px-2.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 cursor-pointer shrink-0"
-            >
-              + Halaman
-            </button>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          {saving && <span className="text-[11px] font-semibold text-slate-400 hidden sm:inline">Menyimpan...</span>}
-          <button
-            type="button"
-            onClick={() => setEditMode(!isEditMode)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer whitespace-nowrap ${
-              isEditMode
-                ? 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700'
-                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-            }`}
-          >
-            {isEditMode ? 'Selesai Edit' : 'Edit Grid'}
-          </button>
-        </div>
-      </div>
-      )}
-
-      {/* Edit Mode Toolbar */}
+      {/* Contextual Edit Mode Helper Bar */}
       {isEditMode && (
-        <div className="px-3 sm:px-4 py-2 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="font-bold text-amber-950">Mode Edit Aktif</span>
-            <span className="text-amber-800 text-[11px]">
-              Ketuk slot untuk isi/edit. Drag atau tekan &ldquo;Pindah&rdquo; untuk tukar posisi.
+        <div className="px-3 sm:px-4 py-1.5 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="font-bold text-amber-950 shrink-0">Mode Edit</span>
+            <span className="text-amber-800 text-[11px] truncate">
+              Geser grup dengan ← → atau drag judul. Ketuk item untuk ubah warna/ukuran, atau tekan &ldquo;Pindah&rdquo; untuk tukar.
             </span>
           </div>
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <label className="flex items-center gap-1 text-[11px] font-bold text-slate-700 bg-white border border-amber-300 rounded-md px-2 py-1">
-              <span>Kolom</span>
-              <select
-                value={activePage.columns}
-                onChange={(e) => {
-                  const cols = Math.max(MIN_GRID_COLS, Math.min(MAX_GRID_COLS, Number(e.target.value)))
-                  updateActivePage((p) => ({
-                    ...p,
-                    columns: cols,
-                    tiles: p.tiles.filter((t) => t.slotIndex < cols * p.rows)
-                  }))
-                }}
-                className="font-bold text-slate-900 bg-transparent outline-none cursor-pointer"
-              >
-                {[3, 4, 5, 6].map((n) => (
-                  <option key={n} value={n}>{n}</option>
-                ))}
-              </select>
-            </label>
-            <label className="flex items-center gap-1 text-[11px] font-bold text-slate-700 bg-white border border-amber-300 rounded-md px-2 py-1">
-              <span>Baris</span>
-              <select
-                value={activePage.rows}
-                onChange={(e) => {
-                  const rows = Math.max(MIN_GRID_ROWS, Math.min(MAX_GRID_ROWS, Number(e.target.value)))
-                  updateActivePage((p) => ({
-                    ...p,
-                    rows,
-                    tiles: p.tiles.filter((t) => t.slotIndex < p.columns * rows)
-                  }))
-                }}
-                className="font-bold text-slate-900 bg-transparent outline-none cursor-pointer"
-              >
-                {[2, 3, 4, 5, 6, 7, 8].map((n) => (
-                  <option key={n} value={n}>{n}</option>
-                ))}
-              </select>
-            </label>
-            {hidePagesBar && config.pages.length < MAX_QUICKBOARD_PAGES && (
-              <button
-                type="button"
-                onClick={handleOpenAddPage}
-                className="px-2.5 py-1 rounded-md bg-blue-50 border border-blue-200 text-blue-700 hover:bg-blue-100 font-bold text-[11px] cursor-pointer"
-              >
-                + Halaman
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={handleOpenRenamePage}
-              className="px-2.5 py-1 rounded-md bg-white border border-amber-300 text-slate-700 hover:bg-slate-50 font-bold text-[11px] cursor-pointer"
-            >
-              Ganti Nama
-            </button>
-            {config.pages.length > 1 && (
-              <button
-                type="button"
-                onClick={() => setIsDeletePageConfirmOpen(true)}
-                className="px-2.5 py-1 rounded-md bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 font-bold text-[11px] cursor-pointer"
-              >
-                Hapus Halaman
-              </button>
-            )}
-          </div>
+          {saving && <span className="text-[11px] font-semibold text-amber-800 shrink-0">Menyimpan...</span>}
         </div>
       )}
 
@@ -394,200 +355,359 @@ export default function QuickBoardGrid({
         </div>
       )}
 
-      {/* Tiles Matrix */}
-      <div className="flex-1 overflow-y-auto p-3 sm:p-4 pb-24 md:pb-4 bg-slate-100">
-        {!isEditMode && activePage.tiles.length === 0 ? (
+      {/* Horizontal Scrollable Grouped Columns Board (Height-Aware) */}
+      <div
+        ref={boardContainerRef}
+        className="flex-1 min-h-0 overflow-x-auto overflow-y-hidden p-3 pb-24 md:pb-3 bg-slate-100"
+      >
+        {!isEditMode && totalTilesAllGroups === 0 ? (
           <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center px-4">
-            <div className="w-14 h-14 rounded-lg bg-slate-200 text-slate-600 flex items-center justify-center text-2xl font-black mb-3">
-              +
+            <div className="w-12 h-12 rounded-lg bg-slate-200 text-slate-600 flex items-center justify-center mb-3">
+              <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+              </svg>
             </div>
-            <h3 className="text-sm font-bold text-slate-800">Papan Favorit &ldquo;{activePage.name}&rdquo; Masih Kosong</h3>
+            <h3 className="text-sm font-bold text-slate-800">Papan Menu Grup Masih Kosong</h3>
             <p className="text-xs text-slate-500 mt-1 max-w-sm">
-              Susun tombol produk favorit, kategori, atau item custom 1-tap untuk mempercepat transaksi F&amp;B.
+              Buat grup menu berdampingan (mis. Favorit, Kopi, Makanan) agar kasir bisa transaksi 1-tap tanpa pindah tab.
             </p>
             <button
               type="button"
               onClick={() => setEditMode(true)}
               className="mt-4 px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
             >
-              Mulai Susun Grid Favorit
+              Mulai Susun Menu Grup
             </button>
           </div>
         ) : (
-          <div className={`grid grid-cols-3 ${desktopColsClass} gap-2 sm:gap-2.5 items-stretch`}>
-            {slots.map((slotIdx) => {
-              const tile = tileBySlot.get(slotIdx)
-              const isSwapSelected = selectedSwapSlot === slotIdx
+          <div className="flex items-start gap-3 h-full min-w-max">
+            {config.pages.map((page, pageIdx) => {
+              const sortedTiles = [...(page.tiles || [])].sort((a, b) => a.slotIndex - b.slotIndex)
+              if (!isEditMode && sortedTiles.length === 0) return null
 
-              if (!tile) {
-                if (!isEditMode) {
-                  return <div key={slotIdx} className="min-h-[96px] sm:min-h-[108px] rounded-lg bg-slate-200/40" aria-hidden="true" />
-                }
-                return (
-                  <button
-                    key={slotIdx}
-                    type="button"
-                    onClick={() => handleSlotClick(slotIdx)}
-                    onDragOver={(e) => e.preventDefault()}
-                    onDrop={() => {
-                      if (dragSlotRef.current !== null) {
-                        swapSlots(dragSlotRef.current, slotIdx)
-                        dragSlotRef.current = null
-                      }
-                    }}
-                    className={`min-h-[96px] sm:min-h-[108px] rounded-lg border-2 border-dashed flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
-                      selectedSwapSlot !== null
-                        ? 'border-blue-500 bg-blue-50 text-blue-700'
-                        : 'border-slate-300 bg-white hover:border-slate-400 hover:bg-slate-50 text-slate-400'
-                    }`}
-                  >
-                    <span className="text-lg font-bold leading-none">+</span>
-                    <span className="text-[10px] font-bold">
-                      {selectedSwapSlot !== null ? 'Pindah ke sini' : 'Tambah'}
-                    </span>
-                  </button>
-                )
-              }
-
-              const token = getQuickBoardColorToken(tile.color)
-              const spanClass = `${tile.colSpan === 2 ? 'sm:col-span-2' : ''} ${tile.rowSpan === 2 ? 'sm:row-span-2' : ''}`
-              let title = ''
-              let subtitle = ''
-              let badge = ''
-              let cartQty = 0
-              let isMissing = false
-              let isOutOfStock = false
-
-              if (tile.type === 'product') {
-                const prod = productMap.get(tile.targetId)
-                if (!prod) {
-                  isMissing = true
-                  title = tile.shortLabel || 'Produk terhapus'
-                  subtitle = 'Tap saat edit untuk ganti'
-                } else {
-                  title = tile.shortLabel || prod.name || 'Produk'
-                  const price = resolvePosItemPrice(prod, salesType, Number(prod.price || 0))
-                  subtitle = `Rp ${price.toLocaleString('id-ID')}`
-                  cartQty = cartQtyByProductId?.get(prod.id) || 0
-                  isOutOfStock = prod.stock_type === 'unavailable' || (prod.stock_type === 'tracked' && Number(prod.stock_quantity || 0) <= 0)
-                  if (isOutOfStock) {
-                    badge = 'HABIS'
-                  } else if (Array.isArray(prod.product_variants) && prod.product_variants.length > 0) {
-                    badge = `${prod.product_variants.length} Var`
-                  }
-                }
-              } else if (tile.type === 'category') {
-                const cat = categoryMap.get(tile.targetId)
-                if (!cat) {
-                  isMissing = true
-                  title = tile.shortLabel || 'Kategori terhapus'
-                  subtitle = 'Tap saat edit untuk ganti'
-                } else {
-                  const count = categoryCounts.get(cat.id) || 0
-                  title = tile.shortLabel || cat.name || 'Kategori'
-                  subtitle = `${count} item`
-                  badge = 'KATEGORI'
-                }
-              } else {
-                title = tile.shortLabel || 'Item Custom'
-                subtitle = `Rp ${Number(tile.customPrice || 0).toLocaleString('id-ID')}`
-                badge = 'CUSTOM'
-              }
+              const tileCount = sortedTiles.length
+              const isFirst = pageIdx === 0
+              const isLast = pageIdx === config.pages.length - 1
 
               return (
-                <div
-                  key={slotIdx}
+                <section
+                  key={page.id}
                   draggable={isEditMode}
-                  onDragStart={() => {
-                    dragSlotRef.current = slotIdx
+                  onDragStart={(e) => {
+                    if (!isEditMode || dragTileRef.current) return
+                    dragGroupIdRef.current = page.id
+                    e.dataTransfer.effectAllowed = 'move'
                   }}
                   onDragOver={(e) => {
                     if (isEditMode) e.preventDefault()
                   }}
                   onDrop={() => {
-                    if (isEditMode && dragSlotRef.current !== null) {
-                      swapSlots(dragSlotRef.current, slotIdx)
-                      dragSlotRef.current = null
+                    if (isEditMode && dragGroupIdRef.current && dragGroupIdRef.current !== page.id) {
+                      moveGroup(dragGroupIdRef.current, pageIdx)
+                      dragGroupIdRef.current = null
                     }
                   }}
-                  onClick={() => handleSlotClick(slotIdx, tile)}
-                  className={`relative min-h-[96px] sm:min-h-[108px] h-full rounded-lg border p-2.5 sm:p-3 flex flex-col justify-between gap-2 select-none transition cursor-pointer active:scale-[0.98] ${spanClass} ${
-                    isMissing
-                      ? 'bg-slate-200 border-slate-300 text-slate-600'
-                      : isOutOfStock
-                      ? 'bg-slate-300 border-slate-400 text-slate-600 opacity-75'
-                      : `${token.bg} ${token.hoverBg} ${token.border} ${token.text}`
-                  } ${isSwapSelected ? 'ring-4 ring-amber-400 border-amber-500' : cartQty > 0 && !isEditMode ? 'ring-2 ring-slate-950' : ''}`}
+                  onDragEnd={() => {
+                    dragGroupIdRef.current = null
+                  }}
+                  className="flex flex-col h-full min-h-0 shrink-0"
                 >
-                  <div className="flex flex-col gap-1 min-w-0">
-                    {(badge || (cartQty > 0 && !isEditMode)) && (
-                      <div className="flex items-center justify-between gap-1">
-                        {badge ? (
-                          <span
-                            className={`text-[9px] font-black px-1.5 py-0.5 rounded shrink-0 ${
-                              isOutOfStock
-                                ? 'bg-rose-700 text-white'
-                                : token.id === 'amber'
-                                ? 'bg-slate-950/15 text-slate-950'
-                                : 'bg-white/20 text-white'
-                            }`}
+                  {/* Group Header */}
+                  <div
+                    className={`h-[40px] px-2.5 mb-2 rounded-lg bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0 border border-slate-800 ${
+                      isEditMode ? 'cursor-grab active:cursor-grabbing' : ''
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[11px] font-black uppercase tracking-wider truncate">
+                        {page.name}
+                      </span>
+                      <span className="text-[10px] font-bold text-slate-400 tabular-nums shrink-0">
+                        {tileCount}
+                      </span>
+                    </div>
+
+                    {isEditMode && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isFirst}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            moveGroup(page.id, pageIdx - 1)
+                          }}
+                          className="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 flex items-center justify-center cursor-pointer"
+                          title="Geser grup ke kiri"
+                          aria-label="Geser grup ke kiri"
+                        >
+                          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isLast}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            moveGroup(page.id, pageIdx + 1)
+                          }}
+                          className="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 flex items-center justify-center cursor-pointer"
+                          title="Geser grup ke kanan"
+                          aria-label="Geser grup ke kanan"
+                        >
+                          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handleOpenRenameGroup(page)
+                          }}
+                          className="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 flex items-center justify-center cursor-pointer"
+                          title="Ganti nama grup"
+                          aria-label="Ganti nama grup"
+                        >
+                          <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897L16.863 4.487z" />
+                          </svg>
+                        </button>
+                        {config.pages.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setDeletePageTarget(page)
+                            }}
+                            className="w-6 h-6 rounded bg-rose-900 hover:bg-rose-700 text-rose-100 flex items-center justify-center cursor-pointer"
+                            title="Hapus grup"
+                            aria-label="Hapus grup"
                           >
-                            {badge}
-                          </span>
-                        ) : (
-                          <span />
-                        )}
-                        {cartQty > 0 && !isEditMode && (
-                          <span className="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-white text-slate-950 border border-slate-900 tabular-nums shrink-0">
-                            ×{cartQty}
-                          </span>
+                            <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                            </svg>
+                          </button>
                         )}
                       </div>
                     )}
-                    <span className="text-xs sm:text-[13px] font-bold leading-tight break-words whitespace-normal">
-                      {title}
-                    </span>
                   </div>
 
-                  <div className="flex items-end justify-between gap-1">
-                    <span
-                      className={`text-[11px] font-bold tabular-nums ${
-                        isMissing || isOutOfStock ? 'text-slate-600' : token.subText
-                      }`}
-                    >
-                      {subtitle}
-                    </span>
+                  {/* Height-Aware Vertical-First Grid Flow */}
+                  <div
+                    className="grid grid-flow-col auto-cols-[164px] sm:auto-cols-[172px] gap-2 min-h-0"
+                    style={{
+                      gridTemplateRows: `repeat(${rowsThatFit}, minmax(${TILE_MIN_HEIGHT}px, auto))`
+                    }}
+                  >
+                    {sortedTiles.map((tile) => {
+                      const token = getQuickBoardColorToken(tile.color)
+                      const isSwapSelected =
+                        selectedSwapTile?.pageId === page.id &&
+                        selectedSwapTile?.slotIndex === tile.slotIndex
+                      let title = ''
+                      let subtitle = ''
+                      let badge = ''
+                      let cartQty = 0
+                      let isMissing = false
+                      let isOutOfStock = false
 
+                      if (tile.type === 'product') {
+                        const prod = productMap.get(tile.targetId)
+                        if (!prod) {
+                          isMissing = true
+                          title = tile.shortLabel || 'Produk terhapus'
+                          subtitle = 'Tap saat edit'
+                        } else {
+                          title = tile.shortLabel || prod.name || 'Produk'
+                          const price = resolvePosItemPrice(prod, salesType, Number(prod.price || 0))
+                          subtitle = `Rp ${price.toLocaleString('id-ID')}`
+                          cartQty = cartQtyByProductId?.get(prod.id) || 0
+                          isOutOfStock =
+                            prod.stock_type === 'unavailable' ||
+                            (prod.stock_type === 'tracked' && Number(prod.stock_quantity || 0) <= 0)
+                          if (isOutOfStock) {
+                            badge = 'HABIS'
+                          } else if (Array.isArray(prod.product_variants) && prod.product_variants.length > 0) {
+                            badge = `${prod.product_variants.length} Var`
+                          }
+                        }
+                      } else if (tile.type === 'category') {
+                        const cat = categoryMap.get(tile.targetId)
+                        if (!cat) {
+                          isMissing = true
+                          title = tile.shortLabel || 'Kategori terhapus'
+                          subtitle = 'Tap saat edit'
+                        } else {
+                          const count = categoryCounts.get(cat.id) || 0
+                          title = tile.shortLabel || cat.name || 'Kategori'
+                          subtitle = `${count} item`
+                          badge = 'KATEGORI'
+                        }
+                      } else {
+                        title = tile.shortLabel || 'Item Custom'
+                        subtitle = `Rp ${Number(tile.customPrice || 0).toLocaleString('id-ID')}`
+                        badge = 'CUSTOM'
+                      }
+
+                      return (
+                        <div
+                          key={`${page.id}-${tile.slotIndex}`}
+                          draggable={isEditMode}
+                          onDragStart={(e) => {
+                            if (!isEditMode) return
+                            e.stopPropagation()
+                            dragGroupIdRef.current = null
+                            dragTileRef.current = { pageId: page.id, slotIndex: tile.slotIndex }
+                          }}
+                          onDragOver={(e) => {
+                            if (isEditMode && dragTileRef.current) e.preventDefault()
+                          }}
+                          onDrop={(e) => {
+                            if (isEditMode && dragTileRef.current) {
+                              e.stopPropagation()
+                              moveOrSwapTile(dragTileRef.current, { pageId: page.id, slotIndex: tile.slotIndex })
+                              dragTileRef.current = null
+                            }
+                          }}
+                          onDragEnd={() => {
+                            dragTileRef.current = null
+                          }}
+                          onClick={() => handleTileClick(page.id, tile)}
+                          className={`relative min-h-[92px] h-full rounded-lg border p-2.5 flex flex-col justify-between gap-2 select-none transition cursor-pointer active:scale-[0.98] ${
+                            tile.rowSpan === 2 ? 'row-span-2' : ''
+                          } ${
+                            isMissing
+                              ? 'bg-slate-200 border-slate-300 text-slate-600'
+                              : isOutOfStock
+                              ? 'bg-slate-300 border-slate-400 text-slate-600 opacity-75'
+                              : `${token.bg} ${token.hoverBg} ${token.border} ${token.text}`
+                          } ${
+                            isSwapSelected
+                              ? 'ring-4 ring-amber-400 border-amber-500'
+                              : cartQty > 0 && !isEditMode
+                              ? 'ring-2 ring-slate-950'
+                              : ''
+                          }`}
+                        >
+                          <div className="flex flex-col gap-1 min-w-0">
+                            {(badge || (cartQty > 0 && !isEditMode)) && (
+                              <div className="flex items-center justify-between gap-1">
+                                {badge ? (
+                                  <span
+                                    className={`text-[9px] font-black px-1.5 py-0.5 rounded shrink-0 ${
+                                      isOutOfStock
+                                        ? 'bg-rose-700 text-white'
+                                        : token.id === 'amber'
+                                        ? 'bg-slate-950/15 text-slate-950'
+                                        : 'bg-white/20 text-white'
+                                    }`}
+                                  >
+                                    {badge}
+                                  </span>
+                                ) : (
+                                  <span />
+                                )}
+                                {cartQty > 0 && !isEditMode && (
+                                  <span className="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-white text-slate-950 border border-slate-900 tabular-nums shrink-0">
+                                    ×{cartQty}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            <span className="text-xs sm:text-[13px] font-bold leading-tight break-words whitespace-normal">
+                              {title}
+                            </span>
+                          </div>
+
+                          <div className="flex items-end justify-between gap-1">
+                            <span
+                              className={`text-[11px] font-bold tabular-nums ${
+                                isMissing || isOutOfStock ? 'text-slate-600' : token.subText
+                              }`}
+                            >
+                              {subtitle}
+                            </span>
+                            {isEditMode && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  setSelectedSwapTile((prev) =>
+                                    prev && prev.pageId === page.id && prev.slotIndex === tile.slotIndex
+                                      ? null
+                                      : { pageId: page.id, slotIndex: tile.slotIndex }
+                                  )
+                                }}
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-black shrink-0 cursor-pointer ${
+                                  isSwapSelected
+                                    ? 'bg-amber-400 text-slate-950'
+                                    : 'bg-white/90 text-slate-900 hover:bg-white'
+                                }`}
+                              >
+                                {isSwapSelected ? 'Tujuan' : 'Pindah'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
+
+                    {/* Add Item Slot inside this group (Edit Mode only) */}
                     {isEditMode && (
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          setSelectedSwapSlot((prev) => (prev === slotIdx ? null : slotIdx))
+                        onClick={() => {
+                          const nextSlot = getNextAvailableSlotIndex(page)
+                          if (selectedSwapTile) {
+                            moveOrSwapTile(selectedSwapTile, { pageId: page.id, slotIndex: nextSlot })
+                            setSelectedSwapTile(null)
+                            return
+                          }
+                          setEditingTarget({ pageId: page.id, slotIndex: nextSlot })
                         }}
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-black shrink-0 cursor-pointer ${
-                          isSwapSelected
-                            ? 'bg-amber-400 text-slate-950'
-                            : 'bg-white/90 text-slate-900 hover:bg-white'
+                        className={`min-h-[92px] h-full rounded-lg border-2 border-dashed flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
+                          selectedSwapTile
+                            ? 'border-blue-500 bg-blue-50 text-blue-700'
+                            : 'border-slate-300 bg-white hover:border-slate-400 hover:bg-slate-50 text-slate-500'
                         }`}
                       >
-                        {isSwapSelected ? 'Pilih Tujuan' : 'Pindah'}
+                        <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+                        </svg>
+                        <span className="text-[11px] font-bold">
+                          {selectedSwapTile ? 'Pindah ke sini' : 'Tambah Item'}
+                        </span>
                       </button>
                     )}
                   </div>
-                </div>
+                </section>
               )
             })}
+
+            {/* Add New Group Column Card (Edit Mode only) */}
+            {isEditMode && config.pages.length < MAX_QUICKBOARD_PAGES && (
+              <button
+                type="button"
+                onClick={handleOpenAddGroup}
+                className="w-[164px] sm:w-[172px] h-[140px] rounded-lg border-2 border-dashed border-slate-300 bg-white hover:border-blue-500 hover:bg-blue-50 text-slate-600 hover:text-blue-700 flex flex-col items-center justify-center gap-1.5 transition cursor-pointer shrink-0"
+              >
+                <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+                </svg>
+                <span className="text-xs font-bold">Grup Baru</span>
+              </button>
+            )}
           </div>
         )}
       </div>
 
       {/* Add / Edit Tile Modal */}
       <QuickBoardTileModal
-        isOpen={editingSlotIndex !== null}
-        onClose={() => setEditingSlotIndex(null)}
-        slotIndex={editingSlotIndex ?? 0}
-        initialTile={editingSlotIndex !== null ? tileBySlot.get(editingSlotIndex) || null : null}
+        isOpen={editingTarget !== null}
+        onClose={() => setEditingTarget(null)}
+        slotIndex={editingTarget?.slotIndex ?? 0}
+        initialTile={editingTile}
         products={products}
         categories={categories}
         salesType={salesType}
@@ -595,7 +715,7 @@ export default function QuickBoardGrid({
         onRemoveTile={handleRemoveTile}
       />
 
-      {/* Add / Rename Page Dialog */}
+      {/* Add / Rename Group Dialog */}
       {isPageDialogOpen && (
         <div
           role="dialog"
@@ -608,7 +728,7 @@ export default function QuickBoardGrid({
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-sm font-bold text-slate-900">
-              {pageDialogMode === 'add' ? 'Tambah Halaman Favorit' : 'Ganti Nama Halaman'}
+              {pageDialogMode === 'add' ? 'Tambah Grup Menu' : 'Ganti Nama Grup'}
             </h3>
             <input
               type="text"
@@ -643,26 +763,26 @@ export default function QuickBoardGrid({
         </div>
       )}
 
-      {/* Delete Page Confirm Dialog */}
-      {isDeletePageConfirmOpen && (
+      {/* Delete Group Confirm Dialog */}
+      {deletePageTarget && (
         <div
           role="dialog"
           aria-modal="true"
           className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
-          onClick={() => setIsDeletePageConfirmOpen(false)}
+          onClick={() => setDeletePageTarget(null)}
         >
           <div
             className="w-full max-w-sm bg-white rounded-xl border border-slate-200 p-4 space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-sm font-bold text-slate-900">Hapus Halaman &ldquo;{activePage.name}&rdquo;?</h3>
+            <h3 className="text-sm font-bold text-slate-900">Hapus Grup &ldquo;{deletePageTarget.name}&rdquo;?</h3>
             <p className="text-xs text-slate-600">
-              Susunan tombol di halaman ini akan dihapus. Produk asli di katalog tidak akan terhapus.
+              Susunan tombol di grup ini akan dihapus. Produk asli di katalog tidak akan terhapus.
             </p>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setIsDeletePageConfirmOpen(false)}
+                onClick={() => setDeletePageTarget(null)}
                 className="px-3.5 py-2 rounded-lg border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
               >
                 Batal
