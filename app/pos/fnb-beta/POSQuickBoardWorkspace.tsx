@@ -2067,9 +2067,20 @@ export default function POSQuickBoardWorkspace({
         isOpen={isPaymentModalOpen}
         onClose={() => setIsPaymentModalOpen(false)}
         grandTotal={grandTotal}
-        cartItems={cart}
+        cartItems={cart.map((c) => ({
+          id: c.product.id,
+          name: c.product.name,
+          price: c.finalPrice,
+          quantity: c.quantity,
+          variantName: c.selectedVariant?.name
+        }))}
         accounts={accounts}
         activeShift={activeShift}
+        activeRegisterAccountId={
+          activeShift?.register_id
+            ? posRegisters.find((r) => r.id === activeShift.register_id)?.account_id
+            : null
+        }
         businessId={businessId}
         customerName={selectedCustomer?.name || 'Walk-in Customer'}
         customerPhone={selectedCustomer?.phone || ''}

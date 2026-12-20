@@ -41,6 +41,7 @@ Berdasarkan audit lapangan selama pembangunan `F&B QuickBoard (BETA)`, berikut *
 | **10** | `VariantSelectorModal` | Prop callback **`onAddToCart`** + wajib kirim **`existingProductQtyInCart`** & **`existingVariantQtyMap`** | Salah pakai `onConfirm` / lupa prop stok → stepper `+` tembus batas stok |
 | **11** | `ShiftModal`, `AddCustomerModal`, `POSBluetoothStatusBar`, `FullScreenModal` | `ShiftModal`: `onOpenShift`/`onCloseShift`/`posRegisters`; `AddCustomerModal`: `onSave`; `POSBluetoothStatusBar`: `onOpenQuickModal`; `FullScreenModal`: **named import** `{ FullScreenModal }` | Salah nama prop atau default import `FullScreenModal` |
 | **12** | Scan Barcode & Price Guard | Cek `stock_type === 'unavailable'`, cek `hasRequiredModifiers` sebelum auto-add varian, dan **re-index** key `item_N` di `authorizations` saat baris dihapus | Auto-add varian melewati modifier wajib / otorisasi bergeser ke produk lain |
+| **13** | `CashPaymentModal` (`cartItems`) | Map `cart` → `{ id, name, price, quantity, variantName }[]` (`CartItemForSplit[]`) + kirim `activeRegisterAccountId` | Mengirim `cart` mentah → **TS build error** & Split-by-Item rusak |
 
 ---
 
