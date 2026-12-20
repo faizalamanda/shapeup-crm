@@ -33,9 +33,9 @@ interface QuickBoardGridProps {
 }
 
 const TILE_MIN_HEIGHT = 92
-const TILE_GAP = 8
-const HEADER_HEIGHT = 44
-const BOARD_VERTICAL_PADDING = 24
+const TILE_GAP = 10
+const HEADER_HEIGHT = 50
+const BOARD_VERTICAL_PADDING = 28
 
 function getNextAvailableSlotIndex(page: QuickBoardPage): number {
   const used = new Set((page.tiles || []).map((t) => t.slotIndex))
@@ -358,29 +358,29 @@ export default function QuickBoardGrid({
       {/* Horizontal Scrollable Grouped Columns Board (Height-Aware) */}
       <div
         ref={boardContainerRef}
-        className="flex-1 min-h-0 overflow-x-auto overflow-y-hidden p-3 pb-24 md:pb-3 bg-slate-100"
+        className="flex-1 min-h-0 overflow-x-auto overflow-y-hidden px-4 py-3 pb-24 md:pb-4 bg-slate-50"
       >
         {!isEditMode && totalTilesAllGroups === 0 ? (
           <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center px-4">
-            <div className="w-12 h-12 rounded-lg bg-slate-200 text-slate-600 flex items-center justify-center mb-3">
+            <div className="w-12 h-12 rounded-xl bg-white border border-slate-200 text-slate-500 flex items-center justify-center mb-3 shadow-2xs">
               <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
               </svg>
             </div>
-            <h3 className="text-sm font-bold text-slate-800">Papan Menu Grup Masih Kosong</h3>
+            <h3 className="text-sm font-bold text-slate-900">Papan Menu Grup Masih Kosong</h3>
             <p className="text-xs text-slate-500 mt-1 max-w-sm">
               Buat grup menu berdampingan (mis. Favorit, Kopi, Makanan) agar kasir bisa transaksi 1-tap tanpa pindah tab.
             </p>
             <button
               type="button"
               onClick={() => setEditMode(true)}
-              className="mt-4 px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+              className="mt-4 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
             >
               Mulai Susun Menu Grup
             </button>
           </div>
         ) : (
-          <div className="flex items-start gap-3 h-full min-w-max">
+          <div className="flex items-start gap-5 h-full min-w-max">
             {config.pages.map((page, pageIdx) => {
               const sortedTiles = [...(page.tiles || [])].sort((a, b) => a.slotIndex - b.slotIndex)
               if (!isEditMode && sortedTiles.length === 0) return null
@@ -412,17 +412,17 @@ export default function QuickBoardGrid({
                   }}
                   className="flex flex-col h-full min-h-0 shrink-0"
                 >
-                  {/* Group Header */}
+                  {/* Group Header (Clean Editorial Minimalist Style) */}
                   <div
-                    className={`h-[40px] px-2.5 mb-2 rounded-lg bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0 border border-slate-800 ${
+                    className={`h-[38px] pb-2 mb-3 border-b-2 border-slate-200 flex items-center justify-between gap-2 shrink-0 ${
                       isEditMode ? 'cursor-grab active:cursor-grabbing' : ''
                     }`}
                   >
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-[11px] font-black uppercase tracking-wider truncate">
+                    <div className="flex items-baseline gap-2 min-w-0">
+                      <span className="text-[13px] font-bold text-slate-900 tracking-tight truncate">
                         {page.name}
                       </span>
-                      <span className="text-[10px] font-bold text-slate-400 tabular-nums shrink-0">
+                      <span className="text-[11px] font-semibold text-slate-400 tabular-nums shrink-0">
                         {tileCount}
                       </span>
                     </div>
@@ -436,11 +436,11 @@ export default function QuickBoardGrid({
                             e.stopPropagation()
                             moveGroup(page.id, pageIdx - 1)
                           }}
-                          className="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 flex items-center justify-center cursor-pointer"
+                          className="w-6 h-6 rounded-md bg-white border border-slate-200 hover:bg-slate-100 text-slate-600 disabled:opacity-30 flex items-center justify-center cursor-pointer"
                           title="Geser grup ke kiri"
                           aria-label="Geser grup ke kiri"
                         >
-                          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
                             <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
                           </svg>
                         </button>
@@ -451,11 +451,11 @@ export default function QuickBoardGrid({
                             e.stopPropagation()
                             moveGroup(page.id, pageIdx + 1)
                           }}
-                          className="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 flex items-center justify-center cursor-pointer"
+                          className="w-6 h-6 rounded-md bg-white border border-slate-200 hover:bg-slate-100 text-slate-600 disabled:opacity-30 flex items-center justify-center cursor-pointer"
                           title="Geser grup ke kanan"
                           aria-label="Geser grup ke kanan"
                         >
-                          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
                             <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
                           </svg>
                         </button>
@@ -465,11 +465,11 @@ export default function QuickBoardGrid({
                             e.stopPropagation()
                             handleOpenRenameGroup(page)
                           }}
-                          className="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 flex items-center justify-center cursor-pointer"
+                          className="w-6 h-6 rounded-md bg-white border border-slate-200 hover:bg-slate-100 text-slate-600 flex items-center justify-center cursor-pointer"
                           title="Ganti nama grup"
                           aria-label="Ganti nama grup"
                         >
-                          <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
+                          <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                             <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897L16.863 4.487z" />
                           </svg>
                         </button>
@@ -480,7 +480,7 @@ export default function QuickBoardGrid({
                               e.stopPropagation()
                               setDeletePageTarget(page)
                             }}
-                            className="w-6 h-6 rounded bg-rose-900 hover:bg-rose-700 text-rose-100 flex items-center justify-center cursor-pointer"
+                            className="w-6 h-6 rounded-md bg-white border border-rose-200 hover:bg-rose-50 text-rose-600 flex items-center justify-center cursor-pointer"
                             title="Hapus grup"
                             aria-label="Hapus grup"
                           >
@@ -495,7 +495,7 @@ export default function QuickBoardGrid({
 
                   {/* Height-Aware Vertical-First Grid Flow */}
                   <div
-                    className="grid grid-flow-col auto-cols-[164px] sm:auto-cols-[172px] gap-2 min-h-0"
+                    className="grid grid-flow-col auto-cols-[164px] sm:auto-cols-[172px] gap-2.5 min-h-0"
                     style={{
                       gridTemplateRows: `repeat(${rowsThatFit}, minmax(${TILE_MIN_HEIGHT}px, auto))`
                     }}
@@ -574,32 +574,36 @@ export default function QuickBoardGrid({
                             dragTileRef.current = null
                           }}
                           onClick={() => handleTileClick(page.id, tile)}
-                          className={`relative min-h-[92px] h-full rounded-lg border p-2.5 flex flex-col justify-between gap-2 select-none transition cursor-pointer active:scale-[0.98] ${
+                          className={`relative min-h-[92px] h-full rounded-xl border p-3 flex flex-col justify-between gap-2 select-none transition shadow-2xs ${
+                            isOutOfStock && !isEditMode ? 'cursor-not-allowed' : 'cursor-pointer active:scale-[0.98]'
+                          } ${
                             tile.rowSpan === 2 ? 'row-span-2' : ''
                           } ${
                             isMissing
-                              ? 'bg-slate-200 border-slate-300 text-slate-600'
+                              ? 'bg-white border-dashed border-slate-300 text-slate-400'
                               : isOutOfStock
-                              ? 'bg-slate-300 border-slate-400 text-slate-600 opacity-75'
-                              : `${token.bg} ${token.hoverBg} ${token.border} ${token.text}`
+                              ? 'bg-white border-slate-200 text-slate-400'
+                              : `${token.bg} ${token.hoverBg} border-black/10 ${token.text}`
                           } ${
                             isSwapSelected
-                              ? 'ring-4 ring-amber-400 border-amber-500'
+                              ? 'ring-2 ring-amber-500 border-amber-500'
                               : cartQty > 0 && !isEditMode
-                              ? 'ring-2 ring-slate-950'
+                              ? 'ring-1 ring-slate-900/20'
                               : ''
                           }`}
                         >
-                          <div className="flex flex-col gap-1 min-w-0">
+                          <div className="flex flex-col gap-1.5 min-w-0">
                             {(badge || (cartQty > 0 && !isEditMode)) && (
                               <div className="flex items-center justify-between gap-1">
                                 {badge ? (
                                   <span
-                                    className={`text-[9px] font-black px-1.5 py-0.5 rounded shrink-0 ${
+                                    className={`text-[9px] font-bold tracking-wide px-1.5 py-0.5 rounded-md shrink-0 ${
                                       isOutOfStock
-                                        ? 'bg-rose-700 text-white'
+                                        ? 'bg-slate-100 text-slate-500'
+                                        : isMissing
+                                        ? 'bg-slate-100 text-slate-500'
                                         : token.id === 'amber'
-                                        ? 'bg-slate-950/15 text-slate-950'
+                                        ? 'bg-slate-950/12 text-slate-950'
                                         : 'bg-white/20 text-white'
                                     }`}
                                   >
@@ -609,21 +613,21 @@ export default function QuickBoardGrid({
                                   <span />
                                 )}
                                 {cartQty > 0 && !isEditMode && (
-                                  <span className="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-white text-slate-950 border border-slate-900 tabular-nums shrink-0">
-                                    ×{cartQty}
+                                  <span className="min-w-[22px] h-[22px] px-1.5 rounded-full bg-white text-slate-900 shadow-xs text-[11px] font-bold tabular-nums flex items-center justify-center shrink-0">
+                                    {cartQty}
                                   </span>
                                 )}
                               </div>
                             )}
-                            <span className="text-xs sm:text-[13px] font-bold leading-tight break-words whitespace-normal">
+                            <span className="text-[12.5px] font-semibold leading-snug tracking-tight break-words whitespace-normal">
                               {title}
                             </span>
                           </div>
 
                           <div className="flex items-end justify-between gap-1">
                             <span
-                              className={`text-[11px] font-bold tabular-nums ${
-                                isMissing || isOutOfStock ? 'text-slate-600' : token.subText
+                              className={`text-[11px] font-medium tabular-nums ${
+                                isMissing || isOutOfStock ? 'text-slate-400' : token.subText
                               }`}
                             >
                               {subtitle}
@@ -639,10 +643,10 @@ export default function QuickBoardGrid({
                                       : { pageId: page.id, slotIndex: tile.slotIndex }
                                   )
                                 }}
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-black shrink-0 cursor-pointer ${
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 cursor-pointer ${
                                   isSwapSelected
                                     ? 'bg-amber-400 text-slate-950'
-                                    : 'bg-white/90 text-slate-900 hover:bg-white'
+                                    : 'bg-white/90 text-slate-800 hover:bg-white'
                                 }`}
                               >
                                 {isSwapSelected ? 'Tujuan' : 'Pindah'}
@@ -666,7 +670,7 @@ export default function QuickBoardGrid({
                           }
                           setEditingTarget({ pageId: page.id, slotIndex: nextSlot })
                         }}
-                        className={`min-h-[92px] h-full rounded-lg border-2 border-dashed flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
+                        className={`min-h-[92px] h-full rounded-xl border-2 border-dashed flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
                           selectedSwapTile
                             ? 'border-blue-500 bg-blue-50 text-blue-700'
                             : 'border-slate-300 bg-white hover:border-slate-400 hover:bg-slate-50 text-slate-500'
@@ -690,7 +694,7 @@ export default function QuickBoardGrid({
               <button
                 type="button"
                 onClick={handleOpenAddGroup}
-                className="w-[164px] sm:w-[172px] h-[140px] rounded-lg border-2 border-dashed border-slate-300 bg-white hover:border-blue-500 hover:bg-blue-50 text-slate-600 hover:text-blue-700 flex flex-col items-center justify-center gap-1.5 transition cursor-pointer shrink-0"
+                className="w-[164px] sm:w-[172px] h-[140px] rounded-xl border-2 border-dashed border-slate-300 bg-white hover:border-blue-500 hover:bg-blue-50 text-slate-600 hover:text-blue-700 flex flex-col items-center justify-center gap-1.5 transition cursor-pointer shrink-0"
               >
                 <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
