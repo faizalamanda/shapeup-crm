@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useMemo, useRef, useEffect } from 'react'
+import { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import {
   QuickBoardConfig,
   QuickBoardPage,
@@ -118,6 +118,52 @@ export default function QuickBoardGrid({
     observer.observe(el)
     return () => observer.disconnect()
   }, [isEditMode])
+
+  // Desktop horizontal scrolling: vertical mouse wheel -> horizontal scroll + arrow visibility
+  const [canScrollLeft, setCanScrollLeft] = useState(false)
+  const [canScrollRight, setCanScrollRight] = useState(false)
+
+  const updateScrollButtons = useCallback(() => {
+    const el = boardContainerRef.current
+    if (!el) return
+    setCanScrollLeft(el.scrollLeft > 4)
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4)
+  }, [])
+
+  useEffect(() => {
+    const el = boardContainerRef.current
+    if (!el) return
+
+    updateScrollButtons()
+
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault()
+        el.scrollLeft += e.deltaY
+        updateScrollButtons()
+      }
+    }
+
+    const onScroll = () => updateScrollButtons()
+    const onResize = () => updateScrollButtons()
+
+    el.addEventListener('wheel', onWheel, { passive: false })
+    el.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('resize', onResize)
+    return () => {
+      el.removeEventListener('wheel', onWheel)
+      el.removeEventListener('scroll', onScroll)
+      window.removeEventListener('resize', onResize)
+    }
+  }, [updateScrollButtons, config.pages.length, isEditMode])
+
+  const scrollBoardBy = useCallback((direction: 'left' | 'right') => {
+    const el = boardContainerRef.current
+    if (!el) return
+    const delta = Math.max(260, Math.round(el.clientWidth * 0.6))
+    el.scrollBy({ left: direction === 'right' ? delta : -delta, behavior: 'smooth' })
+  }, [])
 
   const productMap = useMemo(() => {
     const map = new Map<string, any>()
@@ -355,11 +401,38 @@ export default function QuickBoardGrid({
         </div>
       )}
 
-      {/* Horizontal Scrollable Grouped Columns Board (Height-Aware) */}
-      <div
-        ref={boardContainerRef}
-        className="flex-1 min-h-0 overflow-x-auto overflow-y-hidden px-4 py-3 pb-24 md:pb-4 bg-slate-50"
-      >
+      {/* Horizontal Scrollable Grouped Columns Board (Height-Aware + Desktop Mouse Wheel) */}
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        {canScrollLeft && (
+          <button
+            type="button"
+            onClick={() => scrollBoardBy('left')}
+            aria-label="Geser papan ke kiri"
+            title="Geser ke kiri"
+            className="hidden md:flex absolute left-2 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-white border border-slate-200 shadow-sm hover:bg-slate-50 text-slate-700 items-center justify-center cursor-pointer transition"
+          >
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.4}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+            </svg>
+          </button>
+        )}
+        {canScrollRight && (
+          <button
+            type="button"
+            onClick={() => scrollBoardBy('right')}
+            aria-label="Geser papan ke kanan"
+            title="Geser ke kanan"
+            className="hidden md:flex absolute right-2 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-white border border-slate-200 shadow-sm hover:bg-slate-50 text-slate-700 items-center justify-center cursor-pointer transition"
+          >
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.4}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+            </svg>
+          </button>
+        )}
+        <div
+          ref={boardContainerRef}
+          className="flex-1 min-h-0 overflow-x-auto overflow-y-hidden px-4 py-3 pb-24 md:pb-4 bg-slate-50"
+        >
         {!isEditMode && totalTilesAllGroups === 0 ? (
           <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center px-4">
             <div className="w-12 h-12 rounded-xl bg-white border border-slate-200 text-slate-500 flex items-center justify-center mb-3 shadow-2xs">
@@ -592,32 +665,26 @@ export default function QuickBoardGrid({
                               : ''
                           }`}
                         >
-                          <div className="flex flex-col gap-1.5 min-w-0">
-                            {(badge || (cartQty > 0 && !isEditMode)) && (
-                              <div className="flex items-center justify-between gap-1">
-                                {badge ? (
-                                  <span
-                                    className={`text-[9px] font-bold tracking-wide px-1.5 py-0.5 rounded-md shrink-0 ${
-                                      isOutOfStock
-                                        ? 'bg-slate-100 text-slate-500'
-                                        : isMissing
-                                        ? 'bg-slate-100 text-slate-500'
-                                        : token.id === 'amber'
-                                        ? 'bg-slate-950/12 text-slate-950'
-                                        : 'bg-white/20 text-white'
-                                    }`}
-                                  >
-                                    {badge}
-                                  </span>
-                                ) : (
-                                  <span />
-                                )}
-                                {cartQty > 0 && !isEditMode && (
-                                  <span className="min-w-[22px] h-[22px] px-1.5 rounded-full bg-white text-slate-900 shadow-xs text-[11px] font-bold tabular-nums flex items-center justify-center shrink-0">
-                                    {cartQty}
-                                  </span>
-                                )}
-                              </div>
+                          {cartQty > 0 && !isEditMode && (
+                            <span className="absolute top-2.5 right-2.5 min-w-[22px] h-[22px] px-1.5 rounded-full bg-white text-slate-900 shadow-xs text-[11px] font-bold tabular-nums flex items-center justify-center z-10 pointer-events-none">
+                              {cartQty}
+                            </span>
+                          )}
+                          <div className="flex flex-col gap-1 min-w-0 pr-6">
+                            {badge && (
+                              <span
+                                className={`self-start text-[9px] font-bold tracking-wide px-1.5 py-0.5 rounded-md shrink-0 ${
+                                  isOutOfStock
+                                    ? 'bg-slate-100 text-slate-500'
+                                    : isMissing
+                                    ? 'bg-slate-100 text-slate-500'
+                                    : token.id === 'amber'
+                                    ? 'bg-slate-950/12 text-slate-950'
+                                    : 'bg-white/20 text-white'
+                                }`}
+                              >
+                                {badge}
+                              </span>
                             )}
                             <span className="text-[12.5px] font-semibold leading-snug tracking-tight break-words whitespace-normal">
                               {title}
@@ -704,6 +771,7 @@ export default function QuickBoardGrid({
             )}
           </div>
         )}
+        </div>
       </div>
 
       {/* Add / Edit Tile Modal */}

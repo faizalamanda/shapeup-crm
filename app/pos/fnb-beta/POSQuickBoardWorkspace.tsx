@@ -1632,7 +1632,7 @@ export default function POSQuickBoardWorkspace({
 
             {activeModeTab === 'catalog' && (
               <div className="flex-1 flex flex-col min-h-0">
-                <div className="px-4 py-2 bg-white border-b border-slate-100 space-y-2 shrink-0">
+                <div className="px-4 py-2.5 bg-white border-b border-slate-200/80 space-y-2 shrink-0">
                   {/* Mobile-only Search Input (< sm) */}
                   <div className="flex sm:hidden items-center gap-2">
                     <input
@@ -1664,11 +1664,11 @@ export default function POSQuickBoardWorkspace({
                       </button>
                     )}
                   </div>
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+                  <div className="flex items-center gap-2.5 overflow-x-auto py-1 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
                     <button
                       type="button"
                       onClick={() => setSelectedCategoryId(null)}
-                      className={`px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap cursor-pointer border transition ${
+                      className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap cursor-pointer border transition shrink-0 ${
                         selectedCategoryId === null
                           ? 'bg-slate-900 text-white border-slate-900'
                           : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-900'
@@ -1681,7 +1681,7 @@ export default function POSQuickBoardWorkspace({
                         key={c.id}
                         type="button"
                         onClick={() => setSelectedCategoryId(c.id)}
-                        className={`px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap cursor-pointer border transition ${
+                        className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap cursor-pointer border transition shrink-0 ${
                           selectedCategoryId === c.id
                             ? 'bg-slate-900 text-white border-slate-900'
                             : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-900'
@@ -1729,37 +1729,36 @@ export default function POSQuickBoardWorkspace({
                             type="button"
                             disabled={isOut}
                             onClick={() => handleProductTap(p)}
-                            className={`relative min-h-[96px] h-full rounded-xl border text-left flex flex-col justify-between overflow-hidden transition shadow-2xs ${
+                            className={`relative min-h-[96px] h-full rounded-xl border p-3 text-left flex flex-col justify-between gap-2 select-none transition shadow-2xs ${
                               isOut
                                 ? 'bg-white border-slate-200 text-slate-400 cursor-not-allowed'
-                                : cartQty > 0
-                                ? 'bg-white hover:bg-slate-50 border-slate-300 ring-1 ring-slate-900/20 text-slate-900 cursor-pointer active:scale-[0.98]'
-                                : 'bg-white hover:bg-slate-50 border-slate-200 hover:border-slate-300 text-slate-900 cursor-pointer active:scale-[0.98]'
+                                : `${catToken.bg} ${catToken.hoverBg} border-black/10 ${catToken.text} cursor-pointer active:scale-[0.98]`
+                            } ${
+                              cartQty > 0 && !isOut ? 'ring-1 ring-slate-900/20' : ''
                             }`}
                           >
-                            <div className={`h-1 w-full shrink-0 ${isOut ? 'bg-slate-200' : catToken.swatch}`} aria-hidden="true" />
-                            <div className="flex-1 w-full p-3 flex flex-col justify-between gap-2">
-                              <div className="flex items-start justify-between gap-2">
-                                <div className="text-[12.5px] font-semibold leading-snug tracking-tight break-words whitespace-normal">
-                                  {p.name}
-                                </div>
-                                {cartQty > 0 && !isOut && (
-                                  <span className="min-w-[22px] h-[22px] px-1.5 rounded-full bg-slate-900 text-white text-[11px] font-bold tabular-nums flex items-center justify-center shrink-0">
-                                    {cartQty}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="flex items-center justify-between gap-1">
-                                <span className={`text-[11px] font-medium tabular-nums ${isOut ? 'text-slate-400' : 'text-slate-600'}`}>
-                                  Rp {price.toLocaleString('id-ID')}
+                            {cartQty > 0 && !isOut && (
+                              <span className="absolute top-2.5 right-2.5 min-w-[22px] h-[22px] px-1.5 rounded-full bg-white text-slate-900 shadow-xs text-[11px] font-bold tabular-nums flex items-center justify-center z-10 pointer-events-none">
+                                {cartQty}
+                              </span>
+                            )}
+                            <div className="flex flex-col gap-1 min-w-0 pr-6">
+                              {isOut && (
+                                <span className="self-start text-[9px] font-bold tracking-wide px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-500 shrink-0">
+                                  HABIS
                                 </span>
-                                {isOut && (
-                                  <span className="text-[9px] font-bold tracking-wide px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-500 shrink-0">
-                                    HABIS
-                                  </span>
-                                )}
+                              )}
+                              <div className="text-[12.5px] font-semibold leading-snug tracking-tight break-words whitespace-normal">
+                                {p.name}
                               </div>
                             </div>
+                            <span
+                              className={`text-[11px] font-medium tabular-nums ${
+                                isOut ? 'text-slate-400' : catToken.subText
+                              }`}
+                            >
+                              Rp {price.toLocaleString('id-ID')}
+                            </span>
                           </button>
                         )
                       })}
