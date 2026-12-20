@@ -30,6 +30,10 @@ interface QuickBoardGridProps {
   onTapProduct: (product: any) => void
   onTapCategory: (categoryId: string) => void
   onTapCustomItem: (label: string, price: number, tileId: string) => void
+  isEditMode?: boolean
+  onToggleEditMode?: (next?: boolean) => void
+  hidePagesBar?: boolean
+  cartQtyByProductId?: Map<string, number>
 }
 
 export default function QuickBoardGrid({
@@ -42,9 +46,22 @@ export default function QuickBoardGrid({
   saveError,
   onTapProduct,
   onTapCategory,
-  onTapCustomItem
+  onTapCustomItem,
+  isEditMode: controlledEditMode,
+  onToggleEditMode,
+  hidePagesBar = false,
+  cartQtyByProductId
 }: QuickBoardGridProps) {
-  const [isEditMode, setIsEditMode] = useState(false)
+  const [internalEditMode, setInternalEditMode] = useState(false)
+  const isEditMode = controlledEditMode !== undefined ? controlledEditMode : internalEditMode
+  const setEditMode = (next: boolean) => {
+    if (onToggleEditMode) {
+      onToggleEditMode(next)
+    } else {
+      setInternalEditMode(next)
+    }
+    if (!next) setSelectedSwapSlot(null)
+  }
   const [editingSlotIndex, setEditingSlotIndex] = useState<number | null>(null)
   const [selectedSwapSlot, setSelectedSwapSlot] = useState<number | null>(null)
   const dragSlotRef = useRef<number | null>(null)
@@ -62,6 +79,16 @@ export default function QuickBoardGrid({
     const map = new Map<string, any>()
     for (const p of products || []) {
       if (p?.id) map.set(p.id, p)
+    }
+    return map
+  }, [products])
+
+  const categoryCounts = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const p of products || []) {
+      if (p?.category_id) {
+        map.set(p.category_id, (map.get(p.category_id) || 0) + 1)
+      }
     }
     return map
   }, [products])
@@ -234,7 +261,8 @@ export default function QuickBoardGrid({
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      {/* Pages Bar & Edit Toggle */}
+      {/* Pages Bar & Edit Toggle (hidden when unified into parent navigation bar) */}
+      {!hidePagesBar && (
       <div className="px-3 sm:px-4 py-2 bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-1.5 overflow-x-auto min-w-0 py-0.5 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
           {config.pages.map((page) => {
@@ -270,10 +298,7 @@ export default function QuickBoardGrid({
           {saving && <span className="text-[11px] font-semibold text-slate-400 hidden sm:inline">Menyimpan...</span>}
           <button
             type="button"
-            onClick={() => {
-              setIsEditMode((v) => !v)
-              setSelectedSwapSlot(null)
-            }}
+            onClick={() => setEditMode(!isEditMode)}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer whitespace-nowrap ${
               isEditMode
                 ? 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700'
@@ -284,6 +309,7 @@ export default function QuickBoardGrid({
           </button>
         </div>
       </div>
+      )}
 
       {/* Edit Mode Toolbar */}
       {isEditMode && (
@@ -333,6 +359,15 @@ export default function QuickBoardGrid({
                 ))}
               </select>
             </label>
+            {hidePagesBar && config.pages.length < MAX_QUICKBOARD_PAGES && (
+              <button
+                type="button"
+                onClick={handleOpenAddPage}
+                className="px-2.5 py-1 rounded-md bg-blue-50 border border-blue-200 text-blue-700 hover:bg-blue-100 font-bold text-[11px] cursor-pointer"
+              >
+                + Halaman
+              </button>
+            )}
             <button
               type="button"
               onClick={handleOpenRenamePage}
@@ -372,21 +407,21 @@ export default function QuickBoardGrid({
             </p>
             <button
               type="button"
-              onClick={() => setIsEditMode(true)}
+              onClick={() => setEditMode(true)}
               className="mt-4 px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
             >
               Mulai Susun Grid Favorit
             </button>
           </div>
         ) : (
-          <div className={`grid grid-cols-3 ${desktopColsClass} gap-2 sm:gap-2.5`}>
+          <div className={`grid grid-cols-3 ${desktopColsClass} gap-2 sm:gap-2.5 items-stretch`}>
             {slots.map((slotIdx) => {
               const tile = tileBySlot.get(slotIdx)
               const isSwapSelected = selectedSwapSlot === slotIdx
 
               if (!tile) {
                 if (!isEditMode) {
-                  return <div key={slotIdx} className="h-24 sm:h-28 rounded-lg bg-slate-200/40" aria-hidden="true" />
+                  return <div key={slotIdx} className="min-h-[96px] sm:min-h-[108px] rounded-lg bg-slate-200/40" aria-hidden="true" />
                 }
                 return (
                   <button
@@ -400,7 +435,7 @@ export default function QuickBoardGrid({
                         dragSlotRef.current = null
                       }
                     }}
-                    className={`h-24 sm:h-28 rounded-lg border-2 border-dashed flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
+                    className={`min-h-[96px] sm:min-h-[108px] rounded-lg border-2 border-dashed flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
                       selectedSwapSlot !== null
                         ? 'border-blue-500 bg-blue-50 text-blue-700'
                         : 'border-slate-300 bg-white hover:border-slate-400 hover:bg-slate-50 text-slate-400'
@@ -415,9 +450,11 @@ export default function QuickBoardGrid({
               }
 
               const token = getQuickBoardColorToken(tile.color)
+              const spanClass = `${tile.colSpan === 2 ? 'sm:col-span-2' : ''} ${tile.rowSpan === 2 ? 'sm:row-span-2' : ''}`
               let title = ''
               let subtitle = ''
               let badge = ''
+              let cartQty = 0
               let isMissing = false
               let isOutOfStock = false
 
@@ -431,6 +468,7 @@ export default function QuickBoardGrid({
                   title = tile.shortLabel || prod.name || 'Produk'
                   const price = resolvePosItemPrice(prod, salesType, Number(prod.price || 0))
                   subtitle = `Rp ${price.toLocaleString('id-ID')}`
+                  cartQty = cartQtyByProductId?.get(prod.id) || 0
                   isOutOfStock = prod.stock_type === 'unavailable' || (prod.stock_type === 'tracked' && Number(prod.stock_quantity || 0) <= 0)
                   if (isOutOfStock) {
                     badge = 'HABIS'
@@ -445,9 +483,10 @@ export default function QuickBoardGrid({
                   title = tile.shortLabel || 'Kategori terhapus'
                   subtitle = 'Tap saat edit untuk ganti'
                 } else {
+                  const count = categoryCounts.get(cat.id) || 0
                   title = tile.shortLabel || cat.name || 'Kategori'
-                  subtitle = 'Buka Kategori'
-                  badge = 'FOLDER'
+                  subtitle = `${count} item`
+                  badge = 'KATEGORI'
                 }
               } else {
                 title = tile.shortLabel || 'Item Custom'
@@ -472,36 +511,47 @@ export default function QuickBoardGrid({
                     }
                   }}
                   onClick={() => handleSlotClick(slotIdx, tile)}
-                  className={`relative h-24 sm:h-28 rounded-lg border p-2.5 sm:p-3 flex flex-col justify-between select-none transition cursor-pointer active:scale-[0.98] ${
+                  className={`relative min-h-[96px] sm:min-h-[108px] h-full rounded-lg border p-2.5 sm:p-3 flex flex-col justify-between gap-2 select-none transition cursor-pointer active:scale-[0.98] ${spanClass} ${
                     isMissing
                       ? 'bg-slate-200 border-slate-300 text-slate-600'
                       : isOutOfStock
                       ? 'bg-slate-300 border-slate-400 text-slate-600 opacity-75'
                       : `${token.bg} ${token.hoverBg} ${token.border} ${token.text}`
-                  } ${isSwapSelected ? 'ring-4 ring-amber-400 border-amber-500' : ''}`}
+                  } ${isSwapSelected ? 'ring-4 ring-amber-400 border-amber-500' : cartQty > 0 && !isEditMode ? 'ring-2 ring-slate-950' : ''}`}
                 >
-                  <div className="flex items-start justify-between gap-1 min-w-0">
-                    <span className="text-xs sm:text-[13px] font-bold leading-snug line-clamp-2 break-words">
+                  <div className="flex flex-col gap-1 min-w-0">
+                    {(badge || (cartQty > 0 && !isEditMode)) && (
+                      <div className="flex items-center justify-between gap-1">
+                        {badge ? (
+                          <span
+                            className={`text-[9px] font-black px-1.5 py-0.5 rounded shrink-0 ${
+                              isOutOfStock
+                                ? 'bg-rose-700 text-white'
+                                : token.id === 'amber'
+                                ? 'bg-slate-950/15 text-slate-950'
+                                : 'bg-white/20 text-white'
+                            }`}
+                          >
+                            {badge}
+                          </span>
+                        ) : (
+                          <span />
+                        )}
+                        {cartQty > 0 && !isEditMode && (
+                          <span className="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-white text-slate-950 border border-slate-900 tabular-nums shrink-0">
+                            ×{cartQty}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    <span className="text-xs sm:text-[13px] font-bold leading-tight break-words whitespace-normal">
                       {title}
                     </span>
-                    {badge && !isEditMode && (
-                      <span
-                        className={`text-[9px] font-black px-1.5 py-0.5 rounded shrink-0 ${
-                          isOutOfStock
-                            ? 'bg-rose-700 text-white'
-                            : token.id === 'amber'
-                            ? 'bg-slate-950/15 text-slate-950'
-                            : 'bg-white/20 text-white'
-                        }`}
-                      >
-                        {badge}
-                      </span>
-                    )}
                   </div>
 
                   <div className="flex items-end justify-between gap-1">
                     <span
-                      className={`text-[11px] font-bold tabular-nums truncate ${
+                      className={`text-[11px] font-bold tabular-nums ${
                         isMissing || isOutOfStock ? 'text-slate-600' : token.subText
                       }`}
                     >

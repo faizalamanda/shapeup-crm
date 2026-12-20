@@ -19,6 +19,8 @@ export interface QuickBoardTile {
   color?: QuickBoardTileColor
   shortLabel?: string
   customPrice?: number // Used when type === 'custom_item'
+  colSpan?: 1 | 2 // Optional width span (default 1)
+  rowSpan?: 1 | 2 // Optional height span (default 1)
 }
 
 export interface QuickBoardPage {
@@ -238,6 +240,8 @@ export function sanitizeQuickBoardConfig(raw: any): QuickBoardConfig {
           const price = Number(t.customPrice)
           tile.customPrice = Number.isFinite(price) && price >= 0 ? Math.round(price) : 0
         }
+        if (Number(t.colSpan) === 2) tile.colSpan = 2
+        if (Number(t.rowSpan) === 2) tile.rowSpan = 2
         tiles.push(tile)
       }
     }

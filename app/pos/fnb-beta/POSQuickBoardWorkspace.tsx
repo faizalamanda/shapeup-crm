@@ -23,6 +23,14 @@ import {
   getOutboxCountsSync,
   subscribeOutboxChanged
 } from '@/lib/pos/posCheckoutService'
+import {
+  resolveInheritedItemCost,
+  buildOrderItemsPayload,
+  mapCartToSplitItems,
+  normalizeHeldOrderCart,
+  saveHoldOrderRequest,
+  deleteHoldOrderRequest
+} from '@/lib/pos/posCartPayloadHelper'
 import { getStoredKitchenSettings, buildTableOptions } from '@/lib/pos/kitchenSettings'
 import { buildKitchenTicketsFromItems, KitchenTicketData } from '@/lib/pos/kitchenTicketBuilder'
 import { dispatchAllKitchenTickets } from '@/lib/pos/kitchenPrinterDispatcher'
@@ -36,7 +44,9 @@ import {
   readQuickBoardCache,
   writeQuickBoardCache,
   fetchQuickBoardConfig,
-  saveQuickBoardConfig
+  saveQuickBoardConfig,
+  getQuickBoardColorToken,
+  pickDeterministicQuickBoardColor
 } from '@/lib/pos/quickBoardStore'
 import QuickBoardGrid from './QuickBoardGrid'
 import VariantSelectorModal from '../components/VariantSelectorModal'
@@ -79,16 +89,6 @@ interface POSQuickBoardWorkspaceProps {
   }
   onOpenOrderHistory: () => void
   hasExternalModalOpen?: boolean
-}
-
-function resolveInheritedCostPrice(product: any, selectedVariant?: any | null, selectedModifiers?: any[]): number {
-  const varCost = Number(selectedVariant?.cost_price ?? selectedVariant?.costPrice ?? 0)
-  const parentCost = Number(product?.cost_price ?? product?.costPrice ?? 0)
-  const baseCost = varCost > 0 ? varCost : parentCost
-  const modCost = Array.isArray(selectedModifiers)
-    ? selectedModifiers.reduce((acc, m) => acc + Number(m?.costPrice ?? m?.cost_price ?? 0), 0)
-    : 0
-  return baseCost + modCost
 }
 
 export default function POSQuickBoardWorkspace({
@@ -308,8 +308,9 @@ export default function POSQuickBoardWorkspace({
     }
   }, [businessId, accounts.length, posRegisters.length, activeShift, preloadedSession?.activeShift])
 
-  // Primary Mode Tabs (Favorit | Semua Menu | Keypad)
+  // Primary Mode Tabs (Unified: QuickBoard custom pages | Semua Menu | Keypad)
   const [activeModeTab, setActiveModeTab] = useState<'favorites' | 'catalog' | 'keypad'>('favorites')
+  const [isBoardEditMode, setIsBoardEditMode] = useState(false)
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [visibleCatalogCount, setVisibleCatalogCount] = useState(VISIBLE_CATALOG_BATCH)
@@ -419,6 +420,14 @@ export default function POSQuickBoardWorkspace({
     () => cart.reduce((sum, item) => sum + Number(item.quantity || 0), 0),
     [cart]
   )
+  const cartQtyByProductId = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const line of cart) {
+      const pid = line?.product?.id
+      if (pid) map.set(pid, (map.get(pid) || 0) + Number(line.quantity || 0))
+    }
+    return map
+  }, [cart])
 
   // Filtered Catalog for "Semua Menu" tab
   const filteredCatalog = useMemo(() => {
@@ -662,33 +671,20 @@ export default function POSQuickBoardWorkspace({
     setIsKitchenPreviewOpen(true)
   }, [cart, activeBusiness?.name, activeHoldId, selectedCustomer?.name, combinedOrderNote, salesType, cashierName, formattedSelectedTable, showToast])
 
-  // Hold Order — 100% parity with legacy POST /api/pos/hold payload
+  // Hold Order — delegated to shared posCartPayloadHelper
   const handleHoldOrder = async () => {
     if (cart.length === 0) return
     try {
       const effectiveOrderNote = combinedOrderNote || undefined
-      const res = await fetch('/api/pos/hold', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(businessId ? { 'x-business-id': businessId } : {})
-        },
-        body: JSON.stringify({
-          action: 'save',
-          business_id: businessId || undefined,
-          hold_id: activeHoldId || null,
-          customer_id: selectedCustomer?.id || null,
-          customer_name: selectedCustomer?.name || 'Walk-in',
-          cart_json: cart,
-          total_items: cart.length,
-          grand_total: grandTotal,
-          note: effectiveOrderNote
-        })
+      const data = await saveHoldOrderRequest({
+        businessId,
+        holdId: activeHoldId,
+        customerId: selectedCustomer?.id || null,
+        customerName: selectedCustomer?.name || 'Walk-in',
+        cart,
+        grandTotal,
+        note: effectiveOrderNote
       })
-      const data = await res.json().catch(() => null)
-      if (!res.ok || !data?.heldOrder) {
-        throw new Error(data?.error || 'Gagal menahan transaksi.')
-      }
 
       setHeldOrders((prev) => {
         if (activeHoldId && prev.some((h) => h.id === activeHoldId)) {
@@ -737,19 +733,9 @@ export default function POSQuickBoardWorkspace({
     }
   }
 
-  // Resume Hold — compatible with BOTH legacy POSWorkspace drafts and QuickBoard drafts
+  // Resume Hold — delegated to shared normalizeHeldOrderCart (legacy & QuickBoard compatible)
   const handleResumeHold = (held: any) => {
-    const rawItems = Array.isArray(held?.cart_json) ? held.cart_json : []
-    const normalized: CartLine[] = rawItems.map((it: any) => ({
-      product: it.product,
-      selectedVariant: it.selectedVariant || it.variant || null,
-      selectedModifiers: Array.isArray(it.selectedModifiers) ? it.selectedModifiers : [],
-      quantity: Number(it.quantity || 1),
-      finalPrice: Number(it.finalPrice ?? it.product?.price ?? 0),
-      discount: Number(it.discount || 0),
-      note: it.note || undefined
-    }))
-    setCart(normalized)
+    setCart(normalizeHeldOrderCart<CartLine>(held?.cart_json))
     setActiveHoldId(held?.id || null)
 
     const rawNote = String(held?.note || '')
@@ -770,18 +756,7 @@ export default function POSQuickBoardWorkspace({
   }
 
   const handleDeleteHold = async (holdId: string) => {
-    const res = await fetch('/api/pos/hold', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(businessId ? { 'x-business-id': businessId } : {})
-      },
-      body: JSON.stringify({ action: 'delete', hold_id: holdId, business_id: businessId || undefined })
-    })
-    if (!res.ok) {
-      const data = await res.json().catch(() => null)
-      throw new Error(data?.error || 'Gagal menghapus draft')
-    }
+    await deleteHoldOrderRequest({ businessId, holdId })
     setHeldOrders((prev) => prev.filter((h) => h.id !== holdId))
     if (activeHoldId === holdId) setActiveHoldId(null)
   }
@@ -794,7 +769,7 @@ export default function POSQuickBoardWorkspace({
   }
 
   const getItemCostPrice = (item: CartLine) =>
-    resolveInheritedCostPrice(item.product, item.selectedVariant, item.selectedModifiers)
+    resolveInheritedItemCost(item.product, item.selectedVariant, item.selectedModifiers)
 
   const isItemPriceViolation = (item: CartLine) => {
     if (!isItemGuarded(item)) return false
@@ -956,18 +931,7 @@ export default function POSQuickBoardWorkspace({
     const localSeq = allocateLocalPosOrderNumber(businessId, activeBusiness?.timezone, cashierName)
     const completedHoldId = activeHoldId
 
-    const itemsPayload = cart.map((item) => ({
-      id: item.product.id,
-      name: item.product.name,
-      price: Number(item.finalPrice || 0),
-      quantity: Number(item.quantity || 1),
-      discount: Number(item.discount || 0),
-      variantId: item.selectedVariant?.id,
-      variantName: item.selectedVariant?.name,
-      costPrice: resolveInheritedCostPrice(item.product, item.selectedVariant, item.selectedModifiers),
-      modifiers: item.selectedModifiers || [],
-      note: item.note
-    }))
+    const itemsPayload = buildOrderItemsPayload(cart)
 
     const effectiveCustomerId = selectedCustomer?.id || 'guest'
     const effectiveOrderNote = combinedOrderNote || undefined
@@ -1037,11 +1001,7 @@ export default function POSQuickBoardWorkspace({
     setAuthorizations(new Map())
 
     if (completedHoldId) {
-      void fetch('/api/pos/hold', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-business-id': businessId },
-        body: JSON.stringify({ action: 'delete', hold_id: completedHoldId, business_id: businessId })
-      })
+      void deleteHoldOrderRequest({ businessId, holdId: completedHoldId })
         .then(() => setHeldOrders((prev) => prev.filter((h) => h.id !== completedHoldId)))
         .catch(() => {})
     }
@@ -1417,7 +1377,11 @@ export default function POSQuickBoardWorkspace({
           <button
             type="button"
             onClick={() => setIsHoldModalOpen(true)}
-            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer shrink-0"
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer shrink-0 ${
+              heldOrders.length > 0
+                ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 border-amber-500'
+                : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+            }`}
           >
             Draft ({heldOrders.length})
           </button>
@@ -1439,44 +1403,106 @@ export default function POSQuickBoardWorkspace({
       {/* Main Split Body */}
       <div className="flex-1 flex overflow-hidden min-h-0 min-w-0 relative">
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden bg-slate-100">
+          {/* Unified Single Navigation Bar: Custom Favorite Pages | Semua Menu | Keypad  +  Edit Grid | Sinkron */}
           <div className="px-3 sm:px-4 py-2 bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
-            <div className="grid grid-cols-3 gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200 w-full sm:w-auto sm:min-w-[300px]">
+            <div className="flex items-center gap-1.5 overflow-x-auto min-w-0 py-0.5 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+              {boardConfig.pages.map((page) => {
+                const currentPageId = boardConfig.activePageId || boardConfig.pages[0]?.id
+                const isActive = activeModeTab === 'favorites' && page.id === currentPageId
+                return (
+                  <button
+                    key={page.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveModeTab('favorites')
+                      if (page.id !== currentPageId) {
+                        void handleUpdateBoardConfig({ ...boardConfig, activePageId: page.id }, false)
+                      }
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer shrink-0 border ${
+                      isActive
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                    }`}
+                  >
+                    {page.name}
+                  </button>
+                )
+              })}
+
+              <div className="h-5 w-px bg-slate-200 mx-0.5 shrink-0" aria-hidden="true" />
+
               <button
                 type="button"
-                onClick={() => setActiveModeTab('favorites')}
-                className={`py-1.5 px-3 rounded-md text-xs font-bold transition cursor-pointer ${
-                  activeModeTab === 'favorites' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Favorit
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveModeTab('catalog')}
-                className={`py-1.5 px-3 rounded-md text-xs font-bold transition cursor-pointer ${
-                  activeModeTab === 'catalog' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
+                onClick={() => {
+                  setIsBoardEditMode(false)
+                  setActiveModeTab('catalog')
+                  setTimeout(() => searchInputRef.current?.focus(), 0)
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer shrink-0 border ${
+                  activeModeTab === 'catalog'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
                 }`}
               >
                 Semua Menu
               </button>
               <button
                 type="button"
-                onClick={() => setActiveModeTab('keypad')}
-                className={`py-1.5 px-3 rounded-md text-xs font-bold transition cursor-pointer ${
-                  activeModeTab === 'keypad' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
+                onClick={() => {
+                  setIsBoardEditMode(false)
+                  setActiveModeTab('keypad')
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer shrink-0 border ${
+                  activeModeTab === 'keypad'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
                 }`}
               >
                 Keypad
               </button>
             </div>
-            <button
-              type="button"
-              onClick={() => refreshCatalog()}
-              disabled={catalogSyncing}
-              className="hidden sm:inline-flex px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer disabled:opacity-50"
-            >
-              {catalogSyncing ? 'Sinkron...' : 'Sinkron'}
-            </button>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {savingBoard && (
+                <span className="text-[11px] font-semibold text-slate-400 hidden lg:inline">Menyimpan...</span>
+              )}
+              {activeModeTab === 'favorites' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsBoardEditMode(false)
+                      setActiveModeTab('catalog')
+                      setTimeout(() => searchInputRef.current?.focus(), 0)
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer whitespace-nowrap"
+                    title="Cari produk / scan SKU"
+                  >
+                    Cari
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsBoardEditMode((v) => !v)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer whitespace-nowrap ${
+                      isBoardEditMode
+                        ? 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    {isBoardEditMode ? 'Selesai Edit' : 'Edit Grid'}
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => refreshCatalog()}
+                disabled={catalogSyncing}
+                className="hidden sm:inline-flex px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer disabled:opacity-50"
+              >
+                {catalogSyncing ? 'Sinkron...' : 'Sinkron'}
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
@@ -1489,8 +1515,15 @@ export default function POSQuickBoardWorkspace({
                 salesType={salesType}
                 saving={savingBoard}
                 saveError={boardSaveError}
+                isEditMode={isBoardEditMode}
+                onToggleEditMode={(next) =>
+                  setIsBoardEditMode((prev) => (next !== undefined ? next : !prev))
+                }
+                hidePagesBar
+                cartQtyByProductId={cartQtyByProductId}
                 onTapProduct={handleProductTap}
                 onTapCategory={(catId) => {
+                  setIsBoardEditMode(false)
                   setSelectedCategoryId(catId)
                   setSearchQuery('')
                   setVisibleCatalogCount(VISIBLE_CATALOG_BATCH)
@@ -1597,32 +1630,50 @@ export default function POSQuickBoardWorkspace({
                       Tidak ada produk ditemukan.
                     </div>
                   ) : (
-                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 items-stretch">
                       {visibleCatalog.map((p) => {
                         const isOut = p.stock_type === 'unavailable' || (p.stock_type === 'tracked' && Number(p.stock_quantity || 0) <= 0)
                         const price = resolvePosItemPrice(p, salesType, Number(p.price || 0))
+                        const catToken = getQuickBoardColorToken(
+                          pickDeterministicQuickBoardColor(p.category_id || p.name)
+                        )
+                        const cartQty = cartQtyByProductId.get(p.id) || 0
                         return (
                           <button
                             key={p.id}
                             type="button"
                             disabled={isOut}
                             onClick={() => handleProductTap(p)}
-                            className={`h-24 rounded-lg border p-3 text-left flex flex-col justify-between transition cursor-pointer ${
+                            className={`relative min-h-[96px] h-full rounded-lg border text-left flex flex-col justify-between overflow-hidden transition cursor-pointer ${
                               isOut
                                 ? 'bg-slate-200 border-slate-300 text-slate-500 cursor-not-allowed'
+                                : cartQty > 0
+                                ? 'bg-white hover:bg-slate-50 border-slate-900 ring-2 ring-slate-900 text-slate-900 active:scale-[0.98]'
                                 : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-900 active:scale-[0.98]'
                             }`}
                           >
-                            <div className="text-xs font-bold line-clamp-2 break-words">{p.name}</div>
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="text-[11px] font-black text-blue-700 tabular-nums">
-                                Rp {price.toLocaleString('id-ID')}
-                              </span>
-                              {isOut && (
-                                <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-rose-700 text-white">
-                                  HABIS
+                            <div className={`h-1.5 w-full shrink-0 ${isOut ? 'bg-slate-400' : catToken.swatch}`} aria-hidden="true" />
+                            <div className="flex-1 w-full p-2.5 flex flex-col justify-between gap-2">
+                              <div className="flex items-start justify-between gap-1.5">
+                                <div className="text-xs font-bold leading-tight break-words whitespace-normal">
+                                  {p.name}
+                                </div>
+                                {cartQty > 0 && (
+                                  <span className="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-slate-900 text-white tabular-nums shrink-0">
+                                    ×{cartQty}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="text-[11px] font-black text-blue-700 tabular-nums">
+                                  Rp {price.toLocaleString('id-ID')}
                                 </span>
-                              )}
+                                {isOut && (
+                                  <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-rose-700 text-white shrink-0">
+                                    HABIS
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           </button>
                         )
@@ -2067,13 +2118,7 @@ export default function POSQuickBoardWorkspace({
         isOpen={isPaymentModalOpen}
         onClose={() => setIsPaymentModalOpen(false)}
         grandTotal={grandTotal}
-        cartItems={cart.map((c) => ({
-          id: c.product.id,
-          name: c.product.name,
-          price: c.finalPrice,
-          quantity: c.quantity,
-          variantName: c.selectedVariant?.name
-        }))}
+        cartItems={mapCartToSplitItems(cart)}
         accounts={accounts}
         activeShift={activeShift}
         activeRegisterAccountId={

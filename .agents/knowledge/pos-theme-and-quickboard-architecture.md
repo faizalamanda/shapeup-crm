@@ -63,6 +63,7 @@ Berdasarkan audit lapangan selama pembangunan `F&B QuickBoard (BETA)`, berikut *
 
 ## 4. Peta File Referensi (`F&B QuickBoard BETA`)
 
+- [`lib/pos/posCartPayloadHelper.ts`](file:///home/antigravity/faizalamanda/shapeup-crm/lib/pos/posCartPayloadHelper.ts) — shared headless helper (`resolveInheritedItemCost`, `buildOrderItemsPayload`, `mapCartToSplitItems`, `normalizeHeldOrderCart`, `saveHoldOrderRequest`, `deleteHoldOrderRequest`)
 - [`lib/pos/quickBoardStore.ts`](file:///home/antigravity/faizalamanda/shapeup-crm/lib/pos/quickBoardStore.ts) — tipe, palet solid, sanitasi, L1/L2 cache & SWR helper
 - [`app/api/pos/quickboard/route.ts`](file:///home/antigravity/faizalamanda/shapeup-crm/app/api/pos/quickboard/route.ts) — `GET/POST` config per `business_id` di tabel `integrations`
 - [`app/pos/fnb-beta/POSQuickBoardWorkspace.tsx`](file:///home/antigravity/faizalamanda/shapeup-crm/app/pos/fnb-beta/POSQuickBoardWorkspace.tsx) — shell kasir terisolasi (Favorit | Semua Menu | Keypad + F&B + Price Guard + HID Scanner)

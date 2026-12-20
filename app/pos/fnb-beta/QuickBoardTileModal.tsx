@@ -43,6 +43,8 @@ export default function QuickBoardTileModal({
   const [shortLabel, setShortLabel] = useState('')
   const [customPrice, setCustomPrice] = useState('')
   const [selectedColor, setSelectedColor] = useState<QuickBoardTileColor>('slate')
+  const [colSpan, setColSpan] = useState<1 | 2>(1)
+  const [rowSpan, setRowSpan] = useState<1 | 2>(1)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
   // One-time transition guard (prevIsOpenRef invariant)
@@ -65,12 +67,16 @@ export default function QuickBoardTileModal({
           : ''
       )
       setSelectedColor(initialTile.color || 'slate')
+      setColSpan(initialTile.colSpan === 2 ? 2 : 1)
+      setRowSpan(initialTile.rowSpan === 2 ? 2 : 1)
     } else {
       setTileType('product')
       setSelectedTargetId('')
       setShortLabel('')
       setCustomPrice('')
       setSelectedColor('blue')
+      setColSpan(1)
+      setRowSpan(1)
     }
   }, [isOpen, initialTile])
 
@@ -120,7 +126,9 @@ export default function QuickBoardTileModal({
         type: 'product',
         targetId: selectedTargetId,
         color: selectedColor,
-        shortLabel: shortLabel.trim() || undefined
+        shortLabel: shortLabel.trim() || undefined,
+        ...(colSpan === 2 ? { colSpan: 2 } : {}),
+        ...(rowSpan === 2 ? { rowSpan: 2 } : {})
       })
       onClose()
       return
@@ -136,7 +144,9 @@ export default function QuickBoardTileModal({
         type: 'category',
         targetId: selectedTargetId,
         color: selectedColor,
-        shortLabel: shortLabel.trim() || undefined
+        shortLabel: shortLabel.trim() || undefined,
+        ...(colSpan === 2 ? { colSpan: 2 } : {}),
+        ...(rowSpan === 2 ? { rowSpan: 2 } : {})
       })
       onClose()
       return
@@ -160,7 +170,9 @@ export default function QuickBoardTileModal({
       targetId: initialTile?.type === 'custom_item' && initialTile.targetId ? initialTile.targetId : createCustomTileId(),
       color: selectedColor,
       shortLabel: labelClean,
-      customPrice: Math.round(priceNum)
+      customPrice: Math.round(priceNum),
+      ...(colSpan === 2 ? { colSpan: 2 } : {}),
+      ...(rowSpan === 2 ? { rowSpan: 2 } : {})
     })
     onClose()
   }
@@ -431,6 +443,37 @@ export default function QuickBoardTileModal({
                   {selected && (
                     <span className={`text-xs font-black ${c.id === 'amber' ? 'text-slate-950' : 'text-white'}`}>✓</span>
                   )}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        {/* Tile Size Picker (1x1, 2x1, 1x2) */}
+        <div>
+          <label className="block text-xs font-bold text-slate-700 mb-2">Ukuran Tile</label>
+          <div className="grid grid-cols-3 gap-2">
+            {[
+              { id: '1x1', label: '1×1 Standar', c: 1 as const, r: 1 as const },
+              { id: '2x1', label: '2×1 Lebar', c: 2 as const, r: 1 as const },
+              { id: '1x2', label: '1×2 Tinggi', c: 1 as const, r: 2 as const }
+            ].map((opt) => {
+              const active = colSpan === opt.c && rowSpan === opt.r
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setColSpan(opt.c)
+                    setRowSpan(opt.r)
+                  }}
+                  className={`py-2 px-3 rounded-lg border text-xs font-bold transition cursor-pointer ${
+                    active
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  {opt.label}
                 </button>
               )
             })}
