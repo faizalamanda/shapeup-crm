@@ -4,6 +4,7 @@ import {
   BusinessTaxRate,
   calculatePurchaseTaxes,
   PurchaseTaxLineSnapshot,
+  resolvePurchaseItemNetUnitPrice,
   TaxMode,
   validateBalancedJournalLines
 } from '@/lib/taxEngine'
@@ -234,7 +235,8 @@ export async function preparePurchaseLedgerData(
   }
 
   const subtotal = Math.round(physicalSubtotal + serviceSubtotal)
-  const discount = Math.max(0, Math.round(Number(input.discount_amount) || 0))
+  const rawDiscount = Math.max(0, Math.round(Number(input.discount_amount) || 0))
+  const discount = Math.min(rawDiscount, subtotal)
   const fees = Math.max(0, Math.round(Number(input.other_fees) || 0))
   const taxableBase = Math.max(0, subtotal - discount)
 
@@ -501,13 +503,13 @@ export async function preparePurchaseReceiptLedgerData(
   const [{ data: purchase, error: pErr }, { data: pItems, error: piErr }, accountMap] = await Promise.all([
     supabase
       .from('purchases')
-      .select('id, transaction_id, subtotal, discount_amount, other_fees, grand_total, tax_total, document_status')
+      .select('id, transaction_id, subtotal, discount_amount, other_fees, grand_total, tax_total, document_status, items_json')
       .eq('id', purchaseId)
       .eq('business_id', businessId)
       .single(),
     supabase
       .from('purchase_items')
-      .select('id, product_id, description, quantity, unit_price, qty_received, is_physical')
+      .select('id, product_id, variant_id, description, quantity, unit_price, qty_received, is_physical, sort_order')
       .eq('purchase_id', purchaseId)
       .eq('business_id', businessId),
     ensureExpenseAccounts(businessId, supabase)
@@ -528,7 +530,7 @@ export async function preparePurchaseReceiptLedgerData(
   }
 
   const itemMap = new Map(pItems.map(i => [i.id, i]))
-  const validLines: { purchase_item_id: string; product_id: string | null; quantity: number; unit_cost: number; is_physical: boolean }[] = []
+  const validLines: { purchase_item_id: string; product_id: string | null; quantity: number; unit_cost: number; line_raw: number; is_physical: boolean }[] = []
   let physRaw = 0
   let svcRaw = 0
 
@@ -542,14 +544,16 @@ export async function preparePurchaseReceiptLedgerData(
     if (qty > remaining) {
       return { ok: false, error: `Jumlah diterima melebihi sisa pesanan untuk ${dbItem.description}`, status: 400 }
     }
-    const lineVal = qty * Number(dbItem.unit_price)
+    const netUnitPrice = resolvePurchaseItemNetUnitPrice(dbItem, purchase.items_json)
+    const lineVal = qty * netUnitPrice
     if (dbItem.is_physical) physRaw += lineVal
     else svcRaw += lineVal
     validLines.push({
       purchase_item_id: dbItem.id,
       product_id: dbItem.product_id,
       quantity: qty,
-      unit_cost: Number(dbItem.unit_price),
+      unit_cost: Math.round(netUnitPrice),
+      line_raw: lineVal,
       is_physical: Boolean(dbItem.is_physical)
     })
   }
@@ -607,7 +611,10 @@ export async function preparePurchaseReceiptLedgerData(
     }
 
     const remainingInTransit = Math.max(0, Math.round(totalInTransitDebited - alreadyReclassified))
-    const totalOrderPhysRaw = pItems.reduce((s, it) => s + (it.is_physical ? Number(it.quantity) * Number(it.unit_price) : 0), 0)
+    const totalOrderPhysRaw = pItems.reduce(
+      (s, it) => s + (it.is_physical ? Number(it.quantity) * resolvePurchaseItemNetUnitPrice(it, purchase.items_json) : 0),
+      0
+    )
     const recvByItem = new Map(validLines.map(l => [l.purchase_item_id, l.quantity]))
     const isFinalPhysicalReceipt = pItems.every(
       it => !it.is_physical || Number(it.qty_received) + (recvByItem.get(it.id) || 0) >= Number(it.quantity)
@@ -649,7 +656,7 @@ export async function preparePurchaseReceiptLedgerData(
   for (const l of validLines) {
     if (!l.is_physical || !l.product_id) continue
     const prev = aggMap.get(l.product_id) || { qty: 0, raw: 0 }
-    aggMap.set(l.product_id, { qty: prev.qty + l.quantity, raw: prev.raw + l.quantity * l.unit_cost })
+    aggMap.set(l.product_id, { qty: prev.qty + l.quantity, raw: prev.raw + l.line_raw })
   }
   const aggEntries = Array.from(aggMap.entries()).map(([product_id, a]) => ({ product_id, qty: a.qty, raw: a.raw, net_cost: 0 }))
   if (aggEntries.length > 0 && physDebit > 0) {

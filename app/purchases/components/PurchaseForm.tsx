@@ -121,11 +121,15 @@ function FormattedNumberInput({
       }}
       onChange={e => {
         const digitsOnly = e.target.value.replace(/[^\d]/g, '')
-        setDraft(digitsOnly)
         let parsed = digitsOnly === '' ? 0 : parseInt(digitsOnly, 10)
         if (!Number.isFinite(parsed)) parsed = 0
         if (min !== undefined && parsed < min && digitsOnly !== '') parsed = min
-        if (max !== undefined && parsed > max) parsed = max
+        if (max !== undefined && parsed > max) {
+          parsed = Math.round(max)
+          setDraft(String(parsed))
+        } else {
+          setDraft(digitsOnly)
+        }
         onChangeValue(parsed)
       }}
     />
@@ -927,8 +931,8 @@ export function PurchaseForm({ purchaseId }: Props) {
           tax_ids: Array.isArray(i.tax_ids) ? i.tax_ids : [],
           is_physical: i.is_physical
         })),
-        discount_amount: parseFloat(discount) || 0,
-        other_fees: parseFloat(fees) || 0,
+        discount_amount: Math.min(Math.max(0, Math.round(parseFloat(discount) || 0)), subtotal),
+        other_fees: Math.max(0, Math.round(parseFloat(fees) || 0)),
         amount_paid: paid,
         payment_method_account_id: paymentAccountId || null,
         attachment_url: attachmentUrl || null,
@@ -1490,6 +1494,7 @@ export function PurchaseForm({ purchaseId }: Props) {
                     <div className="flex items-center gap-2">
                       <FormattedNumberInput
                         min={0}
+                        max={subtotal > 0 ? subtotal : undefined}
                         disabled={financialDisabled}
                         locale={numberLocale}
                         className="w-36 px-3 py-1.5 border border-slate-200 rounded-md text-[13px] text-right text-slate-800 outline-none focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 bg-white tabular-nums"

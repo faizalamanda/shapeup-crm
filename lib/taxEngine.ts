@@ -554,21 +554,58 @@ export function calculatePurchaseTaxes(params: {
       }
     }
 
+    // Distribute invoice-level discount pro-rata across positive-value lines using
+    // the Largest Remainder (Hamilton) method with exact BigInt integer arithmetic.
+    // Guarantees:
+    // 1. Zero-value lines (auto-appended empty rows or Rp 0 bonus items) always receive Rp 0 discount.
+    // 2. Every line satisfies 0 <= lineDiscountShare <= rawLine (never clamped or negative).
+    // 3. SUM(lineDiscountShare) === effectiveInvoiceDiscount and SUM(lineBase) === grossSum - effectiveInvoiceDiscount.
+    const lineDiscountShares = new Array<number>(items.length).fill(0)
+    if (
+      effectiveInvoiceDiscount > 0 &&
+      grossSum > 0 &&
+      Number.isFinite(effectiveInvoiceDiscount) &&
+      Number.isFinite(grossSum)
+    ) {
+      const zero = BigInt(0)
+      const grossBig = BigInt(grossSum)
+      const discBig = BigInt(effectiveInvoiceDiscount)
+      let allocatedDiscount = 0
+      const remainders: Array<{ idx: number; rem: bigint; rawLine: number }> = []
+
+      for (let idx = 0; idx < items.length; idx++) {
+        const rawLine = rawLineBases[idx]
+        if (rawLine <= 0 || !Number.isFinite(rawLine)) continue
+        const numerator = discBig * BigInt(rawLine)
+        const floorShare = Number(numerator / grossBig)
+        const rem = numerator % grossBig
+        lineDiscountShares[idx] = floorShare
+        allocatedDiscount += floorShare
+        if (rem > zero && floorShare < rawLine) {
+          remainders.push({ idx, rem, rawLine })
+        }
+      }
+
+      let leftover = effectiveInvoiceDiscount - allocatedDiscount
+      if (leftover > 0 && remainders.length > 0) {
+        remainders.sort((a, b) => {
+          if (b.rem !== a.rem) return b.rem > a.rem ? 1 : -1
+          if (b.rawLine !== a.rawLine) return b.rawLine - a.rawLine
+          return a.idx - b.idx
+        })
+        for (let r = 0; r < remainders.length && leftover > 0; r++) {
+          lineDiscountShares[remainders[r].idx] += 1
+          leftover -= 1
+        }
+      }
+    }
+
     let dppTotal = 0
-    let remainingInvDiscount = effectiveInvoiceDiscount
 
     for (let idx = 0; idx < items.length; idx++) {
       const it = items[idx]
       const rawLine = rawLineBases[idx]
-      let lineDiscountShare = 0
-      if (effectiveInvoiceDiscount > 0 && grossSum > 0) {
-        if (idx === items.length - 1) {
-          lineDiscountShare = remainingInvDiscount
-        } else {
-          lineDiscountShare = Math.round((effectiveInvoiceDiscount * rawLine) / grossSum)
-          remainingInvDiscount -= lineDiscountShare
-        }
-      }
+      const lineDiscountShare = lineDiscountShares[idx]
       const lineBase = Math.max(0, rawLine - lineDiscountShare)
 
       const rawIds = it.tax_ids !== undefined ? it.tax_ids : selectedTaxIds
@@ -879,3 +916,68 @@ export function extractPurchaseTaxSummary(record: any): ExtractedPurchaseTaxSumm
   }
 }
 
+export interface PurchaseItemRowLike {
+  sort_order?: number | null
+  product_id?: string | null
+  variant_id?: string | null
+  description?: string | null
+  quantity?: number | string | null
+  unit_price?: number | string | null
+}
+
+export interface PurchaseJsonItemLike {
+  product_id?: string | null
+  variant_id?: string | null
+  name?: string | null
+  quantity?: number | null
+  price?: number | null
+  discount?: number | null
+}
+
+/**
+ * Resolves the net per-unit purchase price after subtracting any per-line discount
+ * stored in `purchases.items_json` (matched via `sort_order` with safe attribute fallback).
+ * Returns gross `unit_price` unchanged when no per-line discount applies.
+ */
+export function resolvePurchaseItemNetUnitPrice(
+  item: PurchaseItemRowLike,
+  itemsJson?: unknown
+): number {
+  const qty = Math.max(0, Number(item.quantity) || 0)
+  const grossUnitPrice = Math.max(0, Number(item.unit_price) || 0)
+  if (qty <= 0 || !Array.isArray(itemsJson) || itemsJson.length === 0) {
+    return grossUnitPrice
+  }
+
+  const list = itemsJson as PurchaseJsonItemLike[]
+  let matched: PurchaseJsonItemLike | undefined
+
+  const sortIdx = item.sort_order
+  if (typeof sortIdx === 'number' && Number.isInteger(sortIdx) && sortIdx >= 0 && sortIdx < list.length) {
+    const candidate = list[sortIdx]
+    if (
+      candidate &&
+      Math.abs((Number(candidate.price) || 0) - grossUnitPrice) < 0.01 &&
+      Math.abs((Number(candidate.quantity) || 0) - qty) < 1e-6
+    ) {
+      matched = candidate
+    }
+  }
+
+  if (!matched) {
+    matched = list.find(
+      c =>
+        c &&
+        (c.product_id || null) === (item.product_id || null) &&
+        (c.variant_id || null) === (item.variant_id || null) &&
+        Math.abs((Number(c.price) || 0) - grossUnitPrice) < 0.01 &&
+        Math.abs((Number(c.quantity) || 0) - qty) < 1e-6
+    )
+  }
+
+  const lineDiscount = Math.max(0, Math.round(Number(matched?.discount) || 0))
+  if (lineDiscount <= 0) return grossUnitPrice
+
+  const netLineTotal = Math.max(0, Math.round(grossUnitPrice * qty) - lineDiscount)
+  return netLineTotal / qty
+}

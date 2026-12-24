@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useModalBackHandler } from '@/hooks/useModalBackHandler'
+import { resolvePurchaseItemNetUnitPrice } from '@/lib/taxEngine'
 import { Account, formatIDR, getPurchaseBalance, Purchase, PurchaseItemRow } from '../lib/purchaseTypes'
 
 export type ReturnSuccessPayload = {
@@ -67,7 +68,10 @@ export function ReturnGoodsModal({
       setDetailPurchase(purchase)
       setLoadingItems(true)
 
-      fetch(`/api/purchases?id=${encodeURIComponent(purchase.id)}`)
+      const bizParam = businessId ? `&business_id=${encodeURIComponent(businessId)}` : ''
+      fetch(`/api/purchases?id=${encodeURIComponent(purchase.id)}${bizParam}`, {
+        headers: businessId ? { 'x-business-id': businessId } : undefined
+      })
         .then(r => (r.ok ? r.json() : null))
         .then(data => {
           if (data) setDetailPurchase(data)
@@ -101,6 +105,7 @@ export function ReturnGoodsModal({
     const netBase = Math.max(0, sub - disc)
     const discRatio = sub > 0 ? netBase / sub : 1
     const taxTotal = Number(activePurchase.tax_total || 0)
+    const isTaxCreditable = activePurchase.tax_creditable !== false
     const taxMode = activePurchase.tax_mode || 'exclusive'
     let taxPerDpp = 0
     if (hasCreditableTax && includeTax && netBase > 0 && taxTotal > 0) {
@@ -115,7 +120,8 @@ export function ReturnGoodsModal({
     for (const it of items) {
       const q = Math.max(0, Number(qtyMap[it.id]) || 0)
       if (q <= 0) continue
-      const gross = Number(it.unit_price || 0) * discRatio * q
+      const netUnitPrice = resolvePurchaseItemNetUnitPrice(it, activePurchase.items_json)
+      const gross = netUnitPrice * discRatio * q
       if (hasCreditableTax && includeTax && taxPerDpp > 0) {
         if (taxMode === 'inclusive') {
           const dpp = Math.round(gross / (1 + taxPerDpp))
@@ -126,6 +132,9 @@ export function ReturnGoodsModal({
           estSub += dpp
           estTax += Math.round(gross * taxPerDpp)
         }
+      } else if (!isTaxCreditable && taxTotal > 0 && taxMode === 'exclusive' && netBase > 0) {
+        const nonCredRatio = taxTotal / netBase
+        estSub += Math.round(gross * (1 + nonCredRatio))
       } else {
         estSub += Math.round(gross)
       }

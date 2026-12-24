@@ -1,6 +1,6 @@
 import { SupabaseClient } from '@supabase/supabase-js'
 import { ensureExpenseAccounts } from '@/lib/expenseLedger'
-import { validateBalancedJournalLines } from '@/lib/taxEngine'
+import { resolvePurchaseItemNetUnitPrice, validateBalancedJournalLines } from '@/lib/taxEngine'
 import { getLocalDateString } from '@/lib/timeUtils'
 import { isUuid } from '@/lib/utils'
 import type { PurchaseJournalLine } from '@/lib/purchaseLedger'
@@ -154,14 +154,14 @@ export async function preparePurchaseReturnLedgerData(
     supabase
       .from('purchases')
       .select(
-        'id, business_id, supplier_id, purchase_number, document_status, receipt_status, subtotal, discount_amount, other_fees, grand_total, amount_paid, returned_payable_amount, tax_mode, tax_creditable, tax_total'
+        'id, business_id, supplier_id, purchase_number, document_status, receipt_status, subtotal, discount_amount, other_fees, grand_total, amount_paid, returned_payable_amount, tax_mode, tax_creditable, tax_total, items_json'
       )
       .eq('id', purchaseId)
       .eq('business_id', businessId)
       .maybeSingle(),
     supabase
       .from('purchase_items')
-      .select('id, product_id, variant_id, description, quantity, unit_price, qty_received, qty_returned, is_physical')
+      .select('id, product_id, variant_id, description, quantity, unit_price, qty_received, qty_returned, is_physical, sort_order')
       .eq('purchase_id', purchaseId)
       .eq('business_id', businessId),
     supabase
@@ -281,7 +281,8 @@ export async function preparePurchaseReturnLedgerData(
       }
     }
 
-    const grossLineNet = Number(pi.unit_price || 0) * discountRatio * reqItem.quantity
+    const netUnitPrice = resolvePurchaseItemNetUnitPrice(pi, purchase.items_json)
+    const grossLineNet = netUnitPrice * discountRatio * reqItem.quantity
     let itemDpp = 0
     let itemTax = 0
 

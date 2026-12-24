@@ -69,6 +69,10 @@ Agar tidak terjadi bentrok kode akun (seperti `102100` milik RMA vs `102200` mil
 - **0ms Edit Hydration & Combobox Zoho/Xero (13 Des 2026):**
   - Mode Edit (`PurchaseForm.tsx`) memakai *0ms Instant Hydration + SWR* via `findCachedPurchaseById()` & `getCachedPurchaseProducts()` di `purchaseCache.ts` (dengan fallback `su_pos_cat_v2_*`) serta endpoint `GET /api/purchases?id=...&slim=1&business_id=...` yang melewati view buku besar & relasi anak berat (lihat skill `zero-latency-ux`).
   - `ProductSelectCombobox.tsx` dan `SupplierSelectCombobox.tsx` memakai `hooks/useComboboxNavigation.ts` (navigasi panah `↑/↓/Enter/Esc`, portal, DOM windowing 50 item, capture-phase outside click, dan tipografi Zoho/Xero tanpa emoji).
+- **Akurasi Kalkulator Diskon Faktur, Retur & Penerimaan Parsial (24 Des 2026):**
+  - `calculatePurchaseTaxes()` (`lib/taxEngine.ts`) wajib mendistribusikan diskon tingkat faktur (*invoice-level discount*) secara pro-rata menggunakan **Largest Remainder (Hamilton) Method** berbasis `BigInt` (`BigInt(0)` — kompatibel `ES2017`) hanya pada baris bernilai positif (`rawLine > 0`). **Dilarang** membuang sisa pembulatan ke indeks terakhir (`items.length - 1`), karena baris kosong otomatis di `PurchaseForm.tsx` atau item bonus `Rp 0` akan membuat sisa diskon ter-clamp ke 0 dan menimbulkan selisih `Total Akhir` (mis. +Rp 2).
+  - Diskon faktur wajib dibatasi `discount_amount <= subtotal` baik di UI (`PurchaseForm.tsx`, termasuk sinkronisasi `draft` pada `FormattedNumberInput` saat clamp `max`) maupun backend (`lib/purchaseLedger.ts`).
+  - Valuasi retur (`lib/purchaseReturnLedger.ts` & `ReturnGoodsModal.tsx`) dan pro-rata penerimaan barang parsial + WAC (`preparePurchaseReceiptLedgerData()` di `lib/purchaseLedger.ts`) wajib memakai `resolvePurchaseItemNetUnitPrice()` (`lib/taxEngine.ts`) agar harga satuan bersih memperhitungkan diskon per baris (`items_json[].discount` via `sort_order`).
 
 ## 7. Retur Pembelian & Kredit Pemasok (12 Des 2026)
 - **Migrasi & Skema (`20261212100000_purchase_returns_and_supplier_credits.sql`):**

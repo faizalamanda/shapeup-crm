@@ -28,6 +28,7 @@ export type PurchaseItemRow = {
   qty_received: number
   qty_returned?: number
   is_physical: boolean
+  sort_order?: number | null
 }
 
 export type PurchaseReturnItem = {
