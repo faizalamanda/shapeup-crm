@@ -68,10 +68,10 @@ Sebelum optimasi ini, perpindahan dari `POSHub` ke `POSWorkspace` mengalami penu
   3. Seluruh ID shift digabungkan (`allShiftIds`) dan kalkulasi metrik kas laci (`calculateShiftMetrics`) dieksekusi dalam **1 kueri batch tunggal** dengan `Promise.all([order_payments, pos_shift_movements])`.
   4. Memotong latensi jaringan server dari $\sim 2.500\text{ms}$ menjadi $\sim 150\text{ms} - 250\text{ms}$.
 
-### Pilar 8: POS Hub L2 SessionStorage SWR (0ms Instant Entry & Silent Revalidation)
-- **Zero-Wait Client Entry:** Mengadopsi cache L2 `sessionStorage` (`su_pos_hub_v2_${businessId}`) pada `POSHub.tsx`.
+### Pilar 8: POS Hub L2 SWR Cache (`businessId + userId` Bound & Offline-Safe)
+- **Zero-Wait Client Entry & Cold Offline Restart:** Mengadopsi cache L2 `sessionStorage` + mirror `localStorage` (`su_pos_hub_v2_${businessId}`) terikat ketat `businessId + userId` pada `POSHub.tsx` (menolak jika `parsed.userId !== userId`, dan membypass TTL 5 menit khusus saat `navigator.onLine === false`).
 - Saat kasir membuka atau me-refresh `/pos`, data sesi langsung di-hydrate dari cache dalam **$< 16\text{ms}$ (0ms perceived latency)**, langsung menampilkan kartu shift dan status kas tanpa *blocking spinner*.
-- Komponen memicu revalidasi data terkini di latar belakang secara hening (*silent revalidation*) tanpa menimbulkan kedipan layar.
+- Komponen memicu revalidasi data terkini di latar belakang secara hening (*silent revalidation*) saat online tanpa menimbulkan kedipan layar.
 - Mengeliminasi ketergantungan `bizLoading` (Performance Rule #6: Immediate page fetching) sehingga data shift langsung dimuat seketika tanpa menunggu `UserContext`.
 
 ### Pilar 9: True Idle Deferral for Speculative Prefetching & Resilient Dual Fallback

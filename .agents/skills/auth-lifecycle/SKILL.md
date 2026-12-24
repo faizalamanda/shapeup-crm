@@ -181,9 +181,9 @@ Di `/register` dan `/reset-password`, sediakan indikator visual langsung saat pe
 
 ---
 
-### 5. Preservasi Key Perangkat POS saat Logout & Ganti Kasir (`UserContext.tsx`)
+### 5. Preservasi Key Perangkat POS saat Logout, Login Baru, & Ganti Kasir (`lib/localCacheGuards.ts`)
 
-Di [`components/UserContext.tsx`](file:///home/faiz-jazuli/shapeup-crm/components/UserContext.tsx), pembersihan `localStorage` pada 3 jalur (`loadProfileAndBusinesses`, `clearCachedUserData`, dan `handleLogout`) **WAJIB** menggunakan guard `!isPreservedDeviceLocalKey(key)` agar konfigurasi perangkat keras & antrian offline tidak ikut terhapus saat logout, sesi habis, atau ganti kasir di device yang sama.
+Pembersihan `localStorage` terpusat melalui `clearUserScopedLocalStorage()` (`lib/localCacheGuards.ts`) pada seluruh 4 jalur (`loadProfileAndBusinesses`, `clearCachedUserData`, `handleLogout` di `UserContext.tsx`, serta pasca-login di `app/login/page.tsx`) **WAJIB** menggunakan guard `!isPreservedDeviceLocalKey(key)` agar konfigurasi perangkat keras & antrian offline tidak ikut terhapus saat logout, sesi habis, atau ganti kasir di device yang sama.
 
 - **Key yang WAJIB dipertahankan:**
   - `shapeup_pos_printer_device_id` & `shapeup_pos_device_printers_v1_*` (daftar printer fisik perangkat)
@@ -195,3 +195,27 @@ Di [`components/UserContext.tsx`](file:///home/faiz-jazuli/shapeup-crm/component
   - `su_*` & `cache_*` (profil, bisnis aktif, cache dashboard/direktori/POS hub)
   - `shapeup_pos_stations`, `shapeup_pos_cat_map`, `shapeup_pos_mode` (di-sync ulang dari server sesuai bisnis aktif)
   - `sessionStorage.clear()` saat logout tetap dijalankan.
+
+---
+
+### 6. Resilient Business Context State Machine (`businessLoadStatus`), Single-Flight Warm Load & Cross-User Non-Interference
+
+Untuk mencegah pengguna lama atau staf terlempar ke `<BusinessOnboarding />` ("Buat Bisnis Baru") saat koneksi lambat/timeout/offline sekaligus mempercepat *warm start*:
+
+1. **Deteksi Error Non-Breaking (`lib/userBusinessHelper.ts`):**
+   - `@supabase/supabase-js` mengembalikan `{ data: null, error }` (tidak melempar exception) saat timeout (`8000ms`) atau putus jaringan.
+   - `fetchUserBusinessContext()` wajib mengecek `profileRes.error`, `bsRes.error`, `ownedRes.error`, dan fallback `/api/business`, lalu mengembalikan `fetchFailed: true` + `hasStaffAssignment` (bukan `businesses: []` diam-diam).
+2. **State Machine `businessLoadStatus` & Gerbang MC/DC (`lib/localCacheGuards.ts` + `components/UserContext.tsx` + `app/layout.tsx`):**
+   - Status eksplisit: `'loading' | 'cached' | 'ready' | 'confirmed_empty' | 'error'`.
+   - Saat `fetchFailed === true` atau `navigator.onLine === false`, **DILARANG KERAS** menimpa `businesses`, `activeBusiness`, atau `userProfile` lokal yang sudah ter-cache.
+   - `<BusinessOnboarding />` **HANYA** boleh ditampilkan jika `shouldShowBusinessOnboarding()` bernilai `true` (`status === 'confirmed_empty' && businessesCount === 0 && !isOffline && !isLoggingOut`).
+   - Jika `businessesCount === 0` saat gagal muat atau offline (`shouldShowBusinessLoadErrorScreen`), tampilkan layar pemulihan bertombol (**Coba Muat Ulang**, **Segarkan Halaman**, **Keluar**).
+   - Token `401 / invalid_grant` yang dicabut saat online (`isInvalidTokenError`) tetap wajib membersihkan cache dan mengarahkan ke `/login`.
+3. **Single-Flight Guard & Idle Warm Revalidation (`UserContext.tsx`):**
+   - Gunakan `inFlightUserIdRef` agar `getSession()`, `onAuthStateChange('INITIAL_SESSION')`, dan safety timeout tidak saling membatalkan/menggandakan kueri untuk `userId` yang sama, serta **dilarang** memasukkan `userProfile` ke dependency array `useEffect` `onAuthStateChange`.
+   - Jika warm cache valid (`businesses.length > 0 && cachedUid === userId`), tunda revalidasi profil via `requestIdleCallback` (dengan guard `if (idleCancel) return`) agar bandwidth & CPU awal diprioritaskan untuk halaman aktif, dan cache `su_cached_waba_active` untuk mencegah kedipan *"Akses Ditolak"* di `/inbox`.
+4. **Cross-User & Cross-Tab Non-Interference (`app/login/page.tsx` + `UserContext.tsx`):**
+   - Saat login baru sukses di `app/login/page.tsx` (antisipasi ganti akun tanpa klik Logout), wajib memanggil `clearUserScopedLocalStorage({ includeAuthTokens: false })` + `clearServiceWorkerPageCaches()` sambil mempertahankan seluruh key `isPreservedDeviceLocalKey`.
+   - Saat `su_last_logged_in_user_id !== userId` terdeteksi di `UserContext.tsx`, segera kosongkan state React user lama sebelum memuat user baru, dan pantau perubahan `su_last_logged_in_user_id` melalui event `window.addEventListener('storage', ...)` lintas tab.
+   - Detail lengkap: lihat [knowledge local-first app shell & resilient session](../../knowledge/local-first-app-shell-and-resilient-session.md).
+

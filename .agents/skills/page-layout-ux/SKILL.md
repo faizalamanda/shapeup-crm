@@ -76,10 +76,15 @@ Karena `<main>` di `app/layout.tsx` telah membungkus seluruh halaman dengan `pad
 
 ---
 
-## Pengingat Wajib Optimasi Warm/Cold Saat Memperbaiki Layout
+## Pengingat Wajib Optimasi Warm/Cold & App Shell Offline Saat Memperbaiki Layout
 
-Setiap kali memodifikasi root layout (`app/layout.tsx`) atau memperbaiki layout halaman fitur/dashboard, **WAJIB** memeriksa dan menerapkan pencegahan kondisi *cold*:
-1. **Preconnect ke Origin Supabase/API di `app/layout.tsx`:** Pastikan `<link rel="preconnect" href={process.env.NEXT_PUBLIC_SUPABASE_URL} crossOrigin="" />` (dan `dns-prefetch`) terpasang agar browser melakukan DNS + TCP + TLS handshake lebih awal sebelum user membuka menu atau modal.
+Setiap kali memodifikasi root layout (`app/layout.tsx`) atau memperbaiki layout halaman fitur/dashboard, **WAJIB** memeriksa dan menerapkan pencegahan kondisi *cold* dan ketahanan *offline*:
+1. **Preconnect ke Origin Supabase/API di `app/layout.tsx`:** Pastikan `<link rel="preconnect" href={SUPABASE_PRECONNECT_ORIGIN} crossOrigin="" />` dan `<link rel="dns-prefetch" href={SUPABASE_PRECONNECT_ORIGIN} />` terpasang di `PWAHead()` agar browser melakukan DNS + TCP + TLS handshake lebih awal sebelum JS selesai dieksekusi.
 2. **SWR & Cache Lokal L1/L2 (`0ms` Persepsi):** Halaman dan modal daftar wajib menghidrasi cache `sessionStorage` / `localStorage` terlebih dahulu lalu menyegarkan data di latar belakang (*Stale-While-Revalidate*), serta melakukan *idle prefetch* untuk data kritis yang sering dibuka kasir/pengguna.
-3. **Konsistensi Infrastruktur Serverless:** Pertahankan `preferredRegion = 'sin1'` pada API route kritis (sejajar dengan region database) dan hindari pemblokiran render oleh `loadProfile()` sebelum fetch data utama berjalan.
+3. **Konsistensi Infrastruktur Serverless:** Pertahankan `preferredRegion = 'sin1'` pada API route kritis (`/api/business`, `/api/pos/shifts`, `/api/pos/order`, `/api/pos/quickboard`) sejajar dengan region database, dan hindari pemblokiran render oleh `loadProfile()` sebelum fetch data utama berjalan.
+4. **App Shell Service Worker & Zero Dead-End Offline (`public/sw.js`, `next.config.ts`, `app/offline/page.tsx`, `app/error.tsx`):**
+   - `next.config.ts` wajib menjaga header anti-cache CDN (`Cache-Control: no-cache, no-store, must-revalidate`, `X-Content-Type-Options: nosniff`) untuk `/sw.js`, dan registrasi SW di `app/layout.tsx` wajib memakai `{ updateViaCache: 'none' }` + `navigator.storage?.persist?.()`.
+   - `public/sw.js` wajib mengaktifkan **Navigation Preload**, menerapkan **Cache-First** untuk `/_next/static/*`, **Network-First + timeout Lie-Fi 5 detik** untuk halaman/RSC yang sudah ter-cache, **memisahkan** `PAGE_CACHE` (`text/html`) vs `RSC_CACHE` (`text/x-component`) berawalan `shapeup-pages-`, mengecualikan `/api/*`, `/auth/*`, `/login`, `/register`, `/forgot-password`, `/reset-password`, `/platform-admin*`, non-`GET`, `Next-Action`, redirect, dan non-200, serta tidak pernah memaksa reload tab kasir aktif.
+   - Rute `/offline` wajib terdaftar di `canAccessPath` (`lib/permissions.ts`), `noSidebar` (`app/layout.tsx`), dan `isPublicRoute` (`UserContext.tsx`), memakai `useSyncExternalStore` + `env(safe-area-inset-*)` dengan tombol aksi lengkap.
+   - Lihat [knowledge local-first app shell & resilient session](../../knowledge/local-first-app-shell-and-resilient-session.md).
 

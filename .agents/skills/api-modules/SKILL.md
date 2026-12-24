@@ -71,11 +71,14 @@ const {
   activeBusinessId,
   currentUserRole,
   currentUserPermissions,
-  isOwner
+  isOwner,
+  fetchFailed,
+  fetchError,
+  hasStaffAssignment,
 } = await fetchUserBusinessContext(userId, supabase)
 ```
 
-**Konsep Kunci: Tenant Ownership vs Functional RBAC:**
+**Konsep Kunci: Tenant Ownership vs Functional RBAC & Deteksi Error Non-Breaking:**
 1. **`isOwner: boolean` (Account/Tenant Owner):**
    - Bernilai `true` HANYA JIKA user memiliki minimal 1 baris di tabel `businesses` (`businesses.owner_id = user.id`).
    - Bernilai `false` jika user murni didaftarkan sebagai anggota tim / staf di `business_staff` milik orang lain.
@@ -88,7 +91,9 @@ const {
        FOR SELECT TO authenticated
        USING (EXISTS (SELECT 1 FROM public.business_staff WHERE business_staff.business_id = businesses.id AND business_staff.profile_id = auth.uid()));
      ```
-   - Sebagai proteksi ganda (*resilient client fallback*), jika `fetchUserBusinessContext` mendeteksi adanya `business_id` namun relasi `businesses` bernilai null (misal sebelum schema reload), fungsi secara otomatis memanggil `/api/business` (server endpoint berbasis `supabaseAdmin`) untuk memastikan seluruh unit bisnis staf tetap tampil utuh di dropdown.
+   - Sebagai proteksi ganda (*resilient client fallback*), jika `fetchUserBusinessContext` mendeteksi adanya `business_id` namun relasi `businesses` bernilai null (misal sebelum schema reload), fungsi secara otomatis memanggil `/api/business` (`preferredRegion = 'sin1'`, `Promise.all` paralel berbasis `supabaseAdmin`) untuk memastikan seluruh unit bisnis staf tetap tampil utuh di dropdown.
+3. **Anti-Silent-Empty pada Timeout/Offline (`fetchFailed`, `fetchError`, `hasStaffAssignment`):**
+   - Karena `@supabase/supabase-js` mengembalikan `{ data: null, error }` tanpa melempar exception saat timeout/putus jaringan, `fetchUserBusinessContext` wajib menandai `fetchFailed: true` bila salah satu kueri bisnis/staf/fallback gagal (atau `hasStaffAssignment === true` namun `businesses` kosong). Pemanggil (`UserContext.tsx`, `app/settings/business/page.tsx`) wajib memeriksa `if (contextData.fetchFailed)` agar tidak pernah menimpa cache bisnis lokal atau memicu `<BusinessOnboarding />`.
 
 ---
 

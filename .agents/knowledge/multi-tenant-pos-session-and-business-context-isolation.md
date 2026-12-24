@@ -47,15 +47,20 @@ Alur kerja resolusi:
    ```
 2. **Buka & Tutup Shift:**
    Form pembukaan dan penutupan shift menyertakan `business_id: activeBusiness.id` secara eksplisit pada payload JSON dan header request.
-3. **Isolasi L2 SessionStorage Cache:**
-   Dilarang keras menggunakan fallback key `'default'`. Cache hanya ditulis dan dibaca jika `businessId` terdefinisi secara valid:
+3. **Isolasi L2 Cache (`businessId + userId`, `sessionStorage` + Mirror `localStorage`):**
+   Dilarang keras menggunakan fallback key `'default'`. Cache hanya ditulis dan dibaca jika `businessId` dan `userId` keduanya terdefinisi valid, serta menolak entri jika `parsed.userId !== userId` (anti-bocor Owner $\rightarrow$ Staf pada perangkat bersama). TTL 5 menit hanya dilewati saat `navigator.onLine === false`:
    ```typescript
-   function readHubCache(businessId?: string): POSHubCacheEntry | null {
-     if (typeof window === 'undefined' || !businessId) return null
+   function readHubCache(businessId?: string, userId?: string): POSHubCacheEntry | null {
+     if (typeof window === 'undefined' || !businessId || !userId) return null
+     const key = `su_pos_hub_v2_${businessId}`
+     const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false
      try {
-       const raw = sessionStorage.getItem(`su_pos_hub_v2_${businessId}`)
+       const raw = sessionStorage.getItem(key) || (window.localStorage ? localStorage.getItem(key) : null)
        if (!raw) return null
-       // ... parse & TTL check
+       const parsed = JSON.parse(raw) as POSHubCacheEntry
+       if (!parsed || !parsed.userId || parsed.userId !== userId) return null
+       if (!isOffline && Date.now() - (parsed.ts || 0) > HUB_CACHE_TTL) return null
+       return parsed
      } catch {
        return null
      }
