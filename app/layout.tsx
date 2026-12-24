@@ -11,6 +11,10 @@ import "./globals.css"
 import BusinessOnboarding from '@/components/BusinessOnboarding'
 import { UserProvider, UserContextType } from '@/components/UserContext'
 import { useMobileBackToHome } from '@/hooks/useMobileBackToHome'
+import {
+  shouldShowBusinessLoadErrorScreen,
+  shouldShowBusinessOnboarding,
+} from '@/lib/localCacheGuards'
 
 const inter = Inter({ subsets: ['latin'] })
 
@@ -228,10 +232,25 @@ const menuItems: MenuItem[] = [
 
 import { AppUserProvider, useUserContext } from '@/components/UserContext'
 
+const SUPABASE_PRECONNECT_ORIGIN = (() => {
+  try {
+    const raw = process.env.NEXT_PUBLIC_SUPABASE_URL
+    return raw ? new URL(raw).origin : null
+  } catch {
+    return null
+  }
+})()
+
 function PWAHead() {
   return (
     <head>
       <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+      {SUPABASE_PRECONNECT_ORIGIN && (
+        <>
+          <link rel="preconnect" href={SUPABASE_PRECONNECT_ORIGIN} crossOrigin="" />
+          <link rel="dns-prefetch" href={SUPABASE_PRECONNECT_ORIGIN} />
+        </>
+      )}
       <link rel="manifest" href="/manifest.json" />
       <meta name="theme-color" content="#18181b" />
       <meta name="mobile-web-app-capable" content="yes" />
@@ -253,8 +272,11 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
     isOwner,
     isWabaActive,
     bizLoading,
+    businessLoadStatus,
+    businessLoadError,
     isLoggingOut,
     isOffline,
+    refreshProfile,
     handleLogout,
     handleSwitchBusiness,
   } = useUserContext()
@@ -266,13 +288,64 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
     "/",
     "/forgot-password",
     "/reset-password",
+    "/offline",
   ].includes(pathname) || pathname.startsWith("/pos") || pathname === "/orders/pos"
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
   const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>({})
   const [isDropdownOpen, setIsDropdownOpen] = useState(false)
+  const [retryingBizLoad, setRetryingBizLoad] = useState(false)
 
   // Enable native mobile back button navigation to onboarding hub and parent routes
   useMobileBackToHome()
+
+  // Register App Shell Service Worker safely (updateViaCache: 'none') & idle pre-warm core routes
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return
+    let cancelled = false
+
+    navigator.serviceWorker
+      .register('/sw.js', { updateViaCache: 'none' })
+      .catch(() => {
+        // Ignore registration errors in restricted WebViews or private mode
+      })
+
+    if (businesses.length === 0 || isOffline) return
+
+    // W3C Storage API: protect POS IndexedDB outbox & App Shell cache from low-disk eviction
+    if (navigator.storage && typeof navigator.storage.persist === 'function') {
+      navigator.storage.persist().catch(() => {})
+    }
+
+    const sendPrewarm = () => {
+      if (cancelled || navigator.onLine === false) return
+      navigator.serviceWorker.ready
+        .then((reg) => {
+          const worker = reg.active || navigator.serviceWorker.controller
+          if (worker) {
+            worker.postMessage({
+              type: 'PREWARM_ROUTES',
+              routes: ['/onboarding', '/pos', '/dashboard'],
+            })
+          }
+        })
+        .catch(() => {})
+    }
+
+    if ('requestIdleCallback' in window) {
+      const handle = (window as any).requestIdleCallback(sendPrewarm, { timeout: 4000 })
+      return () => {
+        cancelled = true
+        if ('cancelIdleCallback' in window) {
+          (window as any).cancelIdleCallback(handle)
+        }
+      }
+    }
+    const timer = setTimeout(sendPrewarm, 2500)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [businesses.length, isOffline])
 
   // Forward recovery flow hash (#access_token=...&type=recovery) to /reset-password if landed on other routes (e.g. root /)
   useEffect(() => {
@@ -430,13 +503,16 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
   }
 
   // Intercept layout to display loading screen on initial login when cache is empty
-  if (bizLoading && (!userProfile || !currentUserRole)) {
+  if (
+    (bizLoading && (!userProfile || !currentUserRole)) ||
+    (businessLoadStatus === 'loading' && businesses.length === 0)
+  ) {
     return (
       <html lang="en" suppressHydrationWarning>
         <PWAHead />
         <body className={inter.className} style={{ background: '#0F172A', color: '#FFFFFF' }}>
           <div className="min-h-screen flex flex-col items-center justify-center p-6 text-center">
-            <div className="w-14 h-14 bg-gradient-to-br from-blue-600 to-amber-500 rounded-2xl flex items-center justify-center text-white font-black text-2xl shadow-xl shadow-blue-500/20 mb-6 animate-pulse">
+            <div className="w-14 h-14 bg-blue-600 rounded-2xl flex items-center justify-center text-white font-black text-2xl shadow-lg mb-6 animate-pulse">
               S
             </div>
             <h2 className="text-xl font-extrabold text-slate-100 tracking-tight mb-2">
@@ -455,8 +531,82 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
     )
   }
 
-  // Intercept layout to display onboarding if user is logged in but has no businesses
-  if (!bizLoading && businesses.length === 0) {
+  // Intercept layout to display actionable retry screen when network/timeout failed and no local cache exists
+  if (
+    shouldShowBusinessLoadErrorScreen({
+      businessLoadStatus,
+      businessesCount: businesses.length,
+      isOffline,
+      isLoggingOut,
+    })
+  ) {
+    return (
+      <html lang="en" suppressHydrationWarning>
+        <PWAHead />
+        <body className={inter.className} style={{ background: '#0F172A', color: '#FFFFFF' }}>
+          <div className="min-h-screen flex items-center justify-center p-6">
+            <div className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-2xl p-7 text-center space-y-5">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-extrabold uppercase tracking-wider bg-amber-400 text-slate-950">
+                {isOffline ? 'Mode Offline' : 'Koneksi Lambat / Terputus'}
+              </div>
+
+              <h2 className="text-xl font-extrabold text-white tracking-tight">
+                Gagal Memuat Data Bisnis
+              </h2>
+
+              <p className="text-sm text-slate-300 leading-relaxed">
+                {businessLoadError || 'Koneksi ke server sedang tidak stabil. Data bisnis Anda tetap aman—silakan coba muat ulang setelah jaringan membaik.'}
+              </p>
+
+              <div className="flex flex-col gap-3 pt-1">
+                <button
+                  type="button"
+                  disabled={retryingBizLoad}
+                  onClick={async () => {
+                    setRetryingBizLoad(true)
+                    try {
+                      await refreshProfile(true)
+                    } finally {
+                      setRetryingBizLoad(false)
+                    }
+                  }}
+                  className="w-full min-h-[46px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-bold text-sm transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {retryingBizLoad ? 'Sedang Memuat Ulang...' : 'Coba Muat Ulang'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="w-full min-h-[44px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600 font-bold text-sm transition-colors cursor-pointer"
+                >
+                  Segarkan Halaman
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleLogout()}
+                  className="w-full min-h-[44px] px-4 rounded-xl bg-transparent hover:bg-slate-800 text-slate-300 font-semibold text-xs transition-colors cursor-pointer"
+                >
+                  Keluar (Logout)
+                </button>
+              </div>
+            </div>
+          </div>
+        </body>
+      </html>
+    )
+  }
+
+  // Intercept layout to display onboarding ONLY when server confirmed 200 OK with 0 businesses & not offline
+  if (
+    shouldShowBusinessOnboarding({
+      businessLoadStatus,
+      businessesCount: businesses.length,
+      isOffline,
+      isLoggingOut,
+    })
+  ) {
     return (
       <html lang="en" suppressHydrationWarning>
         <PWAHead />
@@ -913,21 +1063,64 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
           {/* Offline Banner Indicator */}
           {isOffline && (
             <div style={{
-              background: 'linear-gradient(90deg, #F59E0B 0%, #D97706 100%)',
+              background: '#F59E0B',
               color: '#0F172A',
-              padding: '6px 16px',
+              padding: '8px 16px',
               fontSize: '11px',
               fontWeight: 800,
               display: 'flex',
+              flexWrap: 'wrap',
               alignItems: 'center',
               justifyContent: 'center',
-              gap: '8px',
-              letterSpacing: '0.04em',
-              textTransform: 'uppercase',
-              boxShadow: '0 2px 8px rgba(0,0,0,0.15)',
+              gap: '10px',
+              letterSpacing: '0.03em',
+              borderBottom: '1px solid #D97706',
             }}>
-              <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#0F172A', display: 'inline-block' }} />
-              <span>⚡ Mode Offline — Koneksi Terputus (Menampilkan Data Cache Lokal)</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', textTransform: 'uppercase' }}>
+                <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#0F172A', display: 'inline-block' }} />
+                <span>Mode Offline — Menampilkan Data Lokal</span>
+              </span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                {canAccessPath('/pos', { role: currentUserRole, permissions: currentUserPermissions, isWabaActive }) && (
+                  <Link
+                    href="/pos"
+                    style={{
+                      background: '#0F172A',
+                      color: '#FFFFFF',
+                      padding: '4px 10px',
+                      borderRadius: '6px',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      textDecoration: 'none',
+                    }}
+                  >
+                    Buka POS
+                  </Link>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (typeof navigator !== 'undefined' && navigator.onLine) {
+                      void refreshProfile(true)
+                      window.location.reload()
+                    } else {
+                      alert('Perangkat masih offline. Pastikan Wi-Fi atau data seluler aktif.')
+                    }
+                  }}
+                  style={{
+                    background: '#FFFFFF',
+                    color: '#0F172A',
+                    padding: '4px 10px',
+                    borderRadius: '6px',
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    border: '1px solid #B45309',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Cek Koneksi
+                </button>
+              </span>
             </div>
           )}
 

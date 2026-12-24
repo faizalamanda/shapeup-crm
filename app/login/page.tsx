@@ -4,6 +4,7 @@ import { loginAction, resendVerificationAction } from '@/app/auth/actions'
 import { useSearchParams } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import Link from 'next/link'
+import { clearServiceWorkerPageCaches, clearUserScopedLocalStorage } from '@/lib/localCacheGuards'
 
 function LoginForm() {
   const [email, setEmail] = useState('')
@@ -87,19 +88,11 @@ function LoginForm() {
         return
       }
 
-      // Clear old stale local caches
+      // Clear previous user-scoped local & SW page caches while preserving POS device keys
       if (typeof window !== 'undefined') {
         sessionStorage.clear()
-        if (window.localStorage) {
-          const keysToRemove: string[] = []
-          for (let i = 0; i < localStorage.length; i++) {
-            const key = localStorage.key(i)
-            if (key && (key.startsWith('su_dash_') || key.startsWith('cache_'))) {
-              keysToRemove.push(key)
-            }
-          }
-          keysToRemove.forEach(k => localStorage.removeItem(k))
-        }
+        clearUserScopedLocalStorage({ includeAuthTokens: false })
+        void clearServiceWorkerPageCaches()
       }
 
       // Immediate redirect

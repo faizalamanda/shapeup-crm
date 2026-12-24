@@ -40,6 +40,7 @@ type Props = {
 
 // ─── L2 SessionStorage Cache for 0ms Instant Hub Hydration ───────────────────
 interface POSHubCacheEntry {
+  userId: string
   activeShift: any | null
   cashierName: string
   accounts: any[]
@@ -56,32 +57,47 @@ interface POSHubCacheEntry {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.test(v)
 
-const HUB_CACHE_TTL = 5 * 60_000 // 5 minutes
+const HUB_CACHE_TTL = 5 * 60_000 // 5 minutes (bypassed only while browser is offline)
 
 function getHubCacheKey(businessId: string): string {
   return `su_pos_hub_v2_${businessId}`
 }
 
-function readHubCache(businessId?: string): POSHubCacheEntry | null {
-  if (typeof window === 'undefined' || !businessId) return null
+function readHubCache(businessId?: string, userId?: string): POSHubCacheEntry | null {
+  if (typeof window === 'undefined' || !businessId || !userId) return null
+  const key = getHubCacheKey(businessId)
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false
   try {
-    const raw = sessionStorage.getItem(getHubCacheKey(businessId))
+    const raw =
+      sessionStorage.getItem(key) ||
+      (window.localStorage ? localStorage.getItem(key) : null)
     if (!raw) return null
     const parsed = JSON.parse(raw) as POSHubCacheEntry
-    if (!parsed || Date.now() - (parsed.ts || 0) > HUB_CACHE_TTL) return null
+    // Strict Non-Interference: never serve another cashier/owner's cached shifts on shared device
+    if (!parsed || !parsed.userId || parsed.userId !== userId) return null
+    if (!isOffline && Date.now() - (parsed.ts || 0) > HUB_CACHE_TTL) return null
     return parsed
   } catch {
     return null
   }
 }
 
-function writeHubCache(businessId: string | undefined, data: Omit<POSHubCacheEntry, 'ts'>) {
-  if (typeof window === 'undefined' || !businessId) return
+function writeHubCache(
+  businessId: string | undefined,
+  userId: string | undefined,
+  data: Omit<POSHubCacheEntry, 'ts' | 'userId'>
+) {
+  if (typeof window === 'undefined' || !businessId || !userId) return
+  const key = getHubCacheKey(businessId)
+  const serialized = JSON.stringify({ ...data, userId, ts: Date.now() })
   try {
-    sessionStorage.setItem(
-      getHubCacheKey(businessId),
-      JSON.stringify({ ...data, ts: Date.now() })
-    )
+    sessionStorage.setItem(key, serialized)
+  } catch {}
+  // Mirror lightweight POS Hub snapshot to localStorage (prefix su_pos_ is auto-purged on switch/logout)
+  try {
+    if (window.localStorage) {
+      localStorage.setItem(key, serialized)
+    }
   } catch {}
 }
 
@@ -96,16 +112,16 @@ export default function POSHub({
   const timezone = activeBusiness?.timezone
   const isAdmin = Boolean(isOwner || currentUserRole === 'admin' || currentUserPermissions?.includes('full_access'))
 
-  // Check L2 sessionStorage cache immediately for 0ms Instant Hydration
+  // Check L2 cache immediately for 0ms Instant Hydration (strictly scoped by businessId + userId)
   const initialCache = useMemo(() => {
     if (preloadedSession?.activeShift) return null
-    return readHubCache(activeBusiness?.id)
-  }, [preloadedSession, activeBusiness?.id])
+    return readHubCache(activeBusiness?.id, userProfile?.id)
+  }, [preloadedSession, activeBusiness?.id, userProfile?.id])
 
   // Core Data State (Hydrate immediately from preloadedSession or L2 cache if available)
   const [loading, setLoading] = useState(() => {
     if (preloadedSession?.activeShift) return false
-    const cached = readHubCache(activeBusiness?.id)
+    const cached = readHubCache(activeBusiness?.id, userProfile?.id)
     return !cached
   })
   const [activeShift, setActiveShift] = useState<any | null>(() => preloadedSession?.activeShift ?? initialCache?.activeShift ?? null)
@@ -152,6 +168,27 @@ export default function POSHub({
   // Load Shift, Registers, Accounts & Historical Shift Ledger in ONE consolidated bundle (/api/pos/shifts?mode=hub)
   const loadData = useCallback(async (options?: { silent?: boolean }) => {
     if (!activeBusiness?.id) return
+
+    // Offline fast-path: hydrate from strictly scoped (businessId + userId) cache without failing fetches
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const cached = readHubCache(activeBusiness.id, userProfile?.id)
+      if (cached) {
+        setActiveShift(cached.activeShift)
+        setCashierName(cached.cashierName)
+        setAccounts(cached.accounts)
+        setPosRegisters(cached.posRegisters)
+        setPastShifts(cached.pastShifts)
+        setTotalShiftsCount(cached.totalShiftsCount)
+        setHasMoreShifts(cached.hasMoreShifts)
+        setAvailableCashiers(cached.availableCashiers)
+        setMonitoredShifts(isAdmin ? cached.monitoredShifts : [])
+        setTotalDrawerCash(isAdmin ? cached.totalDrawerCash : 0)
+        hasLoadedDataRef.current = true
+      }
+      setLoading(false)
+      return
+    }
+
     const isSilent = Boolean(options?.silent)
     if (!isSilent && !hasLoadedDataRef.current) {
       setLoading(true)
@@ -190,8 +227,8 @@ export default function POSHub({
         setTotalDrawerCash(newTotalDrawer)
         hasLoadedDataRef.current = true
 
-        // Persist to L2 cache for instant 0ms access on future visits
-        writeHubCache(activeBusiness.id, {
+        // Persist to L2 cache (sessionStorage + localStorage mirror, bound to businessId + userId)
+        writeHubCache(activeBusiness.id, userProfile?.id, {
           activeShift: newActiveShift,
           cashierName: newCashierName,
           accounts: newAccounts,
@@ -234,7 +271,7 @@ export default function POSHub({
     } finally {
       setLoading(false)
     }
-  }, [activeBusiness?.id, shiftStatusFilter, selectedCashierId, isAdmin])
+  }, [activeBusiness?.id, userProfile?.id, shiftStatusFilter, selectedCashierId, isAdmin])
 
   // Immediate fetch on mount & revalidate when filters change (Performance Rule #6: don't wait for bizLoading)
   useEffect(() => {

@@ -201,24 +201,33 @@ function BusinessSettingsInner() {
 
   const fetchData = useCallback(async () => {
     setLoading(true)
-    const { data: { user } } = await supabase.auth.getUser()
-    if (user) {
-      const contextData = await fetchUserBusinessContext(user.id, supabase)
+    try {
+      const { data: { user } } = await supabase.auth.getUser()
+      if (user) {
+        const contextData = await fetchUserBusinessContext(user.id, supabase)
+        if (contextData.fetchFailed) {
+          console.warn('[BusinessSettings] Gagal memuat ulang profil bisnis:', contextData.fetchError)
+          return
+        }
 
-      setUserRole(contextData.currentUserRole)
-      const parsedBizList = contextData.businesses.map(parseBusinessProfile)
-      setBusinesses(parsedBizList)
+        setUserRole(contextData.currentUserRole)
+        const parsedBizList = contextData.businesses.map(parseBusinessProfile)
+        setBusinesses(parsedBizList)
 
-      let activeId = contextData.activeBusinessId
-      let found = activeId ? (parsedBizList.find(b => b.id === activeId) || null) : null
+        let activeId = contextData.activeBusinessId
+        let found = activeId ? (parsedBizList.find(b => b.id === activeId) || null) : null
 
-      setActiveBid(activeId)
-      setActiveBusiness(found)
-      if (found) {
-        setProfileForm({ ...found })
+        setActiveBid(activeId)
+        setActiveBusiness(found)
+        if (found) {
+          setProfileForm({ ...found })
+        }
       }
+    } catch (err) {
+      console.error('[BusinessSettings] Error loading businesses:', err)
+    } finally {
+      setLoading(false)
     }
-    setLoading(false)
   }, [supabase])
 
   useEffect(() => {

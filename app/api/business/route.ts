@@ -2,26 +2,27 @@ import { NextResponse } from 'next/server'
 import { seedDefaultCOA } from '@/lib/coa'
 import { getApiContext, invalidateProfileCache } from '@/lib/apiContext'
 
+export const preferredRegion = 'sin1'
+
 export async function GET(req: Request) {
   try {
     const ctx = await getApiContext({ requireBusiness: false })
     if (ctx.error) return ctx.error
     const { user, supabaseAdmin } = ctx
 
-    // 1. Ambil unit bisnis yang ditugaskan di business_staff
-    const { data: bsData, error: bsError } = await supabaseAdmin
-      .from('business_staff')
-      .select('role, permissions, businesses (*)')
-      .eq('profile_id', user.id)
+    // Ambil unit bisnis yang ditugaskan & yang dimiliki secara paralel
+    const [{ data: bsData, error: bsError }, { data: ownedData, error: ownedError }] = await Promise.all([
+      supabaseAdmin
+        .from('business_staff')
+        .select('role, permissions, businesses (*)')
+        .eq('profile_id', user.id),
+      supabaseAdmin
+        .from('businesses')
+        .select('*')
+        .eq('owner_id', user.id),
+    ])
 
     if (bsError) throw bsError
-
-    // 2. Ambil unit bisnis yang dimiliki oleh user
-    const { data: ownedData, error: ownedError } = await supabaseAdmin
-      .from('businesses')
-      .select('*')
-      .eq('owner_id', user.id)
-
     if (ownedError) throw ownedError
 
     const bizMap = new Map<string, any>()

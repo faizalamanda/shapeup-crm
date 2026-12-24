@@ -4,28 +4,12 @@ import React, { createContext, useContext, useState, useEffect, useRef, useCallb
 import { supabase } from '@/lib/supabase'
 import { logoutAction } from '@/app/auth/actions'
 import { fetchUserBusinessContext } from '@/lib/userBusinessHelper'
-
-/**
- * Device-scoped POS hardware, calibration, and offline queue keys that must survive
- * logout, expired-session cleanup, and cashier account switches on the same physical device.
- */
-function isPreservedDeviceLocalKey(key: string): boolean {
-  if (
-    key === 'shapeup_pos_printer_device_id' ||
-    key === 'shapeup_pos_receipt_settings' ||
-    key === 'shapeup_pos_kitchen_settings' ||
-    key === 'shapeup_pos_device_tag_v1'
-  ) {
-    return true
-  }
-  return (
-    key.startsWith('shapeup_pos_device_printers_v1_') ||
-    key.startsWith('shapeup_pos_bt_') ||
-    key.startsWith('shapeup_pos_local_seq_v2_') ||
-    key.startsWith('shapeup_pos_offline_seq_v1_') ||
-    key.startsWith('shapeup_pos_outbox_mirror_v1_')
-  )
-}
+import { isInvalidTokenError } from '@/lib/auth'
+import {
+  BusinessLoadStatus,
+  clearServiceWorkerPageCaches,
+  clearUserScopedLocalStorage,
+} from '@/lib/localCacheGuards'
 
 export interface UserContextType {
   userProfile: any | null
@@ -36,6 +20,8 @@ export interface UserContextType {
   isOwner: boolean
   isWabaActive: boolean
   bizLoading: boolean
+  businessLoadStatus: BusinessLoadStatus
+  businessLoadError: string | null
   isLoggingOut: boolean
   isOffline: boolean
   refreshProfile: (forceRefresh?: boolean) => Promise<void>
@@ -52,6 +38,8 @@ const UserContext = createContext<UserContextType>({
   isOwner: false,
   isWabaActive: false,
   bizLoading: true,
+  businessLoadStatus: 'loading',
+  businessLoadError: null,
   isLoggingOut: false,
   isOffline: false,
   refreshProfile: async () => {},
@@ -59,23 +47,28 @@ const UserContext = createContext<UserContextType>({
   handleSwitchBusiness: async () => {},
 })
 
+function readInitialCachedBusinesses(): any[] {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const saved = localStorage.getItem('su_cached_businesses')
+      if (saved) {
+        const parsed = JSON.parse(saved)
+        if (Array.isArray(parsed)) return parsed
+      }
+    } catch {}
+  }
+  return []
+}
+
 export function AppUserProvider({ children }: { children: React.ReactNode }) {
-  const [businesses, setBusinesses] = useState<any[]>(() => {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      try {
-        const saved = localStorage.getItem('su_cached_businesses')
-        if (saved) return JSON.parse(saved)
-      } catch (e) {}
-    }
-    return []
-  })
+  const [businesses, setBusinesses] = useState<any[]>(readInitialCachedBusinesses)
 
   const [activeBusiness, setActiveBusiness] = useState<any>(() => {
     if (typeof window !== 'undefined' && window.localStorage) {
       try {
         const saved = localStorage.getItem('su_cached_active_biz')
         if (saved) return JSON.parse(saved)
-      } catch (e) {}
+      } catch {}
     }
     return null
   })
@@ -85,7 +78,7 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
       try {
         const saved = localStorage.getItem('su_cached_user_profile')
         if (saved) return JSON.parse(saved)
-      } catch (e) {}
+      } catch {}
     }
     return null
   })
@@ -105,7 +98,7 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
           const parsed = JSON.parse(saved)
           if (Array.isArray(parsed) && parsed.length > 0) return parsed
         }
-      } catch (e) {}
+      } catch {}
     }
     return ['full_access']
   })
@@ -117,10 +110,24 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
     return false
   })
 
-  const [isWabaActive, setIsWabaActive] = useState(false)
-  const [bizLoading, setBizLoading] = useState(() => {
+  const [isWabaActive, setIsWabaActive] = useState<boolean>(() => {
     if (typeof window !== 'undefined' && window.localStorage) {
-      return !Boolean(localStorage.getItem('su_cached_user_profile'))
+      return localStorage.getItem('su_cached_waba_active') === 'true'
+    }
+    return false
+  })
+
+  const [businessLoadStatus, setBusinessLoadStatus] = useState<BusinessLoadStatus>(() => {
+    const cached = readInitialCachedBusinesses()
+    return cached.length > 0 ? 'cached' : 'loading'
+  })
+  const [businessLoadError, setBusinessLoadError] = useState<string | null>(null)
+
+  const [bizLoading, setBizLoading] = useState<boolean>(() => {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const hasProfile = Boolean(localStorage.getItem('su_cached_user_profile'))
+      const cachedBiz = readInitialCachedBusinesses()
+      return !(hasProfile && cachedBiz.length > 0)
     }
     return true
   })
@@ -132,38 +139,49 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
     return false
   })
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const handleOnline = () => setIsOffline(false)
-    const handleOffline = () => setIsOffline(true)
-
-    window.addEventListener('online', handleOnline)
-    window.addEventListener('offline', handleOffline)
-    return () => {
-      window.removeEventListener('online', handleOnline)
-      window.removeEventListener('offline', handleOffline)
-    }
-  }, [])
   const loadIdRef = useRef(0)
   const loadedUserIdRef = useRef<string | null>(null)
+  const inFlightUserIdRef = useRef<string | null>(null)
+  const businessesRef = useRef<any[]>(businesses)
+  const userProfileRef = useRef<any | null>(userProfile)
+  const businessLoadStatusRef = useRef<BusinessLoadStatus>(businessLoadStatus)
+  const isLoggingOutRef = useRef(false)
+
+  businessesRef.current = businesses
+  userProfileRef.current = userProfile
+  businessLoadStatusRef.current = businessLoadStatus
+
+  const clearCachedUserData = useCallback(() => {
+    clearUserScopedLocalStorage({ includeAuthTokens: true })
+  }, [])
 
   const loadProfileAndBusinesses = useCallback(async (userId: string, forceRefresh = false) => {
+    // 1. Cross-User Non-Interference Guard: detect user account switch on the same device
+    let switchedUser = false
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         const lastUserId = localStorage.getItem('su_last_logged_in_user_id')
         if (lastUserId && lastUserId !== userId) {
-          const keysToRemove: string[] = []
-          for (let i = 0; i < localStorage.length; i++) {
-            const key = localStorage.key(i)
-            if (
-              key &&
-              !isPreservedDeviceLocalKey(key) &&
-              (key.startsWith('su_') || key.startsWith('cache_') || key.startsWith('shapeup_'))
-            ) {
-              keysToRemove.push(key)
-            }
-          }
-          keysToRemove.forEach(k => localStorage.removeItem(k))
+          switchedUser = true
+          sessionStorage.clear()
+          clearUserScopedLocalStorage({ includeAuthTokens: false })
+          void clearServiceWorkerPageCaches()
+
+          // Immediately wipe in-memory React state so User B can NEVER inherit User A's cache
+          loadedUserIdRef.current = null
+          inFlightUserIdRef.current = null
+          businessesRef.current = []
+          userProfileRef.current = null
+          setUserProfile(null)
+          setBusinesses([])
+          setActiveBusiness(null)
+          setCurrentUserRole(null)
+          setCurrentUserPermissions([])
+          setIsOwner(false)
+          setIsWabaActive(false)
+          setBusinessLoadStatus('loading')
+          setBusinessLoadError(null)
+          setBizLoading(true)
         }
         localStorage.setItem('su_last_logged_in_user_id', userId)
       }
@@ -171,19 +189,61 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
       console.error('[UserContext] Error checking localStorage cache:', e)
     }
 
-    if (!forceRefresh && loadedUserIdRef.current === userId) {
-      setBizLoading(false)
+    // 2. Single-Flight Guard: never cancel or duplicate an already-in-flight fetch for the same user
+    if (!forceRefresh && !switchedUser) {
+      if (loadedUserIdRef.current === userId) {
+        setBizLoading(false)
+        return
+      }
+      if (inFlightUserIdRef.current === userId) {
+        return
+      }
+    }
+
+    // 3. Offline Fast-Path (0ms): preserve valid local cache without hitting 8s network timeout
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (businessesRef.current.length > 0) {
+        setBusinessLoadStatus('cached')
+        setBusinessLoadError(null)
+        setBizLoading(false)
+      } else {
+        setBusinessLoadStatus('error')
+        setBusinessLoadError('Perangkat sedang offline dan belum ada data bisnis tersimpan di perangkat ini.')
+        setBizLoading(false)
+      }
       return
     }
 
     const loadId = ++loadIdRef.current
+    inFlightUserIdRef.current = userId
+
+    if (businessesRef.current.length === 0) {
+      setBizLoading(true)
+      setBusinessLoadStatus('loading')
+      setBusinessLoadError(null)
+    }
 
     try {
       const contextData = await fetchUserBusinessContext(userId, supabase)
 
       if (loadId !== loadIdRef.current) return
 
+      // 4. Failure Guard: NEVER wipe cached businesses or trigger BusinessOnboarding on timeout/network error
+      if (contextData.fetchFailed) {
+        const errText = contextData.fetchError || 'Koneksi ke server lambat atau terputus.'
+        console.warn('[UserContext] fetchUserBusinessContext failed, preserving safe state:', errText)
+        if (businessesRef.current.length > 0) {
+          setBusinessLoadStatus('cached')
+          setBusinessLoadError(errText)
+        } else {
+          setBusinessLoadStatus('error')
+          setBusinessLoadError(errText)
+        }
+        return
+      }
+
       if (contextData.userProfile) {
+        userProfileRef.current = contextData.userProfile
         setUserProfile(contextData.userProfile)
         loadedUserIdRef.current = userId
         // Once-per-day non-blocking activity touch (YYYY-MM-DD in localStorage)
@@ -204,15 +264,29 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
         } catch {}
       }
 
+      businessesRef.current = contextData.businesses
       setBusinesses(contextData.businesses)
       setActiveBusiness(contextData.activeBusiness)
       setCurrentUserRole(contextData.currentUserRole)
       setCurrentUserPermissions(contextData.currentUserPermissions)
       setIsOwner(Boolean(contextData.isOwner))
 
+      if (contextData.businesses.length > 0) {
+        setBusinessLoadStatus('ready')
+        setBusinessLoadError(null)
+      } else if (contextData.hasStaffAssignment) {
+        // Staff row exists but joined business was unavailable — never show BusinessOnboarding
+        setBusinessLoadStatus('error')
+        setBusinessLoadError('Unit bisnis yang ditugaskan belum dapat dimuat. Silakan coba muat ulang.')
+      } else {
+        // Server confirmed 200 OK with 0 owned & 0 assigned businesses
+        setBusinessLoadStatus('confirmed_empty')
+        setBusinessLoadError(null)
+      }
+
       const targetBizId = contextData.activeBusinessId
 
-      // Async non-blocking WABA integration check
+      // Async non-blocking WABA integration check + warm localStorage cache
       if (targetBizId) {
         supabase
           .from('integrations')
@@ -220,19 +294,32 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
           .eq('platform_name', 'waba_official')
           .filter('api_credentials->>business_id', 'eq', targetBizId)
           .maybeSingle()
-          .then(({ data: wabaInt }) => {
-            if (loadId === loadIdRef.current) {
-              setIsWabaActive(Boolean(wabaInt && wabaInt.is_active === true))
+          .then(({ data: wabaInt, error: wabaErr }) => {
+            if (loadId === loadIdRef.current && !wabaErr) {
+              const active = Boolean(wabaInt && wabaInt.is_active === true)
+              setIsWabaActive(active)
+              try {
+                localStorage.setItem('su_cached_waba_active', String(active))
+              } catch {}
             }
           })
       } else {
         setIsWabaActive(false)
+        try {
+          localStorage.removeItem('su_cached_waba_active')
+        } catch {}
       }
 
       try {
         if (typeof window !== 'undefined' && window.localStorage) {
           if (contextData.userProfile) localStorage.setItem('su_cached_user_profile', JSON.stringify(contextData.userProfile))
-          if (contextData.businesses.length > 0) localStorage.setItem('su_cached_businesses', JSON.stringify(contextData.businesses))
+          if (contextData.businesses.length > 0) {
+            localStorage.setItem('su_cached_businesses', JSON.stringify(contextData.businesses))
+          } else {
+            // Revoked staff or truly empty account: purge stale business cache immediately when online
+            localStorage.removeItem('su_cached_businesses')
+            localStorage.removeItem('su_cached_active_biz')
+          }
           if (contextData.activeBusiness) localStorage.setItem('su_cached_active_biz', JSON.stringify(contextData.activeBusiness))
           localStorage.setItem('su_cached_role', contextData.currentUserRole)
           localStorage.setItem('su_cached_perms', JSON.stringify(contextData.currentUserPermissions))
@@ -241,62 +328,66 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
       } catch (e) {
         console.error('[UserContext] Error setting cache:', e)
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('[UserContext] Error loading profile and businesses:', err)
+      if (loadId === loadIdRef.current) {
+        const errMsg = err?.message || 'Gagal memuat profil dan data bisnis.'
+        if (businessesRef.current.length > 0) {
+          setBusinessLoadStatus('cached')
+          setBusinessLoadError(errMsg)
+        } else {
+          setBusinessLoadStatus('error')
+          setBusinessLoadError(errMsg)
+        }
+      }
     } finally {
+      if (inFlightUserIdRef.current === userId && loadId === loadIdRef.current) {
+        inFlightUserIdRef.current = null
+      }
       if (loadId === loadIdRef.current) {
         setBizLoading(false)
       }
     }
   }, [supabase])
 
-  const clearCachedUserData = useCallback(() => {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      try {
-        const keysToRemove: string[] = []
-        for (let i = 0; i < localStorage.length; i++) {
-          const key = localStorage.key(i)
-          if (
-            key &&
-            !isPreservedDeviceLocalKey(key) &&
-            (key.startsWith('su_') || key.startsWith('cache_') || key.startsWith('shapeup_') || key.startsWith('sb-'))
-          ) {
-            keysToRemove.push(key)
-          }
-        }
-        keysToRemove.forEach(k => localStorage.removeItem(k))
-      } catch (e) {
-        console.error('[UserContext] Error clearing local cache:', e)
-      }
-    }
-  }, [])
-
-  const isLoggingOutRef = useRef(false)
-
   const handleUnauthenticatedSession = useCallback((reason = 'INITIAL_SESSION') => {
-    // If reason is not explicit logout, check if user has local cached profile
-    if (reason !== 'EXPLICIT_LOGOUT' && !isLoggingOutRef.current) {
+    const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true
+
+    // While offline (or non-explicit logout with valid cached profile), keep local workspace usable
+    if (reason !== 'EXPLICIT_LOGOUT' && reason !== 'REVOKED_TOKEN' && !isLoggingOutRef.current) {
       const hasCachedProfile = typeof window !== 'undefined' && Boolean(localStorage.getItem('su_cached_user_profile'))
-      if (hasCachedProfile) {
-        console.warn('[UserContext] Suppressing unauthenticated redirect due to existing cached profile.')
+      if (hasCachedProfile && (!isOnline || reason === 'INITIAL_SESSION')) {
+        console.warn('[UserContext] Preserving cached profile while offline/unverified.')
+        if (businessesRef.current.length > 0) {
+          setBusinessLoadStatus('cached')
+        }
         setBizLoading(false)
         return
       }
     }
 
     loadedUserIdRef.current = null
+    inFlightUserIdRef.current = null
+    businessesRef.current = []
+    userProfileRef.current = null
     setUserProfile(null)
     setBusinesses([])
     setActiveBusiness(null)
     setCurrentUserRole('admin')
     setCurrentUserPermissions(['full_access'])
     setIsOwner(false)
+    setIsWabaActive(false)
+    setBusinessLoadStatus(isOnline ? 'loading' : 'error')
+    setBusinessLoadError(
+      isOnline
+        ? null
+        : 'Perangkat sedang offline dan belum ada sesi akun tersimpan. Sambungkan internet untuk masuk.'
+    )
     setBizLoading(false)
-
-    const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true
 
     if (isOnline) {
       clearCachedUserData()
+      void clearServiceWorkerPageCaches()
       if (typeof window !== 'undefined') {
         const currentPath = window.location.pathname
         const isPublicRoute =
@@ -305,7 +396,8 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
           currentPath.startsWith('/register') ||
           currentPath.startsWith('/forgot-password') ||
           currentPath.startsWith('/reset-password') ||
-          currentPath.startsWith('/auth')
+          currentPath.startsWith('/auth') ||
+          currentPath.startsWith('/offline')
         if (!isPublicRoute) {
           window.location.href = `/login?next=${encodeURIComponent(currentPath)}`
         }
@@ -313,36 +405,115 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
     }
   }, [clearCachedUserData])
 
+  // Network online/offline listeners + auto-revalidate upon reconnection
   useEffect(() => {
-    // Eager instant session fetch on mount
+    if (typeof window === 'undefined') return
+    const handleOnline = () => {
+      setIsOffline(false)
+      if (businessLoadStatusRef.current === 'cached' || businessLoadStatusRef.current === 'error') {
+        supabase.auth.getSession().then(({ data: { session } }) => {
+          if (session?.user?.id) {
+            void loadProfileAndBusinesses(session.user.id, true)
+          }
+        }).catch(() => {})
+      }
+    }
+    const handleOffline = () => setIsOffline(true)
+
+    window.addEventListener('online', handleOnline)
+    window.addEventListener('offline', handleOffline)
+    return () => {
+      window.removeEventListener('online', handleOnline)
+      window.removeEventListener('offline', handleOffline)
+    }
+  }, [supabase, loadProfileAndBusinesses])
+
+  // Cross-tab Non-Interference listener: sync when another tab logs out or switches accounts
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const handleStorageChange = (e: StorageEvent) => {
+      if (e.key !== 'su_last_logged_in_user_id') return
+      const currentUid = userProfileRef.current?.id || loadedUserIdRef.current
+      if (!e.newValue && currentUid) {
+        // Another tab logged out
+        handleUnauthenticatedSession('EXPLICIT_LOGOUT')
+      } else if (e.newValue && currentUid && e.newValue !== currentUid) {
+        // Another tab logged in as a different user — reload cleanly to prevent cross-user state leak
+        window.location.reload()
+      }
+    }
+    window.addEventListener('storage', handleStorageChange)
+    return () => window.removeEventListener('storage', handleStorageChange)
+  }, [handleUnauthenticatedSession])
+
+  useEffect(() => {
+    let idleCancel: (() => void) | null = null
+
+    const scheduleWarmOrImmediateLoad = (userId: string) => {
+      if (idleCancel) return
+      const cachedUid = typeof window !== 'undefined' ? localStorage.getItem('su_last_logged_in_user_id') : null
+      const hasValidWarmCache =
+        businessesRef.current.length > 0 &&
+        Boolean(userProfileRef.current) &&
+        cachedUid === userId
+
+      if (hasValidWarmCache && typeof window !== 'undefined') {
+        // Warm Connection Acceleration: yield initial network & CPU bandwidth to the active page
+        // (POS / Dashboard / Orders) and revalidate profile quietly when idle.
+        if ('requestIdleCallback' in window) {
+          const handle = (window as any).requestIdleCallback(
+            () => {
+              idleCancel = null
+              void loadProfileAndBusinesses(userId, false)
+            },
+            { timeout: 1200 }
+          )
+          idleCancel = () => {
+            if ('cancelIdleCallback' in window) {
+              (window as any).cancelIdleCallback(handle)
+            }
+          }
+        } else {
+          const timer = setTimeout(() => {
+            idleCancel = null
+            void loadProfileAndBusinesses(userId, false)
+          }, 250)
+          idleCancel = () => clearTimeout(timer)
+        }
+      } else {
+        // Cold start or switched user: load immediately at 0ms
+        void loadProfileAndBusinesses(userId, false)
+      }
+    }
+
+    // Eager instant session check on mount
     supabase.auth.getSession().then(({ data: { session } }) => {
-      if (session?.user?.id && !loadedUserIdRef.current) {
-        loadProfileAndBusinesses(session.user.id, false)
+      if (session?.user?.id && !loadedUserIdRef.current && !inFlightUserIdRef.current) {
+        scheduleWarmOrImmediateLoad(session.user.id)
+      }
+    }).catch(() => {
+      if (businessesRef.current.length === 0) {
+        setBusinessLoadStatus('error')
+        setBusinessLoadError('Gagal memeriksa sesi masuk. Periksa koneksi internet Anda.')
+        setBizLoading(false)
       }
     })
 
-    // Safety timeout (3.5 seconds): Release loading state gracefully without kicking user out
-    const safetyTimeoutId = setTimeout(async () => {
-      if (loadedUserIdRef.current) return
-      try {
-        const { data: { session } } = await supabase.auth.getSession()
-        if (session?.user?.id) {
-          loadProfileAndBusinesses(session.user.id, true)
-        } else {
-          setBizLoading(false)
-        }
-      } catch (e) {
-        setBizLoading(false)
-      }
-    }, 3500)
+    // Cold-start safety timeout (12s): NEVER cancels an in-flight request and NEVER triggers BusinessOnboarding
+    const safetyTimeoutId = setTimeout(() => {
+      if (loadedUserIdRef.current || businessesRef.current.length > 0) return
+      setBusinessLoadStatus('error')
+      setBusinessLoadError('Koneksi ke server membutuhkan waktu terlalu lama. Silakan coba muat ulang.')
+      setBizLoading(false)
+    }, 12000)
 
     const handleBusinessUpdated = () => {
       if (loadedUserIdRef.current) {
-        loadProfileAndBusinesses(loadedUserIdRef.current, true)
+        void loadProfileAndBusinesses(loadedUserIdRef.current, true)
       } else {
         supabase.auth.getUser().then(({ data: { user } }) => {
-          if (user?.id) loadProfileAndBusinesses(user.id, true)
-        })
+          if (user?.id) void loadProfileAndBusinesses(user.id, true)
+        }).catch(() => {})
       }
     }
 
@@ -352,41 +523,97 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       async (event, session) => {
-        clearTimeout(safetyTimeoutId)
         if (session?.user?.id) {
-          const force = event === 'SIGNED_IN' || event === 'USER_UPDATED' || session.user.id !== loadedUserIdRef.current
-          loadProfileAndBusinesses(session.user.id, force)
+          clearTimeout(safetyTimeoutId)
+          if (event === 'TOKEN_REFRESHED') {
+            // Avoid redundant DB queries on routine background JWT refresh
+            if (!loadedUserIdRef.current && !inFlightUserIdRef.current) {
+              void loadProfileAndBusinesses(session.user.id, false)
+            }
+            return
+          }
+          const isDifferentUser =
+            Boolean(loadedUserIdRef.current && loadedUserIdRef.current !== session.user.id)
+          const force =
+            event === 'USER_UPDATED' ||
+            isDifferentUser ||
+            (event === 'SIGNED_IN' && loadedUserIdRef.current !== null)
+
+          if (event === 'INITIAL_SESSION' && !force) {
+            if (!loadedUserIdRef.current && !inFlightUserIdRef.current) {
+              scheduleWarmOrImmediateLoad(session.user.id)
+            }
+          } else {
+            void loadProfileAndBusinesses(session.user.id, force)
+          }
         } else if (event === 'SIGNED_OUT') {
+          clearTimeout(safetyTimeoutId)
           if (isLoggingOutRef.current) {
             handleUnauthenticatedSession('EXPLICIT_LOGOUT')
+          } else if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            handleUnauthenticatedSession('SIGNED_OUT')
           } else {
-            // Verify if user is truly unauthenticated or if it was a transient auth error
+            // Verify if user is truly unauthenticated/revoked or if it was a transient network hiccup
             try {
-              const { data: { user } } = await supabase.auth.getUser()
+              const { data: { user }, error } = await supabase.auth.getUser()
               if (user?.id) {
-                loadProfileAndBusinesses(user.id, false)
+                void loadProfileAndBusinesses(user.id, false)
+              } else if (isInvalidTokenError(error) || !error) {
+                handleUnauthenticatedSession('REVOKED_TOKEN')
               } else {
-                handleUnauthenticatedSession('SIGNED_OUT')
+                // Transient timeout/5xx: keep cached state if available
+                if (businessesRef.current.length > 0) {
+                  setBusinessLoadStatus('cached')
+                } else {
+                  setBusinessLoadStatus('error')
+                  setBusinessLoadError('Gagal memverifikasi sesi karena gangguan jaringan.')
+                }
+                setBizLoading(false)
               }
             } catch {
+              if (businessesRef.current.length === 0) {
+                setBusinessLoadStatus('error')
+                setBusinessLoadError('Gagal memverifikasi sesi karena gangguan jaringan.')
+              }
               setBizLoading(false)
             }
           }
         } else if (event === 'INITIAL_SESSION' && !session) {
+          clearTimeout(safetyTimeoutId)
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            if (businessesRef.current.length > 0 && userProfileRef.current) {
+              setBusinessLoadStatus('cached')
+              setBizLoading(false)
+            } else {
+              handleUnauthenticatedSession('INITIAL_SESSION')
+            }
+            return
+          }
           try {
-            const { data: { user } } = await supabase.auth.getUser()
+            const { data: { user }, error } = await supabase.auth.getUser()
             if (user?.id) {
-              loadProfileAndBusinesses(user.id, true)
+              void loadProfileAndBusinesses(user.id, true)
+            } else if (isInvalidTokenError(error)) {
+              handleUnauthenticatedSession('REVOKED_TOKEN')
             } else {
               const lastUserId = typeof window !== 'undefined' ? localStorage.getItem('su_last_logged_in_user_id') : null
               const cachedProfile = typeof window !== 'undefined' ? localStorage.getItem('su_cached_user_profile') : null
-              if (!lastUserId && !cachedProfile && !userProfile) {
+              if (!lastUserId && !cachedProfile && !userProfileRef.current) {
                 handleUnauthenticatedSession('INITIAL_SESSION')
+              } else if (businessesRef.current.length > 0) {
+                setBusinessLoadStatus('cached')
+                setBizLoading(false)
               } else {
+                setBusinessLoadStatus('error')
+                setBusinessLoadError('Sesi belum dapat diverifikasi. Silakan muat ulang atau masuk kembali.')
                 setBizLoading(false)
               }
             }
           } catch {
+            if (businessesRef.current.length === 0) {
+              setBusinessLoadStatus('error')
+              setBusinessLoadError('Gagal memeriksa sesi karena koneksi lambat.')
+            }
             setBizLoading(false)
           }
         }
@@ -395,15 +622,20 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       clearTimeout(safetyTimeoutId)
+      if (idleCancel) idleCancel()
       if (typeof window !== 'undefined') {
         window.removeEventListener('shapeup:business_updated', handleBusinessUpdated)
       }
       subscription.unsubscribe()
     }
-  }, [supabase, loadProfileAndBusinesses, handleUnauthenticatedSession, userProfile])
-
+  }, [supabase, loadProfileAndBusinesses, handleUnauthenticatedSession])
 
   const handleSwitchBusiness = async (bizId: string) => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      alert('Ganti unit bisnis memerlukan koneksi internet. Silakan sambungkan kembali jaringan Anda terlebih dahulu.')
+      return
+    }
+
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) return
 
@@ -425,12 +657,20 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
     }
 
     if (error) {
-      alert("Gagal mengaktifkan bisnis: " + error.message)
+      alert('Gagal mengaktifkan bisnis: ' + error.message)
     } else {
       const keysToRemove: string[] = []
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i)
-        if (key && (key.startsWith('su_dash_orders_') || key.startsWith('su_dash_metrics_') || key.startsWith('su_dash_ts_') || key.startsWith('su_pos_') || key.startsWith('cache_suppliers_'))) {
+        if (
+          key &&
+          (key.startsWith('su_dash_orders_') ||
+            key.startsWith('su_dash_metrics_') ||
+            key.startsWith('su_dash_ts_') ||
+            key.startsWith('su_pos_') ||
+            key.startsWith('cache_suppliers_') ||
+            key === 'su_cached_waba_active')
+        ) {
           keysToRemove.push(key)
         }
       }
@@ -448,7 +688,7 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
           sessKeysToRemove.forEach(k => sessionStorage.removeItem(k))
         } catch {}
       }
-      
+
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('shapeup:business_updated'))
       }
@@ -464,31 +704,26 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
     try {
       if (typeof window !== 'undefined') {
         sessionStorage.clear()
-        if (window.localStorage) {
-          const keysToRemove: string[] = []
-          for (let i = 0; i < localStorage.length; i++) {
-            const key = localStorage.key(i)
-            if (
-              key &&
-              !isPreservedDeviceLocalKey(key) &&
-              (key.startsWith('su_') || key.startsWith('cache_') || key.startsWith('shapeup_') || key.startsWith('sb-'))
-            ) {
-              keysToRemove.push(key)
-            }
-          }
-          keysToRemove.forEach(k => localStorage.removeItem(k))
-        }
+        clearUserScopedLocalStorage({ includeAuthTokens: true })
+        void clearServiceWorkerPageCaches()
       }
     } catch (e) {
       console.error('[UserContext] LocalStorage clear error:', e)
     }
 
     loadedUserIdRef.current = null
+    inFlightUserIdRef.current = null
+    businessesRef.current = []
+    userProfileRef.current = null
     setUserProfile(null)
     setBusinesses([])
     setActiveBusiness(null)
     setCurrentUserRole('admin')
     setCurrentUserPermissions(['full_access'])
+    setIsOwner(false)
+    setIsWabaActive(false)
+    setBusinessLoadStatus('loading')
+    setBusinessLoadError(null)
     setBizLoading(false)
 
     const forceRedirectTimer = setTimeout(() => {
@@ -517,17 +752,56 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
     isOwner,
     isWabaActive,
     bizLoading,
+    businessLoadStatus,
+    businessLoadError,
     isLoggingOut,
     isOffline,
     refreshProfile: async (forceRefresh = true) => {
-      const uid = loadedUserIdRef.current || (await supabase.auth.getUser()).data.user?.id
-      if (uid) {
-        await loadProfileAndBusinesses(uid, forceRefresh)
+      try {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          if (businessesRef.current.length === 0) {
+            setBusinessLoadStatus('error')
+            setBusinessLoadError('Perangkat masih offline. Sambungkan internet lalu coba muat ulang.')
+          }
+          return
+        }
+        const sessionUid = (await supabase.auth.getSession().catch(() => ({ data: { session: null } }))).data.session?.user?.id
+        const uid =
+          loadedUserIdRef.current ||
+          userProfileRef.current?.id ||
+          sessionUid ||
+          (await supabase.auth.getUser().catch(() => ({ data: { user: null } }))).data.user?.id
+        if (uid) {
+          await loadProfileAndBusinesses(uid, forceRefresh)
+        } else if (businessesRef.current.length === 0) {
+          setBusinessLoadStatus('error')
+          setBusinessLoadError('Sesi belum ditemukan atau jaringan masih bermasalah. Silakan coba lagi atau masuk kembali.')
+        }
+      } catch (err: any) {
+        if (businessesRef.current.length === 0) {
+          setBusinessLoadStatus('error')
+          setBusinessLoadError(err?.message || 'Gagal memuat ulang profil. Silakan coba lagi.')
+        }
       }
     },
     handleLogout,
     handleSwitchBusiness,
-  }), [userProfile, activeBusiness, businesses, currentUserRole, currentUserPermissions, isOwner, isWabaActive, bizLoading, isLoggingOut, isOffline, loadProfileAndBusinesses, supabase])
+  }), [
+    userProfile,
+    activeBusiness,
+    businesses,
+    currentUserRole,
+    currentUserPermissions,
+    isOwner,
+    isWabaActive,
+    bizLoading,
+    businessLoadStatus,
+    businessLoadError,
+    isLoggingOut,
+    isOffline,
+    loadProfileAndBusinesses,
+    supabase,
+  ])
 
   return <UserContext.Provider value={value}>{children}</UserContext.Provider>
 }
