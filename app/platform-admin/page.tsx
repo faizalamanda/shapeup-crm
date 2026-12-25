@@ -426,10 +426,10 @@ export default function PlatformAdminDashboard() {
           </p>
           <div className="pt-2">
             <Link
-              href="/dashboard"
+              href="/onboarding"
               className="inline-block rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-bold text-white transition hover:bg-slate-800"
             >
-              Kembali ke Dashboard Toko
+              Kembali ke Beranda
             </Link>
           </div>
         </div>

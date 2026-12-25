@@ -107,13 +107,8 @@ export function canAccessPath(href: string, context: AccessContext): boolean {
     return permissions.includes('view_financials_no_salary')
   }
 
-  // 8. Overview / Dashboard (Tetap dibuka untuk semua role)
-  if (href === '/dashboard') {
-    return true
-  }
-
-  // 8b. Reports Analytics Module (Owner/Admin or staff with view_reports)
-  if (href.startsWith('/reports')) {
+  // 8. Overview (/dashboard) & Reports Analytics Module (Owner/Admin or staff with view_reports)
+  if (href === '/dashboard' || href.startsWith('/dashboard/') || href.startsWith('/reports')) {
     return permissions.includes('view_reports')
   }
 

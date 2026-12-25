@@ -2591,7 +2591,7 @@ export default function POSWorkspace({
             </button>
           ) : (
             <Link
-              href="/dashboard"
+              href="/onboarding"
               className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-xl text-xs font-semibold flex items-center gap-1 transition shrink-0"
             >
               <span>←</span> <span className="hidden sm:inline">CRM</span>

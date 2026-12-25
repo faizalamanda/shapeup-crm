@@ -96,11 +96,11 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
         const saved = localStorage.getItem('su_cached_perms')
         if (saved) {
           const parsed = JSON.parse(saved)
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed
+          if (Array.isArray(parsed)) return parsed
         }
       } catch {}
     }
-    return ['full_access']
+    return []
   })
 
   const [isOwner, setIsOwner] = useState<boolean>(() => {

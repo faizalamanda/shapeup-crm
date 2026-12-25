@@ -77,7 +77,7 @@ export default function Home() {
           <div className="flex items-center gap-3">
             {isLoggedIn === true ? (
               <Link
-                href="/dashboard"
+                href="/onboarding"
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold text-sm tracking-wide shadow-lg shadow-blue-600/30 hover:shadow-blue-600/50 hover:-translate-y-0.5 transition-all"
               >
                 <span>Buka Dashboard</span>
@@ -130,7 +130,7 @@ export default function Home() {
           {/* Hero CTAs */}
           <div className="flex flex-col sm:flex-row items-center justify-center gap-4 mb-16">
             <Link
-              href={isLoggedIn ? "/dashboard" : "/register"}
+              href={isLoggedIn ? "/onboarding" : "/register"}
               className="w-full sm:w-auto px-8 py-4 rounded-2xl bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-500 hover:to-indigo-500 text-white font-extrabold text-base tracking-wide shadow-xl shadow-blue-600/35 hover:shadow-blue-600/50 hover:-translate-y-1 transition-all flex items-center justify-center gap-3"
             >
               <span>{isLoggedIn ? "Masuk ke Dashboard Bisnis" : "Mulai Kelola Pelanggan Sekarang"}</span>
@@ -624,7 +624,7 @@ export default function Home() {
               </p>
               <div className="pt-2">
                 <Link
-                  href={isLoggedIn ? "/dashboard" : "/register"}
+                  href={isLoggedIn ? "/onboarding" : "/register"}
                   className="inline-block w-full py-3 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-extrabold text-sm tracking-wide shadow-lg shadow-amber-500/20"
                 >
                   Capai Omset Retensi Ini Sekarang
@@ -698,7 +698,7 @@ export default function Home() {
                 Bergabunglah dengan bisnis yang sudah beralih ke analisis data retensi pelanggan yang terukur dan otomatis.
               </p>
               <Link
-                href={isLoggedIn ? "/dashboard" : "/register"}
+                href={isLoggedIn ? "/onboarding" : "/register"}
                 className="inline-flex items-center gap-3 px-8 py-4 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-base tracking-wide shadow-xl shadow-amber-400/30 hover:scale-105 transition-all"
               >
                 <span>{isLoggedIn ? "Masuk ke Dashboard" : "Coba ShapeUp CRM Sekarang"}</span>

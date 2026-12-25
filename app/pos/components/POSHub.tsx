@@ -592,9 +592,9 @@ export default function POSHub({
           {/* Left: CRM Return & Store Brand */}
           <div className="flex items-center gap-3">
             <Link
-              href="/dashboard"
+              href="/onboarding"
               className="px-3 py-1.5 bg-slate-800/90 hover:bg-slate-700 text-slate-300 hover:text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition border border-slate-700/60"
-              title="Kembali ke Dashboard CRM ShapeUp"
+              title="Kembali ke Beranda ShapeUp CRM"
             >
               <span>←</span>
               <span className="hidden sm:inline">CRM</span>

@@ -15,7 +15,7 @@
  *    an inline interactive HTML fallback with working buttons.
  */
 
-const CACHE_VERSION = 'v1'
+const CACHE_VERSION = 'v2'
 const STATIC_CACHE = `shapeup-static-${CACHE_VERSION}`
 const PAGE_CACHE = `shapeup-pages-${CACHE_VERSION}`
 const RSC_CACHE = `shapeup-pages-rsc-${CACHE_VERSION}`

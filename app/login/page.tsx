@@ -100,8 +100,7 @@ function LoginForm() {
       if (nextParam && nextParam.startsWith('/')) {
         window.location.href = nextParam
       } else {
-        const isDismissed = localStorage.getItem('shapeup_onboarding_dismissed') === 'true'
-        window.location.href = isDismissed ? '/dashboard' : '/onboarding'
+        window.location.href = '/onboarding'
       }
     } catch (err: any) {
       console.error('[Login] Login error:', err)

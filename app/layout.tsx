@@ -22,7 +22,23 @@ type MenuItem = {
   name: string
   href: string
   icon: React.ReactNode
+  group: number
   children?: { name: string; href: string }[]
+}
+
+function getActiveChildHref(children: { name: string; href: string }[] | undefined, pathname: string): string | null {
+  if (!children || children.length === 0) return null
+  let bestMatch: string | null = null
+  for (const child of children) {
+    const isExact = pathname === child.href
+    const isPrefix = child.href !== '/' && pathname.startsWith(`${child.href}/`)
+    if (isExact || isPrefix) {
+      if (!bestMatch || child.href.length > bestMatch.length) {
+        bestMatch = child.href
+      }
+    }
+  }
+  return bestMatch
 }
 
 const Icons = {
@@ -158,11 +174,12 @@ const Icons = {
 }
 
 const menuItems: MenuItem[] = [
-  { name: 'Onboarding',   href: '/onboarding',        icon: Icons.onboarding },
-  { name: 'Overview',     href: '/dashboard',         icon: Icons.overview },
+  // Group 1 — Beranda & Laporan
+  { name: 'Onboarding', href: '/onboarding', icon: Icons.onboarding, group: 1 },
   {
-    name: 'Reports',      href: '/reports/revenue',   icon: Icons.reports,
+    name: 'Report', href: '/dashboard', icon: Icons.reports, group: 1,
     children: [
+      { name: 'Overview',            href: '/dashboard' },
       { name: 'Profit Dashboard',    href: '/reports/profit' },
       { name: 'Cash Flow Dashboard', href: '/reports/cash-flow' },
       { name: 'Revenue',             href: '/reports/revenue' },
@@ -175,16 +192,10 @@ const menuItems: MenuItem[] = [
       { name: 'Laporan Arus Kas',    href: '/accounting/cash-flow' },
     ],
   },
-  { name: 'Pipeline',     href: '/pipeline',          icon: Icons.pipeline },
+
+  // Group 2 — Operasional Inti
   {
-    name: 'Inbox / Chat', href: '/inbox', icon: Icons.inbox,
-    children: [
-      { name: 'WABA Official',  href: '/inbox' },
-      { name: 'kirim.dev',      href: '/inbox/kirimdev' },
-    ],
-  },
-  {
-    name: 'Pemasukan',    href: '/orders',            icon: Icons.pemasukan,
+    name: 'Penjualan', href: '/orders', icon: Icons.pemasukan, group: 2,
     children: [
       { name: 'Orders',   href: '/orders' },
       { name: 'Invoices', href: '/orders/invoices' },
@@ -192,42 +203,55 @@ const menuItems: MenuItem[] = [
     ],
   },
   {
-    name: 'Customers', href: '/customers', icon: Icons.customers,
+    name: 'Produk', href: '/products', icon: Icons.products, group: 2,
     children: [
-      { name: 'Customer List',      href: '/customers' },
-      { name: 'Returning Cohort',   href: '/customers/cohorts/returning' },
-      { name: 'Product Retention',  href: '/customers/product-retention' },
-      { name: '⭐ Loyalty Program',  href: '/customers/loyalty' },
-    ],
-  },
-  { name: 'Kontak (Beta)', href: '/contacts', icon: Icons.contacts },
-  {
-    name: 'Products', href: '/products', icon: Icons.products,
-    children: [
-      { name: 'Daftar Produk', href: '/products' },
-      { name: 'Pembelian',     href: '/purchases' },
-      { name: 'Stock Opname',  href: '/stock-opname' },
-      { name: 'Retur & RMA',   href: '/products/rma' },
+      { name: 'Daftar Produk',            href: '/products' },
+      { name: 'Pembelian',                href: '/purchases' },
+      { name: 'Stock Opname',             href: '/stock-opname' },
+      { name: 'Retur & RMA',              href: '/products/rma' },
       { name: 'Laporan Stok (Inventory)', href: '/inventory/reports' },
     ],
   },
   {
-    name: 'Pengeluaran', href: '/expenses', icon: Icons.expenses,
+    name: 'Biaya (Pengeluaran)', href: '/expenses', icon: Icons.expenses, group: 2,
     children: [
-      { name: 'Daftar Pengeluaran', href: '/expenses' },
+      { name: 'Daftar Pengeluaran',  href: '/expenses' },
       { name: 'Pemasok (Suppliers)', href: '/suppliers' },
     ],
   },
+
+  // Group 3 — Relasi, Keuangan & HR
+  { name: 'Kontak (Beta)', href: '/contacts', icon: Icons.contacts, group: 3 },
   {
-    name: 'Akuntansi', href: '/accounting/transactions', icon: Icons.accounting,
+    name: 'Customer', href: '/customers', icon: Icons.customers, group: 3,
     children: [
-      { name: 'Pembayaran & Kas', href: '/accounting/payments' },
-      { name: 'Pajak & Setoran', href: '/accounting/taxes' },
-      { name: 'Transaksi & Jurnal', href: '/accounting/transactions' },
-      { name: 'Bagan Akun (COA)', href: '/accounting/coa' },
+      { name: 'Customer List',     href: '/customers' },
+      { name: 'Returning Cohort',  href: '/customers/cohorts/returning' },
+      { name: 'Product Retention', href: '/customers/product-retention' },
+      { name: '⭐ Loyalty Program', href: '/customers/loyalty' },
     ],
   },
-  { name: 'Marketing',    href: '/marketing',         icon: Icons.marketing },
+  {
+    name: 'Akuntansi', href: '/accounting/transactions', icon: Icons.accounting, group: 3,
+    children: [
+      { name: 'Pembayaran & Kas',   href: '/accounting/payments' },
+      { name: 'Pajak & Setoran',    href: '/accounting/taxes' },
+      { name: 'Transaksi & Jurnal', href: '/accounting/transactions' },
+      { name: 'Bagan Akun (COA)',   href: '/accounting/coa' },
+    ],
+  },
+  { name: 'Karyawan & Gaji', href: '/employees', icon: Icons.employees, group: 3 },
+
+  // Group 4 — Growth & Komunikasi
+  { name: 'Marketing', href: '/marketing', icon: Icons.marketing, group: 4 },
+  { name: 'Pipeline',  href: '/pipeline',  icon: Icons.pipeline,  group: 4 },
+  {
+    name: 'Inbox / Chat', href: '/inbox', icon: Icons.inbox, group: 4,
+    children: [
+      { name: 'WABA Official', href: '/inbox' },
+      { name: 'kirim.dev',     href: '/inbox/kirimdev' },
+    ],
+  },
 ]
 
 import { AppUserProvider, useUserContext } from '@/components/UserContext'
@@ -295,6 +319,13 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
   const [isDropdownOpen, setIsDropdownOpen] = useState(false)
   const [retryingBizLoad, setRetryingBizLoad] = useState(false)
 
+  const canAccessOverviewRef = useRef(false)
+  canAccessOverviewRef.current = canAccessPath('/dashboard', {
+    role: currentUserRole,
+    permissions: currentUserPermissions,
+    isWabaActive,
+  })
+
   // Enable native mobile back button navigation to onboarding hub and parent routes
   useMobileBackToHome()
 
@@ -324,7 +355,9 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
           if (worker) {
             worker.postMessage({
               type: 'PREWARM_ROUTES',
-              routes: ['/onboarding', '/pos', '/dashboard'],
+              routes: canAccessOverviewRef.current
+                ? ['/onboarding', '/pos', '/dashboard']
+                : ['/onboarding', '/pos'],
             })
           }
         })
@@ -376,10 +409,8 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
     const updated: Record<string, boolean> = {}
     menuItems.forEach(item => {
       if (item.children) {
-        const hasActiveChild = item.children.some(child => 
-          pathname === child.href || (child.href !== '/' && pathname.startsWith(child.href))
-        )
-        if (hasActiveChild || pathname === item.href || (item.href !== '/dashboard' && item.href !== '#' && pathname.startsWith(item.href))) {
+        const activeChildHref = getActiveChildHref(item.children, pathname)
+        if (activeChildHref) {
           updated[item.name] = true
         }
       }
@@ -398,7 +429,7 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
 
   // Dynamic menu filtering based on permissions using centralized canAccessPath
   const allowedMenuItems = useMemo(() => {
-    let fullList = menuItems.map(item => {
+    const fullList = menuItems.map(item => {
       if (item.children) {
         const validChildren = item.children.filter(child =>
           canAccessPath(child.href, {
@@ -411,11 +442,6 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
       }
       return item
     })
-    
-    // Insert HR item right after Akuntansi
-    const akuntansiIdx = fullList.findIndex(m => m.name === 'Akuntansi')
-    const insertIdx = akuntansiIdx !== -1 ? akuntansiIdx + 1 : fullList.length
-    fullList.splice(insertIdx, 0, { name: 'Karyawan & Gaji', href: '/employees', icon: Icons.employees })
 
     return fullList.filter(item => {
       if (item.children) {
@@ -640,7 +666,7 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
           {/* Logo */}
           <div style={{ padding: '20px 16px 16px', borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <Link href={canAccessPath('/dashboard', { role: currentUserRole, permissions: currentUserPermissions, isWabaActive }) ? "/dashboard" : "/onboarding"} onClick={() => setIsMobileMenuOpen(false)} style={{ display: 'flex', alignItems: 'center', gap: '10px', textDecoration: 'none' }}>
+              <Link href="/onboarding" onClick={() => setIsMobileMenuOpen(false)} style={{ display: 'flex', alignItems: 'center', gap: '10px', textDecoration: 'none' }}>
                 {/* Logo mark */}
                 <div style={{
                   width: '32px', height: '32px',
@@ -829,15 +855,26 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
 
           {/* Nav */}
           <nav style={{ flex: 1, overflowY: 'auto', padding: '12px 8px' }}>
-            {allowedMenuItems.map((item) => {
-              const isChildActive = Boolean(item.children?.some(child => pathname === child.href))
-              const isActive = pathname === item.href || 
-                (item.href !== '/dashboard' && item.href !== '#' && pathname.startsWith(item.href)) ||
-                isChildActive
+            {allowedMenuItems.map((item, idx) => {
+              const showDivider = idx > 0 && allowedMenuItems[idx - 1].group !== item.group
+              const activeChildHref = getActiveChildHref(item.children, pathname)
+              const isActive = item.children && item.children.length > 0
+                ? Boolean(activeChildHref)
+                : pathname === item.href || (item.href !== '/' && item.href !== '#' && pathname.startsWith(`${item.href}/`))
               const showChildren = Boolean(item.children?.length && expandedMenus[item.name])
 
               return (
                 <div key={item.name} style={{ marginBottom: '2px' }}>
+                  {showDivider && (
+                    <div
+                      role="separator"
+                      style={{
+                        height: '1px',
+                        background: 'rgba(255,255,255,0.08)',
+                        margin: '10px 10px',
+                      }}
+                    />
+                  )}
                   <Link
                     href={item.href}
                     replace={pathname !== '/onboarding'}
@@ -911,7 +948,7 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
                   {showChildren && (
                     <div style={{ marginLeft: '28px', paddingLeft: '12px', borderLeft: '1px solid rgba(255,255,255,0.07)', marginTop: '2px', marginBottom: '4px' }}>
                       {item.children?.map(child => {
-                        const childActive = pathname === child.href
+                        const childActive = activeChildHref === child.href
                         return (
                           <Link
                             key={child.href}
