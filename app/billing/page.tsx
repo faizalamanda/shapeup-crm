@@ -152,23 +152,38 @@ export default function BillingPaymentPage() {
     return Math.round((Number(selectedPlan.price_monthly) || 0) * months)
   }, [selectedPlan, months])
 
-  const whatsappUrl = useMemo(() => {
-    const rawWa = (process.env.NEXT_PUBLIC_BILLING_WHATSAPP || '').replace(/\D/g, '')
+  const [copiedEmail, setCopiedEmail] = useState(false)
+
+  const billingEmail = (process.env.NEXT_PUBLIC_BILLING_EMAIL || 'alamandatoko@gmail.com').trim()
+
+  const billingMailtoUrl = useMemo(() => {
     const planLabel = selectedPlan ? selectedPlan.name : (evaluated?.planName || 'Langganan')
-    const msg = [
-      `Halo Tim ShapeUp CRM, saya ingin melakukan pembayaran / perpanjangan langganan:`,
-      `• Akun: ${userProfile?.full_name || '-'} (${userProfile?.email || '-'})`,
-      `• Paket dipilih: ${planLabel}`,
-      `• Durasi: ${months} bulan`,
-      `• Total: ${formatIDR(totalAmount)}`,
-      activeBusiness?.name ? `• Bisnis: ${activeBusiness.name}` : null,
+    const subject = `Konfirmasi Pembayaran Langganan ShapeUp CRM - ${planLabel}`
+    const body = [
+      `Halo Tim Billing ShapeUp CRM,`,
+      ``,
+      `Saya ingin melakukan konfirmasi pembayaran / perpanjangan langganan:`,
+      `- Akun: ${userProfile?.full_name || '-'} (${userProfile?.email || '-'})`,
+      `- Paket dipilih: ${planLabel}`,
+      `- Durasi: ${months} bulan (${months * 30} hari)`,
+      `- Total: ${formatIDR(totalAmount)}`,
+      activeBusiness?.name ? `- Bisnis: ${activeBusiness.name}` : null,
+      ``,
+      `Mohon informasi rekening / invoice untuk proses aktivasi. Terima kasih.`,
     ]
-      .filter(Boolean)
+      .filter((line): line is string => line !== null)
       .join('\n')
-    return rawWa
-      ? `https://wa.me/${rawWa}?text=${encodeURIComponent(msg)}`
-      : `https://wa.me/?text=${encodeURIComponent(msg)}`
-  }, [selectedPlan, evaluated?.planName, userProfile, months, totalAmount, activeBusiness?.name])
+    return `mailto:${billingEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
+  }, [billingEmail, selectedPlan, evaluated?.planName, userProfile, months, totalAmount, activeBusiness?.name])
+
+  const handleCopyEmail = () => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText(billingEmail).then(() => {
+        setCopiedEmail(true)
+        setTimeout(() => setCopiedEmail(false), 2500)
+      }).catch(() => {})
+    }
+  }
 
   const statusMeta = STATUS_META[evaluated?.effectiveStatus || 'trial'] || STATUS_META.trial
 
@@ -468,19 +483,28 @@ export default function BillingPaymentPage() {
 
                   <div className="rounded-xl border border-blue-100 bg-blue-50/70 p-4 space-y-3">
                     <div className="text-xs font-bold text-blue-950">
-                      Aktivasi Pembayaran Manual / Transfer Bank
+                      Konfirmasi Pembayaran via Email
                     </div>
                     <p className="text-[11px] text-blue-900/90 leading-relaxed">
-                      Klik tombol di bawah untuk mengirim detail paket ke tim Billing ShapeUp CRM dan mendapatkan nomor rekening / invoice resmi. Setelah dikonfirmasi, tekan <b>&quot;Cek Status Terbaru&quot;</b> di atas.
+                      Kirim konfirmasi paket atau bukti pembayaran ke email billing kami di{' '}
+                      <b className="font-extrabold text-blue-950">{billingEmail}</b>. Setelah dikonfirmasi tim kami, tekan{' '}
+                      <b>&quot;Cek Status Terbaru&quot;</b> di atas.
                     </p>
-                    <a
-                      href={whatsappUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-xs font-extrabold text-white shadow-sm hover:bg-emerald-700 transition"
-                    >
-                      <span>💬 Konfirmasi & Bayar Paket {selectedPlan.name}</span>
-                    </a>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <a
+                        href={billingMailtoUrl}
+                        className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-xs font-extrabold text-white shadow-sm hover:bg-blue-700 transition"
+                      >
+                        <span>✉️ Kirim Email Konfirmasi ({selectedPlan.name})</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={handleCopyEmail}
+                        className="rounded-xl border border-blue-200 bg-white px-3.5 py-2.5 text-xs font-bold text-blue-800 hover:bg-blue-50 transition cursor-pointer shrink-0"
+                      >
+                        {copiedEmail ? '✓ Tersalin' : 'Salin Email'}
+                      </button>
+                    </div>
                   </div>
                 </div>
               </section>
