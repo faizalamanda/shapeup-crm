@@ -129,6 +129,13 @@ export async function POST(req: Request) {
       console.error("COA Seeding warning:", e)
     }
 
+    try {
+      const { ensureOwnerTrialSubscription } = await import('@/lib/subscriptionHelper')
+      await ensureOwnerTrialSubscription(user.id, supabaseAdmin)
+    } catch (e) {
+      console.warn("Subscription trial init warning:", e)
+    }
+
     invalidateProfileCache(user.id)
 
     return NextResponse.json({ success: true, business: biz })

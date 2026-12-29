@@ -63,7 +63,8 @@ export function canAccessPath(href: string, context: AccessContext): boolean {
     href.startsWith('/register') ||
     href.startsWith('/forgot-password') ||
     href.startsWith('/reset-password') ||
-    href.startsWith('/offline')
+    href.startsWith('/offline') ||
+    href.startsWith('/billing')
   ) {
     return true
   }

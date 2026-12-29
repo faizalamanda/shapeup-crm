@@ -7,6 +7,7 @@ import { isPlatformSuperadmin } from '@/lib/platformAuth'
 import { UniversalExportModal } from '@/components/ui/UniversalExportModal'
 import type { ExportSheetConfig } from '@/lib/fileExporter'
 import Link from 'next/link'
+import { SubscriptionManagementTab } from './components/SubscriptionManagementTab'
 
 // Types
 interface PlatformSummary {
@@ -203,7 +204,8 @@ export default function PlatformAdminDashboard() {
   const { userProfile, bizLoading } = useUserContext()
 
   // Default tab: Register Customer Baru; Ringkasan & SaaS Analytics is lazy-loaded only on click
-  const [activeTab, setActiveTab] = useState<'registrations' | 'overview'>('registrations')
+  const [activeTab, setActiveTab] = useState<'registrations' | 'subscriptions' | 'overview'>('registrations')
+  const [subRefreshSignal, setSubRefreshSignal] = useState(0)
   const [timeframe, setTimeframe] = useState<'7' | '30' | '90' | 'all'>('30')
 
   // Overview (Ringkasan & SaaS Analytics) state
@@ -474,16 +476,18 @@ export default function PlatformAdminDashboard() {
             onClick={() => {
               if (activeTab === 'registrations') {
                 fetchRegistrations()
+              } else if (activeTab === 'subscriptions') {
+                setSubRefreshSignal((n) => n + 1)
               } else {
                 fetchMetrics(timeframe)
               }
             }}
-            disabled={activeTab === 'registrations' ? regLoading : loading}
+            disabled={activeTab === 'registrations' ? regLoading : activeTab === 'overview' ? loading : false}
             className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[var(--su-border)] bg-[var(--su-card)] px-3.5 py-2 text-xs font-bold text-[var(--su-text)] shadow-sm transition hover:border-[var(--su-accent)] disabled:opacity-60"
             title="Muat Ulang Data"
           >
-            <span className={`size-3.5 ${(activeTab === 'registrations' ? regLoading : loading) ? 'animate-spin' : ''}`}>🔄</span>
-            <span>{(activeTab === 'registrations' ? regLoading : loading) ? 'Memuat...' : 'Refresh'}</span>
+            <span className={`size-3.5 ${(activeTab === 'registrations' ? regLoading : activeTab === 'overview' ? loading : false) ? 'animate-spin' : ''}`}>🔄</span>
+            <span>{(activeTab === 'registrations' ? regLoading : activeTab === 'overview' ? loading : false) ? 'Memuat...' : 'Refresh'}</span>
           </button>
         </div>
       }
@@ -518,6 +522,19 @@ export default function PlatformAdminDashboard() {
 
             <button
               type="button"
+              onClick={() => setActiveTab('subscriptions')}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-bold transition-all ${
+                activeTab === 'subscriptions'
+                  ? 'bg-[#1C1C1A] text-white shadow-sm'
+                  : 'text-[var(--su-text-muted)] hover:text-[var(--su-text)]'
+              }`}
+            >
+              <span>💳</span>
+              <span>Paket & Langganan</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveTab('overview')}
               className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-bold transition-all ${
                 activeTab === 'overview'
@@ -533,7 +550,9 @@ export default function PlatformAdminDashboard() {
           <div className="text-[11px] font-medium text-[var(--su-text-muted)]">
             {activeTab === 'registrations'
               ? 'Memantau seluruh akun pendaftar, status aktivasi toko, dan aktivitas terakhir.'
-              : 'Metrik makro GMV, MAU, MRR, dan Power Tenants lintas platform.'}
+              : activeTab === 'subscriptions'
+                ? 'Kelola paket custom, status trial 30 hari, masa tenggang 7 hari, dan pencatatan pembayaran user.'
+                : 'Metrik makro GMV, MAU, MRR, dan Power Tenants lintas platform.'}
           </div>
         </div>
 
@@ -1410,6 +1429,11 @@ export default function PlatformAdminDashboard() {
           </div>
         </div>
           </div>
+        )}
+
+        {/* ── TAB 2: PAKET & LANGGANAN USER ────────────────────────────────── */}
+        {activeTab === 'subscriptions' && (
+          <SubscriptionManagementTab refreshSignal={subRefreshSignal} />
         )}
 
         {/* Universal Export Modal (Desktop + Android APK WebView + Mobile PWA) */}

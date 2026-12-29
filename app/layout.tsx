@@ -15,6 +15,10 @@ import {
   shouldShowBusinessLoadErrorScreen,
   shouldShowBusinessOnboarding,
 } from '@/lib/localCacheGuards'
+import {
+  shouldRedirectToBillingPayment,
+  shouldShowGracePeriodBanner,
+} from '@/lib/subscriptionHelper'
 
 const inter = Inter({ subsets: ['latin'] })
 
@@ -295,6 +299,8 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
     currentUserPermissions,
     isOwner,
     isWabaActive,
+    subscription,
+    subscriptionVerified,
     bizLoading,
     businessLoadStatus,
     businessLoadError,
@@ -313,7 +319,28 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
     "/forgot-password",
     "/reset-password",
     "/offline",
-  ].includes(pathname) || pathname.startsWith("/pos") || pathname === "/orders/pos"
+    "/billing",
+  ].includes(pathname) || pathname.startsWith("/billing/") || pathname.startsWith("/pos") || pathname === "/orders/pos"
+
+  const isSuperadmin = isPlatformSuperadmin(userProfile?.email)
+
+  const mustRedirectToPayment = shouldRedirectToBillingPayment({
+    pathname,
+    isOffline,
+    isLoggingOut,
+    bizLoading,
+    subscriptionVerified,
+    hasUserProfile: Boolean(userProfile),
+    isSuperadmin,
+    subscription,
+  })
+
+  useEffect(() => {
+    if (mustRedirectToPayment && typeof window !== 'undefined') {
+      window.location.replace('/billing')
+    }
+  }, [mustRedirectToPayment])
+
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
   const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>({})
   const [isDropdownOpen, setIsDropdownOpen] = useState(false)
@@ -490,6 +517,27 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
       </div>
     </div>
   )
+
+  if (mustRedirectToPayment) {
+    return (
+      <html lang="en" suppressHydrationWarning>
+        <PWAHead />
+        <body className={inter.className} style={{ background: '#0F172A', color: '#FFFFFF' }}>
+          <div className="min-h-screen flex flex-col items-center justify-center p-6 text-center">
+            <div className="w-14 h-14 bg-amber-500 rounded-2xl flex items-center justify-center text-slate-950 font-black text-2xl shadow-lg mb-5">
+              💳
+            </div>
+            <h2 className="text-lg font-extrabold text-white tracking-tight mb-2">
+              Masa Langganan Berakhir
+            </h2>
+            <p className="text-sm text-slate-300 max-w-sm">
+              Mengarahkan Anda ke halaman pembayaran untuk memperpanjang akses akun...
+            </p>
+          </div>
+        </body>
+      </html>
+    )
+  }
 
   if (noSidebar) {
     return (
@@ -1085,7 +1133,41 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
                 <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--su-text)', lineHeight: 1.3 }}>
                   {currentUserRole === 'admin' ? 'Owner / Admin' : 'Anggota Tim'}
                 </div>
-                <div style={{ fontSize: '9px', fontWeight: 600, color: 'var(--su-accent)', textTransform: 'uppercase', letterSpacing: '0.14em' }}>Premium</div>
+                {(subscription?.ownerUserId && userProfile?.id
+                  ? subscription.ownerUserId === userProfile.id
+                  : isOwner) ? (
+                  <Link
+                    href="/billing"
+                    style={{
+                      fontSize: '9px',
+                      fontWeight: 700,
+                      color: subscription?.isInGracePeriod ? '#D97706' : 'var(--su-accent)',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.12em',
+                      textDecoration: 'none',
+                    }}
+                  >
+                    {subscription?.hasRecord
+                      ? subscription.isInGracePeriod
+                        ? `${subscription.planName} • Tenggang ${subscription.graceDaysRemaining ?? 0}h`
+                        : subscription.effectiveStatus === 'trial' && subscription.daysRemaining !== null
+                          ? `${subscription.planName} • Trial ${subscription.daysRemaining}h`
+                          : subscription.planName
+                      : 'Trial 30 Hari'}
+                  </Link>
+                ) : (
+                  <div
+                    style={{
+                      fontSize: '9px',
+                      fontWeight: 700,
+                      color: subscription?.isInGracePeriod ? '#D97706' : 'var(--su-accent)',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.12em',
+                    }}
+                  >
+                    {subscription?.hasRecord ? subscription.planName : 'Aktif'}
+                  </div>
+                )}
               </div>
               <div style={{
                 width: '32px', height: '32px', borderRadius: '50%',
@@ -1093,9 +1175,66 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
                 display: 'flex', alignItems: 'center', justifyContent: 'center',
                 fontWeight: 800, fontSize: '12px', color: 'white',
                 flexShrink: 0,
-              }}>A</div>
+              }}>
+                {(userProfile?.full_name || userProfile?.email || 'A').charAt(0).toUpperCase()}
+              </div>
             </div>
           </header>
+
+          {/* 7-Day Grace Period Notification Banner */}
+          {shouldShowGracePeriodBanner({ isSuperadmin, subscriptionVerified, subscription }) && subscription && (() => {
+            const isOwnSub = subscription.ownerUserId && userProfile?.id
+              ? subscription.ownerUserId === userProfile.id
+              : isOwner
+            return (
+              <div style={{
+                background: '#FEF3C7',
+                color: '#78350F',
+                padding: '10px 18px',
+                fontSize: '12px',
+                fontWeight: 700,
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '10px',
+                borderBottom: '1px solid #F59E0B',
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: '1 1 280px', minWidth: 0 }}>
+                  <span style={{ fontSize: '15px', flexShrink: 0 }}>⏳</span>
+                  <span style={{ lineHeight: 1.4 }}>
+                    Masa {subscription.rawStatus === 'trial' ? 'trial' : 'langganan'} paket <b>{subscription.planName}</b> telah berakhir.
+                    Anda berada dalam <b>Masa Tenggang ({subscription.gracePeriodDays} hari)</b> — tersisa{' '}
+                    <b>{subscription.graceDaysRemaining ?? 0} hari</b>
+                    {subscription.graceEndsAt
+                      ? ` (hingga ${new Date(subscription.graceEndsAt).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })})`
+                      : ''}.
+                    {isOwnSub
+                      ? ' Segera lakukan pembayaran agar akses tidak dialihkan ke halaman pembayaran.'
+                      : ' Silakan hubungi Pemilik Bisnis untuk memperpanjang langganan.'}
+                  </span>
+                </div>
+                {isOwnSub && (
+                  <Link
+                    href="/billing"
+                    style={{
+                      background: '#B45309',
+                      color: '#FFFFFF',
+                      padding: '6px 14px',
+                      borderRadius: '8px',
+                      fontSize: '11px',
+                      fontWeight: 800,
+                      textDecoration: 'none',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                    }}
+                  >
+                    Bayar / Upgrade Sekarang →
+                  </Link>
+                )}
+              </div>
+            )
+          })()}
 
           {/* Offline Banner Indicator */}
           {isOffline && (

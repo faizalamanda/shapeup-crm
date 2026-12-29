@@ -21,7 +21,8 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith('/expenses') ||
     pathname.startsWith('/purchases') ||
     pathname.startsWith('/suppliers') ||
-    pathname.startsWith('/stock-opname')
+    pathname.startsWith('/stock-opname') ||
+    pathname.startsWith('/billing')
 
   const isAuthRoute = pathname === '/login' || pathname === '/register' || pathname === '/forgot-password'
   const isRoot = pathname === '/'

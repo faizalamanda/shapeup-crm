@@ -10,6 +10,7 @@ import {
   clearServiceWorkerPageCaches,
   clearUserScopedLocalStorage,
 } from '@/lib/localCacheGuards'
+import type { EvaluatedSubscription } from '@/lib/subscriptionHelper'
 
 export interface UserContextType {
   userProfile: any | null
@@ -19,12 +20,15 @@ export interface UserContextType {
   currentUserPermissions: string[]
   isOwner: boolean
   isWabaActive: boolean
+  subscription: EvaluatedSubscription | null
+  subscriptionVerified: boolean
   bizLoading: boolean
   businessLoadStatus: BusinessLoadStatus
   businessLoadError: string | null
   isLoggingOut: boolean
   isOffline: boolean
   refreshProfile: (forceRefresh?: boolean) => Promise<void>
+  refreshSubscription: () => Promise<void>
   handleLogout: () => Promise<void>
   handleSwitchBusiness: (bizId: string) => Promise<void>
 }
@@ -37,12 +41,15 @@ const UserContext = createContext<UserContextType>({
   currentUserPermissions: ['full_access'],
   isOwner: false,
   isWabaActive: false,
+  subscription: null,
+  subscriptionVerified: false,
   bizLoading: true,
   businessLoadStatus: 'loading',
   businessLoadError: null,
   isLoggingOut: false,
   isOffline: false,
   refreshProfile: async () => {},
+  refreshSubscription: async () => {},
   handleLogout: async () => {},
   handleSwitchBusiness: async () => {},
 })
@@ -117,6 +124,27 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
     return false
   })
 
+  const [subscription, setSubscription] = useState<EvaluatedSubscription | null>(() => {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      try {
+        const saved = localStorage.getItem('su_cached_subscription')
+        const lastUid = localStorage.getItem('su_last_logged_in_user_id')
+        if (saved) {
+          const parsed = JSON.parse(saved)
+          // Strict userId binding: ignore legacy or cross-user cached entries
+          if (parsed && typeof parsed === 'object' && 'evaluated' in parsed) {
+            if (!lastUid || !parsed.userId || parsed.userId === lastUid) {
+              return parsed.evaluated
+            }
+          }
+        }
+      } catch {}
+    }
+    return null
+  })
+  // Never trigger expired payment redirect from unverified localStorage cache
+  const [subscriptionVerified, setSubscriptionVerified] = useState<boolean>(false)
+
   const [businessLoadStatus, setBusinessLoadStatus] = useState<BusinessLoadStatus>(() => {
     const cached = readInitialCachedBusinesses()
     return cached.length > 0 ? 'cached' : 'loading'
@@ -143,16 +171,49 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
   const loadedUserIdRef = useRef<string | null>(null)
   const inFlightUserIdRef = useRef<string | null>(null)
   const businessesRef = useRef<any[]>(businesses)
+  const activeBusinessRef = useRef<any | null>(activeBusiness)
   const userProfileRef = useRef<any | null>(userProfile)
   const businessLoadStatusRef = useRef<BusinessLoadStatus>(businessLoadStatus)
   const isLoggingOutRef = useRef(false)
 
   businessesRef.current = businesses
+  activeBusinessRef.current = activeBusiness
   userProfileRef.current = userProfile
   businessLoadStatusRef.current = businessLoadStatus
 
   const clearCachedUserData = useCallback(() => {
     clearUserScopedLocalStorage({ includeAuthTokens: true })
+  }, [])
+
+  const fetchSubscriptionStatus = useCallback(async (targetBizId?: string | null, expectedLoadId?: number, expectedUserId?: string | null) => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+    try {
+      const qs = targetBizId ? `?business_id=${encodeURIComponent(targetBizId)}` : ''
+      const res = await fetch(`/api/billing/status${qs}`, {
+        headers: targetBizId ? { 'x-business-id': targetBizId } : undefined,
+      })
+      if (!res.ok) return
+      const json = await res.json().catch(() => null)
+      if (!json?.evaluated) return
+      if (expectedLoadId !== undefined && expectedLoadId !== loadIdRef.current) return
+      if (expectedUserId && json.resolvedUserId && json.resolvedUserId !== expectedUserId) return
+      setSubscription(json.evaluated)
+      setSubscriptionVerified(true)
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          localStorage.setItem(
+            'su_cached_subscription',
+            JSON.stringify({
+              userId: json.resolvedUserId || expectedUserId || null,
+              businessId: json.resolvedBusinessId || targetBizId || null,
+              evaluated: json.evaluated,
+            })
+          )
+        }
+      } catch {}
+    } catch {
+      // Non-blocking: preserve last known state on transient network failure without locking user out
+    }
   }, [])
 
   const loadProfileAndBusinesses = useCallback(async (userId: string, forceRefresh = false) => {
@@ -179,6 +240,8 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
           setCurrentUserPermissions([])
           setIsOwner(false)
           setIsWabaActive(false)
+          setSubscription(null)
+          setSubscriptionVerified(false)
           setBusinessLoadStatus('loading')
           setBusinessLoadError(null)
           setBizLoading(true)
@@ -310,6 +373,9 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
         } catch {}
       }
 
+      // Async non-blocking subscription lifecycle check (trial 30d -> grace 7d -> expired)
+      void fetchSubscriptionStatus(targetBizId || null, loadId, userId)
+
       try {
         if (typeof window !== 'undefined' && window.localStorage) {
           if (contextData.userProfile) localStorage.setItem('su_cached_user_profile', JSON.stringify(contextData.userProfile))
@@ -348,7 +414,7 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
         setBizLoading(false)
       }
     }
-  }, [supabase])
+  }, [supabase, fetchSubscriptionStatus])
 
   const handleUnauthenticatedSession = useCallback((reason = 'INITIAL_SESSION') => {
     const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -377,6 +443,8 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
     setCurrentUserPermissions(['full_access'])
     setIsOwner(false)
     setIsWabaActive(false)
+    setSubscription(null)
+    setSubscriptionVerified(false)
     setBusinessLoadStatus(isOnline ? 'loading' : 'error')
     setBusinessLoadError(
       isOnline
@@ -669,7 +737,8 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
             key.startsWith('su_dash_ts_') ||
             key.startsWith('su_pos_') ||
             key.startsWith('cache_suppliers_') ||
-            key === 'su_cached_waba_active')
+            key === 'su_cached_waba_active' ||
+            key === 'su_cached_subscription')
         ) {
           keysToRemove.push(key)
         }
@@ -722,6 +791,8 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
     setCurrentUserPermissions(['full_access'])
     setIsOwner(false)
     setIsWabaActive(false)
+    setSubscription(null)
+    setSubscriptionVerified(false)
     setBusinessLoadStatus('loading')
     setBusinessLoadError(null)
     setBizLoading(false)
@@ -743,6 +814,14 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
+  const refreshSubscription = useCallback(async () => {
+    await fetchSubscriptionStatus(
+      activeBusinessRef.current?.id || null,
+      undefined,
+      userProfileRef.current?.id || loadedUserIdRef.current
+    )
+  }, [fetchSubscriptionStatus])
+
   const value = useMemo<UserContextType>(() => ({
     userProfile,
     activeBusiness,
@@ -751,6 +830,8 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
     currentUserPermissions,
     isOwner,
     isWabaActive,
+    subscription,
+    subscriptionVerified,
     bizLoading,
     businessLoadStatus,
     businessLoadError,
@@ -784,6 +865,7 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
+    refreshSubscription,
     handleLogout,
     handleSwitchBusiness,
   }), [
@@ -794,12 +876,15 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
     currentUserPermissions,
     isOwner,
     isWabaActive,
+    subscription,
+    subscriptionVerified,
     bizLoading,
     businessLoadStatus,
     businessLoadError,
     isLoggingOut,
     isOffline,
     loadProfileAndBusinesses,
+    refreshSubscription,
     supabase,
   ])
 

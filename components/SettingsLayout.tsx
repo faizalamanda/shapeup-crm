@@ -39,6 +39,18 @@ function SettingsContent({ children, title, subtitle }: SettingsLayoutProps) {
               description: 'Kelola & ganti unit bisnis',
               isActive: pathname === '/settings/business' && currentTab === 'units',
             },
+            ...(isOwner
+              ? [
+                  {
+                    id: 'billing',
+                    name: 'Paket & Langganan',
+                    href: '/billing',
+                    icon: '💳',
+                    description: 'Status paket, masa aktif, & pembayaran',
+                    isActive: pathname.startsWith('/billing'),
+                  },
+                ]
+              : []),
           ],
         },
         {
