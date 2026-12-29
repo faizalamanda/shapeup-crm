@@ -166,3 +166,13 @@ Setiap kali melakukan perubahan pada modul otentikasi atau relasi multi-bisnis:
 4. [x] Permintaan langsung `POST /api/business` dari akun staf ditolak dengan respon HTTP `403 Forbidden`.
 5. [x] User Utama (pemilik bisnis) tetap dapat melihat semua unit usahanya, membuat cabang baru, dan mengelola seluruh unit tanpa hambatan.
 6. [x] RPC analitik berstatus `SECURITY DEFINER` menolak eksekusi jika `p_business_id` tidak berelasi dengan `auth.uid()`.
+
+---
+
+## 7. Relasi Kepemilikan pada Langganan User & Program Affiliate
+
+- **Langganan User (`user_subscriptions`):** Diikat 1-to-1 ke akun **Tenant Owner (`user_id`)**, bukan ke `businesses.id`. Staf mewarisi status langganan milik `activeBusiness.owner_id` (staf bisnis milik Platform Superadmin otomatis ikut dikecualikan dari grace period & redirect).
+  - Menu **Paket & Langganan** di `SettingsLayout.tsx` dan tautan `/billing` di Topbar hanya ditampilkan jika `subscription.ownerUserId === userProfile.id` (Owner bisnis aktif).
+  - Rute `/billing` diizinkan di `canAccessPath()` agar saat Owner kedaluwarsa, Staf yang ter-redirect melihat layar info sopan (tanpa harga paket, tombol bayar, atau riwayat pembayaran Owner) serta opsi pindah ke bisnis aktif lain bila ada.
+- **Program Affiliate (Tahap 2):** Akun Staf murni (`!isOwner && hasStaffAssignment`) **DILARANG** mendaftar/mengaktifkan akun Affiliate (proteksi 3 lapis: sidebar, `canAccessPath`, API `403`). Hanya **Tenant Owner (`isOwner`)**, **Pendaftar Baru**, atau **Pure Affiliator** yang diperbolehkan.
+- Detail lengkap: lihat [`user-bound-subscription-and-grandfathering.md`](./user-bound-subscription-and-grandfathering.md).

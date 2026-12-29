@@ -622,6 +622,17 @@ await shareOrDownloadWorkbook(wb, 'Laporan.xlsx')
 
 ---
 
+### 15. `lib/subscriptionHelper.ts` — User-Bound Subscription Plans & Billing APIs
+
+Modul terpusat untuk evaluasi siklus langganan Owner (`trial` 30 hari → `grace_period` 7 hari → `expired` redirect `/billing`), *Grandfathering* paket custom (`subscription_plans`), dan pencatatan pembayaran *append-only* (`subscription_payments`):
+- **Predikat Murni MC/DC:** `evaluateSubscriptionState()`, `shouldRedirectToBillingPayment()`, `shouldShowGracePeriodBanner()`, `computePaymentRenewalWindow()`, `parseNonNegativeInt()`, dan `ensureOwnerTrialSubscription()`.
+- **API Routes:**
+  - `GET /api/billing/status` (`preferredRegion = 'sin1'`): Resolusi status langganan Owner (atau `activeBusiness.owner_id` bagi staf), pengecualian Superadmin + staf bisnis milik Superadmin, katalog paket aktif (`is_active = true`), dan riwayat pembayaran khusus Owner.
+  - `GET/POST/PATCH /api/platform/plans`, `GET/PATCH /api/platform/subscriptions`, `GET/POST/PATCH /api/platform/subscription-payments`: Eksklusif Superadmin (`isPlatformSuperadmin`), memakai `fetchAllSupabaseRows` (`high-cardinality-data`), `.select('*')` pada `public.profiles` (anti crash `42703`), dan pre-check idempotensi `external_ref` (`409`) sebelum memperpanjang masa aktif.
+- Detail lengkap: lihat skill [`subscription-billing`](../subscription-billing/SKILL.md) dan [knowledge user-bound subscription & grandfathering](../../knowledge/user-bound-subscription-and-grandfathering.md).
+
+---
+
 ## ⚡ Performance Rules
 
 1. **Auth:** `getApiContext()` uses JWT fast-path → ~0-5ms (no network call to Supabase Auth)

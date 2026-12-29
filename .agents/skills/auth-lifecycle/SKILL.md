@@ -192,7 +192,7 @@ Pembersihan `localStorage` terpusat melalui `clearUserScopedLocalStorage()` (`li
   - `shapeup_pos_device_tag_v1`, `shapeup_pos_local_seq_v2_*`, `shapeup_pos_offline_seq_v1_*`, `shapeup_pos_outbox_mirror_v1_*` (antrian & nomor urut offline)
 - **Key yang TETAP WAJIB dihapus:**
   - `sb-*` (token & sesi Supabase Auth)
-  - `su_*` & `cache_*` (profil, bisnis aktif, cache dashboard/direktori/POS hub)
+  - `su_*` & `cache_*` (profil, bisnis aktif, `su_cached_subscription`, cache dashboard/direktori/POS hub)
   - `shapeup_pos_stations`, `shapeup_pos_cat_map`, `shapeup_pos_mode` (di-sync ulang dari server sesuai bisnis aktif)
   - `sessionStorage.clear()` saat logout tetap dijalankan.
 
@@ -217,5 +217,8 @@ Untuk mencegah pengguna lama atau staf terlempar ke `<BusinessOnboarding />` ("B
 4. **Cross-User & Cross-Tab Non-Interference (`app/login/page.tsx` + `UserContext.tsx`):**
    - Saat login baru sukses di `app/login/page.tsx` (antisipasi ganti akun tanpa klik Logout), wajib memanggil `clearUserScopedLocalStorage({ includeAuthTokens: false })` + `clearServiceWorkerPageCaches()` sambil mempertahankan seluruh key `isPreservedDeviceLocalKey`.
    - Saat `su_last_logged_in_user_id !== userId` terdeteksi di `UserContext.tsx`, segera kosongkan state React user lama sebelum memuat user baru, dan pantau perubahan `su_last_logged_in_user_id` melalui event `window.addEventListener('storage', ...)` lintas tab.
-   - Detail lengkap: lihat [knowledge local-first app shell & resilient session](../../knowledge/local-first-app-shell-and-resilient-session.md).
+5. **Subscription Verification Gate & Cache Binding (`UserContext.tsx` + `lib/subscriptionHelper.ts`):**
+   - Cache `su_cached_subscription` wajib diikat ke `{ userId, businessId, evaluated }` dan dibersihkan saat ganti akun, ganti bisnis, sesi unauthenticated, atau logout.
+   - `subscriptionVerified` mulai `false` pada setiap pemuatan halaman dan hanya menjadi `true` pasca `200 OK` dari `/api/billing/status` agar cache basi tidak pernah memicu redirect `/billing` atau kedipan banner masa tenggang. `refreshSubscription` wajib stabil via `useCallback` + `activeBusinessRef` agar `/billing` bebas *circular re-fetch loop*.
+   - Detail lengkap: lihat [knowledge local-first app shell & resilient session](../../knowledge/local-first-app-shell-and-resilient-session.md) dan [knowledge user-bound subscription & grandfathering](../../knowledge/user-bound-subscription-and-grandfathering.md).
 
