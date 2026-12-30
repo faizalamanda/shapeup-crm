@@ -212,6 +212,7 @@ const menuItems: MenuItem[] = [
     children: [
       { name: 'Daftar Produk',            href: '/products' },
       { name: 'Pembelian',                href: '/purchases' },
+      { name: 'Pembayaran Pembelian',     href: '/purchases/payments' },
       { name: 'Stock Opname',             href: '/stock-opname' },
       { name: 'Retur & RMA',              href: '/products/rma' },
       { name: 'Laporan Stok (Inventory)', href: '/inventory/reports' },

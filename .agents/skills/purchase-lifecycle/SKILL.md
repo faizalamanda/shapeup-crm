@@ -92,3 +92,22 @@ Agar tidak terjadi bentrok kode akun (seperti `102100` milik RMA vs `102200` mil
   - Helper terpusat `lib/productAliasHelper.ts` (`0ms` L1/L2 cache + `buildPurchaseComboboxItems()`), API `/api/products/aliases` & `/api/products/merge-alias`, Tab **Alias Pembelian** di `ProductModal.tsx`, serta integrasi di `PurchaseForm.tsx` & `ProductSelectCombobox.tsx`.
 - **Pengingat Wajib Sesi Berikutnya (Gelombang 2 — Fitur Produk B2B):**
   - Saat user kembali membahas modul Produk atau Pembelian B2B, ingatkan untuk melanjutkan **Gelombang 2**: (1) konversi satuan beli `conversion_factor` di `PurchaseForm` & `receive_purchase_goods_v1`, (2) *auto-update* `last_unit_price` per vendor saat simpan PO, (3) dukungan merge produk yang memiliki varian (`product_variants`), serta (4) opsi alias sisi pelanggan B2B.
+
+## 9. Pembayaran Pembelian Multi-Faktur, Partial Void & Non-Modal UX (30 Des 2026)
+- **Referensi Lengkap:** [.agents/knowledge/purchase-payments-batch-and-void.md](../../knowledge/purchase-payments-batch-and-void.md)
+- **Penempatan & Isolasi RBAC (`Produk` vs `Pengeluaran`):**
+  - Submenu **Pembayaran Pembelian** (`/purchases/payments`) ditempatkan di bawah grup **Produk** (`app/layout.tsx`) dan **khusus** mengelola `purchase_payments` (tidak mencampur `expense_payments` agar staf `manage_purchases` tidak melihat biaya operasional di `/expenses`).
+  - Akses rute mengikuti `canAccessPath('/purchases/payments', ...)` (`manage_purchases`, `manage_bills`, `view_financials_no_salary`, Owner/Admin), sedangkan aksi **Void Pembayaran** dibatasi via [`canVoidPurchasePayment()`](../../../lib/permissions.ts) khusus **Owner / Admin / `manage_bills` / `view_financials_no_salary`** (ditegakkan di frontend & server API).
+- **Arsitektur Header–Detail + 1-1 Ledger per Faktur (`20261230100000_purchase_payment_batches_and_void_rpc.sql`):**
+  - Tabel `public.purchase_payment_batches` (1 bukti transfer `PAY-YYYYMM-XXXX` + unique partial index `idempotency_key` + RLS union) mengelompokkan $N$ baris `purchase_payments` (`batch_id`, `payment_number`, `reference_number` nullable — **0 backfill/update data lama**).
+  - Setiap alokasi faktur **wajib tetap memiliki 1 `transactions` sendiri** (1-1 per `purchase_id`) agar `v_purchase_ledger_balances`, `void_purchase_v1`, dan **Partial Void (1 faktur saja)** berjalan 100% presisi tanpa merusak faktur lain dalam batch yang sama.
+- **ACID RPCs & Guard Retur (`SET search_path = public` + Canonical Lock Ordering `ORDER BY id ASC FOR UPDATE`):**
+  - `pay_purchases_batch_v1`: Idempoten via `idempotency_key`, mendukung Kas/Bank maupun penebusan saldo `supplier_credits` (`105200`), serta validasi `grand_total - returned_payable_amount`.
+  - `void_purchase_payment_v1`: Mendukung **single allocation void** (`partial_void` pada batch) maupun **full batch void** (`void`), append-only reversal, **auto-restore saldo `supplier_credits`** + `supplier_credit_ledger` (`entry_type = 'reversed'`), dan menolak void bila faktur memiliki retur `cash_refund`/`supplier_credit` aktif yang membuat `new_amount_paid < settled_returns`.
+  - `v_all_payments` Branch 2 memfilter `status = 'posted'` & `is_supplier_credit = false`; `get_cash_flow_summary` (`ops_suppliers_q`) mengecualikan `is_supplier_credit = true` sambil mempertahankan transaksi void sesuai PSAK 2 agar $\Delta \text{Kas Neraca} \equiv \text{Arus Kas Bersih}$ lintas periode.
+  - `lib/expenseSync.ts` (`syncPurchaseStatus`) diubah menjadi append-only (zero hard `DELETE`) dan memperhitungkan `write_off_amount` + `returned_payable_amount`.
+- **0ms Speed, Optimistic Upsert & Non-Modal HCI UX:**
+  - `app/api/purchases/payments/route.ts` & `[id]/void/route.ts` memakai `preferredRegion = 'sin1'`, `v_purchase_ledger_balances` untuk KPI `Total Hutang` & `Jatuh Tempo`, dan `accountMapById` in-memory lookup (anti PostgREST `PGRST201`).
+  - `app/purchases/payments/lib/paymentCache.ts` (`su_purchase_payments_v1_*`, otomatis dibersihkan `clearUserScopedLocalStorage()`) menerapkan L1 RAM + L2 `localStorage` SWR + view-aware `upsertPaymentBatchInCache()` + sinkronisasi silang `su_purchases_sync_v1` ↔ `su_purchase_payments_sync_v1`.
+  - **Non-Modal HCI UX:** Form `/purchases/payments/new` halaman penuh + *Auto-Alokasi FIFO* + **Inline Bukti Pembayaran** pasca-simpan; konfirmasi Void di `PaymentDetailPane.tsx` berupa **Inline Destructive Panel** (0 nested modal di HP/tablet, tetap memakai `useModalBackHandler` LIFO).
+

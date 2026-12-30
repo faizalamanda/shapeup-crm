@@ -42,6 +42,17 @@ export function canAccessVendorContacts(context: AccessContext): boolean {
   )
 }
 
+export function canVoidPurchasePayment(context: AccessContext): boolean {
+  const { role, permissions = [], isOwner = false } = context
+  if (isOwner) return true
+  if (!role) return false
+  if (role === 'admin' || permissions.includes('full_access')) return true
+  return (
+    permissions.includes('manage_bills') ||
+    permissions.includes('view_financials_no_salary')
+  )
+}
+
 /**
  * Checks if a given path/href is accessible based on user role, permissions,
  * and integration/plugin activation status.

@@ -13,6 +13,8 @@ type PurchasePaymentRecord = {
   purchase_id: string
   transaction_id: string | null
   amount: number | string
+  write_off_amount: number | string
+  status: string
 }
 
 /**
@@ -283,6 +285,7 @@ export async function syncPurchaseStatus(
         transaction_id,
         grand_total,
         amount_paid,
+        returned_payable_amount,
         outstanding_amount,
         payment_status,
         date
@@ -300,16 +303,18 @@ export async function syncPurchaseStatus(
 
     const { data: paymentsData, error: payErr } = await supabase
       .from('purchase_payments')
-      .select('id, purchase_id, transaction_id, amount')
+      .select('id, purchase_id, transaction_id, amount, write_off_amount, status')
       .in('purchase_id', purchaseIds)
 
     if (payErr) return
 
     const payments: PurchasePaymentRecord[] = (paymentsData || []).map((p: any) => ({
-      id: p.id,
-      purchase_id: p.purchase_id,
-      transaction_id: p.transaction_id,
-      amount: p.amount
+      id: p.id as string,
+      purchase_id: p.purchase_id as string,
+      transaction_id: p.transaction_id as string | null,
+      amount: p.amount,
+      write_off_amount: p.write_off_amount ?? 0,
+      status: (p.status || 'posted') as string
     }))
 
     const txIds = new Set<string>()
@@ -355,35 +360,46 @@ export async function syncPurchaseStatus(
 
     for (const pur of purchases) {
       const purPayments = payments.filter(p => p.purchase_id === pur.id)
-      const validPayments: PurchasePaymentRecord[] = []
-      const invalidPaymentIds: string[] = []
+      const validPayments: typeof payments = []
+      const newlyVoidedPaymentIds: string[] = []
 
       for (const p of purPayments) {
+        if (p.status === 'void') continue
         if (isTxVoided(p.transaction_id)) {
-          invalidPaymentIds.push(p.id)
+          newlyVoidedPaymentIds.push(p.id)
         } else {
           validPayments.push(p)
         }
       }
 
-      if (invalidPaymentIds.length > 0) {
-        await supabase.from('purchase_payments').delete().in('id', invalidPaymentIds)
+      // Append-only: mark void instead of hard DELETE to preserve audit trail
+      if (newlyVoidedPaymentIds.length > 0) {
+        await supabase
+          .from('purchase_payments')
+          .update({ status: 'void', voided_at: new Date().toISOString(), void_reason: 'Jurnal transaksi dibatalkan' })
+          .in('id', newlyVoidedPaymentIds)
+          .eq('business_id', businessId)
       }
 
       const totalAmount = parseFloat(pur.grand_total || 0)
-      const validPaidSum = validPayments.reduce((acc: number, p: PurchasePaymentRecord) => acc + parseFloat(String(p.amount || 0)), 0)
+      const returnedPayable = parseFloat((pur as any).returned_payable_amount || 0)
+      const effectiveTotal = Math.max(0, totalAmount - returnedPayable)
+      const validPaidSum = validPayments.reduce(
+        (acc: number, p) => acc + parseFloat(String(p.amount || 0)) + parseFloat(String(p.write_off_amount || 0)),
+        0
+      )
       const isMainTxVoided = isTxVoided(pur.transaction_id)
 
       let newPaid = validPaidSum
-      let newOutstanding = Math.max(0, totalAmount - newPaid)
+      let newOutstanding = Math.max(0, effectiveTotal - newPaid)
       let newStatus: 'paid' | 'unpaid' | 'partial'
 
       if (validPaidSum <= 0.01) {
         newPaid = 0
-        newOutstanding = totalAmount
-        newStatus = 'unpaid'
+        newOutstanding = effectiveTotal
+        newStatus = effectiveTotal <= 0.01 ? 'paid' : 'unpaid'
       } else if (newOutstanding <= 0.01) {
-        newPaid = totalAmount
+        newPaid = validPaidSum
         newOutstanding = 0
         newStatus = 'paid'
       } else {
@@ -392,13 +408,13 @@ export async function syncPurchaseStatus(
 
       if (isMainTxVoided && validPaidSum <= 0.01) {
         newPaid = 0
-        newOutstanding = totalAmount
+        newOutstanding = effectiveTotal
         newStatus = 'unpaid'
       }
 
       if (
-        parseFloat(pur.amount_paid || 0) !== newPaid ||
-        parseFloat(pur.outstanding_amount || 0) !== newOutstanding ||
+        Math.abs(parseFloat(pur.amount_paid || 0) - newPaid) > 0.01 ||
+        Math.abs(parseFloat(pur.outstanding_amount || 0) - newOutstanding) > 0.01 ||
         pur.payment_status !== newStatus
       ) {
         await supabase
