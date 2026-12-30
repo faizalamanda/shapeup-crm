@@ -1111,6 +1111,19 @@ function PurchaseDetailPane({
   const canPay = !isDraft && !isVoid && p.payment_status !== 'paid'
   const canReturn = !isDraft && !isVoid && p.receipt_status !== 'none'
 
+  const ribbonInfo = (() => {
+    const rec = p.receipt_status || 'full'
+    if (isVoid) return { label: 'VOID', cls: 'bg-rose-600 text-white' }
+    if (isDraft) return { label: 'DRAFT', cls: 'bg-slate-500 text-white' }
+    if (rec === 'full' && p.payment_status === 'paid') return { label: 'SELESAI', cls: 'bg-emerald-500 text-white' }
+    if (p.payment_status === 'paid') return { label: 'LUNAS', cls: 'bg-emerald-500 text-white' }
+    if (p.due_date && p.due_date < today) return { label: 'JATUH TEMPO', cls: 'bg-rose-600 text-white' }
+    if (rec === 'none') return { label: 'DIPESAN', cls: 'bg-blue-600 text-white' }
+    if (rec === 'partial') return { label: 'PARSIAL', cls: 'bg-purple-600 text-white' }
+    if (p.payment_status === 'partial') return { label: 'DP / SEBAGIAN', cls: 'bg-blue-600 text-white' }
+    return { label: 'BELUM BAYAR', cls: 'bg-amber-500 text-white' }
+  })()
+
   return (
     <section
       className={`bg-[#f3f4f6] ${
@@ -1307,10 +1320,18 @@ function PurchaseDetailPane({
         </div>
       </div>
 
-      {/* Paper document sheet */}
+      {/* Paper document sheet with Zoho Corner Ribbon */}
       <div className={inModal ? 'p-3 sm:p-4 space-y-4' : 'p-3 xl:p-4 max-h-[calc(100vh-8.5rem)] overflow-y-auto space-y-4'}>
-        <div className="bg-white border border-slate-200 rounded-md shadow-xs p-4 xl:p-5 space-y-5">
-          <div className="flex flex-wrap justify-between gap-4 border-b border-slate-100 pb-4">
+        <div className="relative bg-white border border-slate-200 rounded-md shadow-xs p-4 xl:p-5 space-y-5 overflow-hidden">
+          <div className="pointer-events-none absolute top-0 left-0 w-28 h-28 overflow-hidden z-10">
+            <div
+              className={`absolute top-5 -left-8 w-32 text-center py-0.5 text-[10px] font-bold uppercase tracking-wider shadow-xs -rotate-45 ${ribbonInfo.cls}`}
+            >
+              {ribbonInfo.label}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap justify-between gap-4 border-b border-slate-100 pb-4 pl-8">
             <div>
               <div className="text-[11px] font-medium text-slate-400">Pemasok</div>
               <div className="text-base font-semibold text-slate-900 mt-0.5">{p.suppliers?.name || 'Tanpa Pemasok'}</div>

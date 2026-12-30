@@ -55,7 +55,7 @@ Seluruh RPC memakai `SECURITY DEFINER SET search_path = public` + Tenant Guard +
 - **0ms Cache & Cross-Module Sync (`app/purchases/payments/lib/paymentCache.ts`):**
   - Namespace `su_purchase_payments_v1_*` (otomatis dibersihkan `clearUserScopedLocalStorage()` saat logout/ganti akun).
   - `upsertPaymentBatchInCache()` melakukan view-aware optimistic upsert pada daftar pembayaran **dan** langsung memperbarui `purchaseCache.ts` (`/purchases`), serta mendengar kedua `BroadcastChannel` (`su_purchase_payments_sync_v1` & `su_purchases_sync_v1`).
-- **Non-Modal HCI UX (Hybrid Zoho Books + Odoo):**
+- **Zoho-Aligned UX, Corner Ribbon & Modal Void:**
   - **Form `/purchases/payments/new`:** Halaman penuh (tanpa modal), Vendor-First (`SupplierSelectCombobox`), *Auto-Alokasi FIFO (Jatuh Tempo Terdekat)*, *Progressive Disclosure* untuk Write-off, dan **Inline Bukti Pembayaran** pasca-simpan (*Visibility of System Status* — siap cetak / salin WA / *Catat Lagi*).
-  - **Konfirmasi Void (`PaymentDetailPane.tsx`):** **Inline Destructive Panel** langsung di bawah tabel alokasi (*Recognition Rather Than Recall*, **0 nested modal** di mobile/tablet, tetap terdaftar di `useModalBackHandler` LIFO).
-  - **Daftar (`/purchases/payments`):** Desktop **Split View** (`sticky top-[68px] z-20`), Mobile/Tablet **1 lapis `FullScreenModal`** (konsisten dengan `/purchases` dan menjaga posisi scroll/filter).
+  - **Konfirmasi Void (`PaymentDetailPane.tsx`):** **Modal Dialog** terpusat via `createPortal` (`z-[1100]` agar tampil di atas `FullScreenModal` `z-[1000]` pada mobile/tablet), dilengkapi `useModalBackHandler` (LIFO), `prevVoidOpenRef` (*one-time transition guard*), Escape key, dan proteksi anti double-submit.
+  - **Daftar & Detail (`/purchases/payments` & `/purchases`):** Header halaman menggunakan *Segmented KPI Bar*, header detail memakai *2-Row Zoho Header* (Title Row + Segmented Action Toolbar), dan *Paper Document Sheet* pada keduanya memakai **Zoho Corner Ribbon** untuk status dokumen (selaras dengan `InvoiceDetailPane`). Desktop **Split View** (`sticky top-[68px] z-20`), Mobile/Tablet **1 lapis `FullScreenModal`**.

@@ -226,76 +226,91 @@ export default function PurchasePaymentsPage() {
     fetchPayments(true)
   }
 
+  const businessName = activeBusiness?.name || 'Bisnis'
+
+  const kpis = [
+    {
+      label: 'Dibayar Bulan Ini',
+      value: summary.paidThisMonth,
+      sub: 'Kas & Bank keluar aktif',
+      labelTone: 'text-emerald-600',
+      valueTone: 'text-emerald-700',
+      onClick: undefined
+    },
+    {
+      label: 'Total Hutang Aktif',
+      value: summary.totalPayable,
+      sub: 'Lihat per pemasok ›',
+      labelTone: 'text-blue-600',
+      valueTone: 'text-blue-800',
+      onClick: () => setActiveTab('unpaid')
+    },
+    {
+      label: 'Jatuh Tempo',
+      value: summary.overdueAmount,
+      sub: `${summary.overdueCount} faktur lewat tempo`,
+      labelTone: 'text-rose-600',
+      valueTone: 'text-rose-700',
+      onClick: () => setActiveTab('unpaid')
+    },
+    {
+      label: 'Saldo Kredit Pemasok',
+      value: summary.totalSupplierCredit,
+      sub: 'Siap dipotong ke faktur (105200)',
+      labelTone: 'text-indigo-600',
+      valueTone: 'text-indigo-700',
+      onClick: () => {
+        setActiveTab('history')
+        setStatusView('credit')
+        setPage(1)
+      }
+    }
+  ]
+
   return (
     <PageLayout
       title="Pembayaran Pembelian"
-      description="Catat pembayaran satuan maupun gabungan multi-faktur ke pemasok"
+      showBackButton={false}
       width="full"
       actions={
-        <Link
-          href="/purchases/payments/new"
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-xs font-semibold rounded-lg shadow-xs transition-colors"
-        >
-          <span>+ Catat Pembayaran</span>
-        </Link>
+        <div className="flex items-center gap-2 w-full sm:w-auto">
+          <Link
+            href="/purchases/payments/new"
+            className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-medium text-[13px] rounded-md shadow-xs transition-colors"
+          >
+            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 5v14M5 12h14" />
+            </svg>
+            <span>Catat Pembayaran</span>
+          </Link>
+        </div>
       }
     >
-      <div className="w-full max-w-full min-w-0 space-y-5">
-        {/* 4 KPI Summary Cards (page-layout-ux xl:grid-cols-4 standard) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          <div className="bg-white border border-slate-200/90 rounded-xl p-4 shadow-2xs min-w-0 overflow-hidden">
-            <div className="text-xs font-medium text-slate-500">Dibayar Bulan Ini</div>
-            <div
-              className="text-xl 2xl:text-2xl font-bold text-slate-900 mt-1 tabular-nums truncate"
-              title={formatIDR(summary.paidThisMonth)}
-            >
-              {formatIDR(summary.paidThisMonth)}
-            </div>
-            <div className="text-[11px] text-slate-400 mt-1">Kas &amp; Bank keluar aktif</div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('unpaid')}
-            className="text-left bg-white border border-slate-200/90 rounded-xl p-4 shadow-2xs min-w-0 overflow-hidden hover:border-blue-300 transition-colors cursor-pointer"
-          >
-            <div className="text-xs font-medium text-slate-500">Total Hutang Aktif</div>
-            <div
-              className="text-xl 2xl:text-2xl font-bold text-slate-900 mt-1 tabular-nums truncate"
-              title={formatIDR(summary.totalPayable)}
-            >
-              {formatIDR(summary.totalPayable)}
-            </div>
-            <div className="text-[11px] text-blue-600 mt-1 font-medium">Lihat per pemasok ›</div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('unpaid')}
-            className="text-left bg-white border border-slate-200/90 rounded-xl p-4 shadow-2xs min-w-0 overflow-hidden hover:border-rose-300 transition-colors cursor-pointer"
-          >
-            <div className="text-xs font-medium text-slate-500">Jatuh Tempo</div>
-            <div
-              className={`text-xl 2xl:text-2xl font-bold mt-1 tabular-nums truncate ${
-                summary.overdueAmount > 0 ? 'text-rose-600' : 'text-slate-900'
-              }`}
-              title={formatIDR(summary.overdueAmount)}
-            >
-              {formatIDR(summary.overdueAmount)}
-            </div>
-            <div className="text-[11px] text-slate-400 mt-1">{summary.overdueCount} faktur lewat tempo</div>
-          </button>
-
-          <div className="bg-white border border-slate-200/90 rounded-xl p-4 shadow-2xs min-w-0 overflow-hidden">
-            <div className="text-xs font-medium text-slate-500">Saldo Kredit Pemasok</div>
-            <div
-              className="text-xl 2xl:text-2xl font-bold text-emerald-700 mt-1 tabular-nums truncate"
-              title={formatIDR(summary.totalSupplierCredit)}
-            >
-              {formatIDR(summary.totalSupplierCredit)}
-            </div>
-            <div className="text-[11px] text-slate-400 mt-1">Siap dipotong ke faktur (105200)</div>
-          </div>
+      <div className="w-full max-w-full min-w-0 space-y-4">
+        {/* Zoho/Purchase-style segmented KPI bar */}
+        <div className="bg-white border border-slate-200 rounded-lg grid grid-cols-2 xl:grid-cols-4 divide-y xl:divide-y-0 xl:divide-x divide-slate-200 overflow-hidden">
+          {kpis.map((k, idx) => {
+            const formattedVal = formatIDR(k.value || 0)
+            return (
+              <button
+                key={k.label}
+                type="button"
+                onClick={k.onClick}
+                disabled={!k.onClick}
+                className={`p-3.5 xl:p-4 text-left hover:bg-slate-50 transition-colors disabled:hover:bg-white cursor-pointer disabled:cursor-default min-w-0 overflow-hidden ${
+                  idx % 2 === 1 ? 'border-l border-slate-200 xl:border-l-0' : ''
+                }`}
+              >
+                <div className={`text-[11px] font-semibold uppercase tracking-wider truncate ${k.labelTone}`}>
+                  {k.label}
+                </div>
+                <div title={formattedVal} className={`text-base xl:text-lg font-bold tabular-nums mt-1 truncate ${k.valueTone}`}>
+                  {formattedVal}
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5 truncate">{k.sub}</div>
+              </button>
+            )
+          })}
         </div>
 
         {/* Mode Switcher Tabs */}
@@ -546,6 +561,7 @@ export default function PurchasePaymentsPage() {
                 <PaymentDetailPane
                   item={selectedItem}
                   businessId={businessId}
+                  businessName={businessName}
                   canVoid={canVoid}
                   onClose={() => setSelectedId(null)}
                   onVoided={handleVoided}
@@ -649,12 +665,16 @@ export default function PurchasePaymentsPage() {
         isOpen={Boolean(selectedItem) && !isDesktop}
         onClose={() => setSelectedId(null)}
         title={selectedItem?.payment_number || 'Detail Pembayaran'}
+        description={
+          selectedItem ? `${selectedItem.supplier_name} • ${formatDateID(selectedItem.date)}` : undefined
+        }
         desktopSize="lg"
       >
         {selectedItem && (
           <PaymentDetailPane
             item={selectedItem}
             businessId={businessId}
+            businessName={businessName}
             canVoid={canVoid}
             inModal
             onVoided={handleVoided}
