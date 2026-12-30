@@ -10,6 +10,10 @@ import {
   isUuid,
   type UserSubscriptionRow,
 } from '@/lib/subscriptionHelper'
+import {
+  handleSubscriptionPaymentClawbackServer,
+  recordPartnerCommissionForPaymentServer,
+} from '@/lib/partnerServer'
 
 async function verifySuperadmin(req: Request) {
   const ctx = await getApiContext({ requireBusiness: false, req })
@@ -250,11 +254,21 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Gagal mencatat pembayaran: ' + payErr.message }, { status: 400 })
     }
 
+    // 3. Stage 2 Affiliate Hook: Auto-create partner commission & credit Wallet Ledger (non-fatal)
+    const partnerCommission = await recordPartnerCommissionForPaymentServer({
+      paymentId: payment.id,
+      paidUserId: targetUserId,
+      paymentAmount: amount,
+      paidAt,
+      supabaseAdmin,
+    })
+
     return NextResponse.json(
       {
         success: true,
         payment,
         subscription: evaluateSubscriptionState(savedSub as UserSubscriptionRow, now),
+        partnerCommission,
       },
       { status: 201 }
     )
@@ -268,7 +282,7 @@ export async function PATCH(req: Request) {
   try {
     const auth = await verifySuperadmin(req)
     if ('error' in auth) return auth.error
-    const { supabaseAdmin } = auth
+    const { user: adminUser, supabaseAdmin } = auth
 
     const body = await req.json().catch(() => null)
     if (!body || !isUuid(body.id)) {
@@ -306,7 +320,16 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: updErr.message }, { status: 400 })
     }
 
-    return NextResponse.json({ success: true, payment: updated })
+    // Stage 2 Affiliate Hook: Append-only Wallet Ledger clawback if payment generated a partner commission
+    const partnerClawback = await handleSubscriptionPaymentClawbackServer({
+      paymentId: existing.id,
+      nextPaymentStatus: nextStatus,
+      reason: voidNote,
+      actorId: adminUser.id,
+      supabaseAdmin,
+    })
+
+    return NextResponse.json({ success: true, payment: updated, partnerClawback })
   } catch (err: unknown) {
     console.error('[PATCH /api/platform/subscription-payments] Error:', err)
     return NextResponse.json({ error: err instanceof Error ? err.message : 'Gagal memperbarui status pembayaran.' }, { status: 500 })

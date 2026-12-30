@@ -6,6 +6,7 @@
  */
 
 import { isPlatformSuperadmin } from './platformAuth'
+import { canAccessPartnerPortal } from './partnerHelper'
 
 export const CONTACTS_BETA_OWNER_ADMIN_ONLY = true
 
@@ -14,6 +15,9 @@ export interface AccessContext {
   permissions: string[]
   isWabaActive?: boolean
   email?: string | null
+  isOwner?: boolean
+  hasStaffAssignment?: boolean
+  hasExistingPartnerProfile?: boolean
 }
 
 export function canAccessCustomerContacts(context: AccessContext): boolean {
@@ -43,11 +47,31 @@ export function canAccessVendorContacts(context: AccessContext): boolean {
  * and integration/plugin activation status.
  */
 export function canAccessPath(href: string, context: AccessContext): boolean {
-  const { role, permissions = [], isWabaActive = false, email } = context
+  const {
+    role,
+    permissions = [],
+    isWabaActive = false,
+    email,
+    isOwner = false,
+    hasStaffAssignment = false,
+    hasExistingPartnerProfile = false,
+  } = context
 
   // 0. Platform Superadmin Exclusive Guard (GMV, MAU, MRR for Platform Owner only)
   if (href.startsWith('/platform-admin')) {
     return isPlatformSuperadmin(email)
+  }
+
+  // 0b. Partner Portal Guard (BEFORE role === 'admin' override so Admin Staff are still strictly blocked!)
+  if (href === '/partner/register' || href.startsWith('/partner/register/')) {
+    return true
+  }
+  if (href === '/partner' || href.startsWith('/partner/')) {
+    return canAccessPartnerPortal({
+      isOwner,
+      hasStaffAssignment,
+      hasExistingPartnerProfile,
+    })
   }
 
   // 1. Integration / Paid Plugin Guard

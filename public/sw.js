@@ -38,6 +38,7 @@ const EXCLUDED_PATH_PREFIXES = [
   '/reset-password',
   '/platform-admin',
   '/billing',
+  '/partner',
   '/sw.js',
 ]
 

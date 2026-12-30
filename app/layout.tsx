@@ -19,6 +19,7 @@ import {
   shouldRedirectToBillingPayment,
   shouldShowGracePeriodBanner,
 } from '@/lib/subscriptionHelper'
+import { shouldRedirectPurePartnerToPortal } from '@/lib/partnerHelper'
 
 const inter = Inter({ subsets: ['latin'] })
 
@@ -298,6 +299,8 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
     currentUserRole,
     currentUserPermissions,
     isOwner,
+    hasStaffAssignment,
+    hasPartnerProfile,
     isWabaActive,
     subscription,
     subscriptionVerified,
@@ -320,9 +323,34 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
     "/reset-password",
     "/offline",
     "/billing",
-  ].includes(pathname) || pathname.startsWith("/billing/") || pathname.startsWith("/pos") || pathname === "/orders/pos"
+    "/partner",
+  ].includes(pathname) ||
+    pathname.startsWith("/billing/") ||
+    pathname.startsWith("/partner/") ||
+    pathname.startsWith("/pos") ||
+    pathname === "/orders/pos"
 
   const isSuperadmin = isPlatformSuperadmin(userProfile?.email)
+
+  const allowCreateBusinessFromPartner =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('create_business') === '1'
+
+  const mustRedirectPurePartner = shouldRedirectPurePartnerToPortal({
+    businessLoadStatus,
+    businessesCount: businesses.length,
+    hasPartnerProfile,
+    isOffline,
+    isLoggingOut,
+    pathname,
+    allowCreateBusiness: allowCreateBusinessFromPartner,
+  })
+
+  useEffect(() => {
+    if (mustRedirectPurePartner && typeof window !== 'undefined') {
+      window.location.replace('/partner')
+    }
+  }, [mustRedirectPurePartner])
 
   const mustRedirectToPayment = shouldRedirectToBillingPayment({
     pathname,
@@ -491,8 +519,11 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
       permissions: currentUserPermissions,
       isWabaActive,
       email: userProfile?.email,
+      isOwner,
+      hasStaffAssignment,
+      hasExistingPartnerProfile: hasPartnerProfile,
     })
-  }, [pathname, currentUserRole, currentUserPermissions, noSidebar, bizLoading, isLoggingOut, isWabaActive, userProfile?.email])
+  }, [pathname, currentUserRole, currentUserPermissions, noSidebar, bizLoading, isLoggingOut, isWabaActive, userProfile?.email, isOwner, hasStaffAssignment, hasPartnerProfile])
 
   const accessDeniedScreen = (
     <div className="min-h-[70vh] bg-[#f4f1ea] p-4 md:p-8 text-[#2e2e2e] flex items-center justify-center">
@@ -666,6 +697,28 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
                 </button>
               </div>
             </div>
+          </div>
+        </body>
+      </html>
+    )
+  }
+
+  // Intercept layout for Pure Partners (0 businesses + active partner profile) so they NEVER see BusinessOnboarding
+  if (mustRedirectPurePartner) {
+    return (
+      <html lang="en" suppressHydrationWarning>
+        <PWAHead />
+        <body className={inter.className} style={{ background: '#0F172A', color: '#FFFFFF' }}>
+          <div className="min-h-screen flex flex-col items-center justify-center p-6 text-center">
+            <div className="w-14 h-14 bg-indigo-600 rounded-2xl flex items-center justify-center text-white font-black text-2xl shadow-lg mb-5">
+              🤝
+            </div>
+            <h2 className="text-lg font-extrabold text-white tracking-tight mb-2">
+              ShapeUp Partner Portal
+            </h2>
+            <p className="text-sm text-slate-300 max-w-sm">
+              Mengarahkan Anda ke Portal Partner...
+            </p>
           </div>
         </body>
       </html>
@@ -1026,6 +1079,24 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
 
           {/* Bottom */}
           <div style={{ padding: '8px', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
+            {isOwner && (
+              <Link
+                href="/partner"
+                onClick={() => setIsMobileMenuOpen(false)}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: '10px',
+                  padding: '8px 12px', borderRadius: '7px',
+                  fontSize: '11px', fontWeight: 600, textDecoration: 'none',
+                  color: pathname.startsWith('/partner') ? '#93C5FD' : 'rgba(255,254,249,0.72)',
+                  background: pathname.startsWith('/partner') ? 'rgba(59,130,246,0.16)' : 'transparent',
+                  textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '2px',
+                  transition: 'all 0.15s',
+                }}
+              >
+                <span style={{ fontSize: '13px' }}>🤝</span>
+                Portal Partner
+              </Link>
+            )}
             {isPlatformSuperadmin(userProfile?.email) && (
               <Link
                 href="/platform-admin"

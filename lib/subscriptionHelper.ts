@@ -325,6 +325,7 @@ export function isBillingExemptPath(pathname: string): boolean {
     pathname.startsWith('/reset-password') ||
     pathname.startsWith('/offline') ||
     pathname.startsWith('/billing') ||
+    pathname.startsWith('/partner') ||
     pathname.startsWith('/platform-admin')
   )
 }

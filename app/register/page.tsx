@@ -1,7 +1,8 @@
 "use client"
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { registerAction } from '@/app/auth/actions'
 import { useRouter } from 'next/navigation'
+import { normalizeReferralCode } from '@/lib/partnerHelper'
 
 const features = [
   {
@@ -52,6 +53,15 @@ export default function Register() {
   const [confirmPassword, setConfirmPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
+  const refCode = useSyncExternalStore(
+    () => () => undefined,
+    () => {
+      if (typeof window === 'undefined') return null
+      const rawRef = new URLSearchParams(window.location.search).get('ref')
+      return rawRef ? normalizeReferralCode(rawRef) : null
+    },
+    () => null
+  )
   const [loading, setLoading] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
   const [successMsg, setSuccessMsg] = useState('')
@@ -81,6 +91,9 @@ export default function Register() {
     formData.append('password', password)
     formData.append('confirmPassword', confirmPassword)
     formData.append('fullName', fullName)
+    if (refCode) {
+      formData.append('refCode', refCode)
+    }
 
     const res = await registerAction(formData)
 
@@ -330,6 +343,24 @@ export default function Register() {
             <p style={{ color: 'var(--su-text-muted)', marginTop: 8, fontSize: 15, lineHeight: 1.6 }}>
               Buat akun gratis dan kelola bisnis Anda dengan lebih cerdas.
             </p>
+            {refCode && (
+              <div style={{
+                marginTop: 12,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '6px 12px',
+                borderRadius: 99,
+                background: '#EFF6FF',
+                border: '1px solid #BFDBFE',
+                color: '#1D4ED8',
+                fontSize: 12,
+                fontWeight: 700,
+              }}>
+                <span>🤝</span>
+                <span>Diundang oleh Partner: <strong>{refCode}</strong></span>
+              </div>
+            )}
           </div>
 
           {/* Form */}
@@ -726,6 +757,16 @@ export default function Register() {
               onMouseLeave={e => (e.currentTarget.style.borderBottomColor = 'transparent')}
             >
               Masuk ke akun Anda
+            </a>
+          </p>
+
+          <p style={{ textAlign: 'center', fontSize: 12, color: 'var(--su-text-muted)', fontWeight: 500, marginTop: 10 }}>
+            Ingin daftar khusus sebagai Partner / Affiliate tanpa membuat bisnis?{' '}
+            <a
+              href="/partner/register"
+              style={{ color: '#4F46E5', fontWeight: 700, textDecoration: 'none' }}
+            >
+              Daftar Portal Partner →
             </a>
           </p>
 

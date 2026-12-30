@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import Link from 'next/link'
 import { clearServiceWorkerPageCaches, clearUserScopedLocalStorage } from '@/lib/localCacheGuards'
+import { safeInternalRedirectPath } from '@/lib/partnerHelper'
 
 function LoginForm() {
   const [email, setEmail] = useState('')
@@ -95,13 +96,12 @@ function LoginForm() {
         void clearServiceWorkerPageCaches()
       }
 
-      // Immediate redirect
+      // Immediate redirect (Pure Partners route straight to /partner in 1 hop; OWASP safe internal path)
       const nextParam = searchParams.get('next')
-      if (nextParam && nextParam.startsWith('/')) {
-        window.location.href = nextParam
-      } else {
-        window.location.href = '/onboarding'
-      }
+      const fallbackTarget = (res && 'defaultRedirect' in res && typeof res.defaultRedirect === 'string')
+        ? res.defaultRedirect
+        : '/onboarding'
+      window.location.href = safeInternalRedirectPath(nextParam, fallbackTarget)
     } catch (err: any) {
       console.error('[Login] Login error:', err)
       // Deteksi versi usang saat deploy (deployment skew)
@@ -269,8 +269,16 @@ function LoginForm() {
           </div>
         )}
 
-        <div className="mt-8 pt-6 border-t border-slate-100 text-center text-sm font-medium text-slate-600">
-          Belum punya akun? <Link href="/register" className="text-blue-600 font-bold hover:underline">Daftar di sini</Link>
+        <div className="mt-8 pt-6 border-t border-slate-100 text-center space-y-2 text-sm font-medium text-slate-600">
+          <div>
+            Belum punya akun? <Link href="/register" className="text-blue-600 font-bold hover:underline">Daftar di sini</Link>
+          </div>
+          <div className="text-xs text-slate-500">
+            Ingin bergabung sebagai Affiliate / Partner?{' '}
+            <Link href="/partner/register" className="text-indigo-600 font-bold hover:underline">
+              Daftar Portal Partner →
+            </Link>
+          </div>
         </div>
       </div>
     </div>

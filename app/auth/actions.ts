@@ -103,7 +103,23 @@ export async function loginAction(formData: FormData) {
     return { error: error.message }
   }
 
-  return { success: true }
+  let defaultRedirect = '/onboarding'
+  try {
+    const { data: { user: signedInUser } } = await supabase.auth.getUser()
+    if (signedInUser?.id) {
+      const { getAdminSupabase } = await import('@/lib/supabaseServer')
+      const { checkUserPartnerEligibilityServer } = await import('@/lib/partnerServer')
+      const admin = getAdminSupabase()
+      const elig = await checkUserPartnerEligibilityServer(signedInUser.id, admin)
+      if (!elig.isOwner && !elig.hasStaffAssignment && elig.existingPartner) {
+        defaultRedirect = '/partner'
+      }
+    }
+  } catch {
+    // Non-blocking fallback to /onboarding
+  }
+
+  return { success: true, defaultRedirect }
 }
 
 export async function resendVerificationAction(rawEmail: string) {
@@ -158,6 +174,8 @@ export async function registerAction(formData: FormData) {
   const password = formData.get('password') as string
   const confirmPassword = formData.get('confirmPassword') as string
   const fullName = formData.get('fullName') as string
+  const mode = (formData.get('mode') as string | null) === 'partner' ? 'partner' : 'business'
+  const explicitRefCode = (formData.get('refCode') as string | null) || null
 
   if (!rawEmail || !password || !fullName) {
     return { error: 'Semua bidang harus diisi.' }
@@ -174,14 +192,19 @@ export async function registerAction(formData: FormData) {
   const email = rawEmail.trim().toLowerCase()
   const supabase = await createClient()
   const origin = await getAppOrigin()
+  const callbackUrl = mode === 'partner'
+    ? `${origin}/auth/callback?next=/partner`
+    : `${origin}/auth/callback`
+
   const { data, error } = await supabase.auth.signUp({
     email,
     password,
     options: {
       data: {
         full_name: fullName,
+        registration_mode: mode,
       },
-      emailRedirectTo: `${origin}/auth/callback`,
+      emailRedirectTo: callbackUrl,
     },
   })
 
@@ -203,7 +226,7 @@ export async function registerAction(formData: FormData) {
             type: 'signup',
             email,
             options: {
-              emailRedirectTo: `${origin}/auth/callback`,
+              emailRedirectTo: callbackUrl,
             },
           })
         } catch (resendErr) {
@@ -231,11 +254,46 @@ export async function registerAction(formData: FormData) {
       full_name: fullName,
       role: 'admin'
     }, { onConflict: 'id' })
+
+    // Partner mode: immediately auto-approve & activate partner profile
+    if (mode === 'partner') {
+      try {
+        const { activatePartnerAccountServer } = await import('@/lib/partnerServer')
+        await activatePartnerAccountServer({
+          userId: data.user.id,
+          fullName,
+          email,
+          supabaseAdmin: admin,
+        })
+      } catch (partnerErr) {
+        console.warn('[registerAction] Partner auto-activation warning:', partnerErr)
+      }
+    }
+
+    // Lock referral attribution permanently on server (survives cross-device confirmation & 30d trial)
+    try {
+      const { cookies } = await import('next/headers')
+      const cookieStore = await cookies()
+      const { PARTNER_COOKIE_FIRST, PARTNER_COOKIE_LAST, PARTNER_COOKIE_UTM } = await import('@/lib/partnerHelper')
+      const { lockSignupReferralAttributionServer } = await import('@/lib/partnerServer')
+      await lockSignupReferralAttributionServer({
+        referredUserId: data.user.id,
+        referredEmail: email,
+        explicitRefCode,
+        firstRefCookieRaw: cookieStore.get(PARTNER_COOKIE_FIRST)?.value || null,
+        lastRefCookieRaw: cookieStore.get(PARTNER_COOKIE_LAST)?.value || null,
+        utmCookieRaw: cookieStore.get(PARTNER_COOKIE_UTM)?.value || null,
+        supabaseAdmin: admin,
+      })
+    } catch (refErr) {
+      console.warn('[registerAction] Referral attribution lock warning:', refErr)
+    }
   }
 
   return { 
     success: true,
-    requiresConfirmation: !data?.session
+    requiresConfirmation: !data?.session,
+    mode,
   }
 }
 

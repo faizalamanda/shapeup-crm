@@ -70,6 +70,7 @@ export default function Home() {
             <a href="#demo" className="hover:text-amber-400 transition-colors">Showcase Demo</a>
             <a href="#kalkulator" className="hover:text-amber-400 transition-colors">Kalkulator Repeat Order</a>
             <a href="#omnichannel" className="hover:text-amber-400 transition-colors">POS & Invoice</a>
+            <Link href="/partner/register" className="hover:text-amber-400 transition-colors text-amber-300">Program Partner</Link>
             <a href="#faq" className="hover:text-amber-400 transition-colors">FAQ</a>
           </nav>
 
@@ -725,6 +726,7 @@ export default function Home() {
           <div className="flex items-center gap-6 text-slate-400">
             <Link href="/login" className="hover:text-slate-200">Login</Link>
             <Link href="/register" className="hover:text-slate-200">Register</Link>
+            <Link href="/partner/register" className="hover:text-amber-300 text-amber-400 font-semibold">Program Partner</Link>
             <a href="#fitur" className="hover:text-slate-200">Fitur</a>
             <a href="#faq" className="hover:text-slate-200">Bantuan & FAQ</a>
           </div>

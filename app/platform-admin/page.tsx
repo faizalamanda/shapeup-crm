@@ -8,6 +8,7 @@ import { UniversalExportModal } from '@/components/ui/UniversalExportModal'
 import type { ExportSheetConfig } from '@/lib/fileExporter'
 import Link from 'next/link'
 import { SubscriptionManagementTab } from './components/SubscriptionManagementTab'
+import { PartnerManagementTab } from './components/PartnerManagementTab'
 
 // Types
 interface PlatformSummary {
@@ -204,8 +205,9 @@ export default function PlatformAdminDashboard() {
   const { userProfile, bizLoading } = useUserContext()
 
   // Default tab: Register Customer Baru; Ringkasan & SaaS Analytics is lazy-loaded only on click
-  const [activeTab, setActiveTab] = useState<'registrations' | 'subscriptions' | 'overview'>('registrations')
+  const [activeTab, setActiveTab] = useState<'registrations' | 'subscriptions' | 'partners' | 'overview'>('registrations')
   const [subRefreshSignal, setSubRefreshSignal] = useState(0)
+  const [partnerRefreshSignal, setPartnerRefreshSignal] = useState(0)
   const [timeframe, setTimeframe] = useState<'7' | '30' | '90' | 'all'>('30')
 
   // Overview (Ringkasan & SaaS Analytics) state
@@ -478,6 +480,8 @@ export default function PlatformAdminDashboard() {
                 fetchRegistrations()
               } else if (activeTab === 'subscriptions') {
                 setSubRefreshSignal((n) => n + 1)
+              } else if (activeTab === 'partners') {
+                setPartnerRefreshSignal((n) => n + 1)
               } else {
                 fetchMetrics(timeframe)
               }
@@ -535,6 +539,19 @@ export default function PlatformAdminDashboard() {
 
             <button
               type="button"
+              onClick={() => setActiveTab('partners')}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-bold transition-all ${
+                activeTab === 'partners'
+                  ? 'bg-[#1C1C1A] text-white shadow-sm'
+                  : 'text-[var(--su-text-muted)] hover:text-[var(--su-text)]'
+              }`}
+            >
+              <span>🤝</span>
+              <span>Partner & Affiliate</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveTab('overview')}
               className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-bold transition-all ${
                 activeTab === 'overview'
@@ -552,7 +569,9 @@ export default function PlatformAdminDashboard() {
               ? 'Memantau seluruh akun pendaftar, status aktivasi toko, dan aktivitas terakhir.'
               : activeTab === 'subscriptions'
                 ? 'Kelola paket custom, status trial 30 hari, masa tenggang 7 hari, dan pencatatan pembayaran user.'
-                : 'Metrik makro GMV, MAU, MRR, dan Power Tenants lintas platform.'}
+                : activeTab === 'partners'
+                  ? 'Kelola partner, Wallet Ledger append-only, skema komisi custom, penarikan saldo, dan kebijakan atribusi.'
+                  : 'Metrik makro GMV, MAU, MRR, dan Power Tenants lintas platform.'}
           </div>
         </div>
 
@@ -1434,6 +1453,11 @@ export default function PlatformAdminDashboard() {
         {/* ── TAB 2: PAKET & LANGGANAN USER ────────────────────────────────── */}
         {activeTab === 'subscriptions' && (
           <SubscriptionManagementTab refreshSignal={subRefreshSignal} />
+        )}
+
+        {/* ── TAB 3: PARTNER & AFFILIATE + WALLET LEDGER ───────────────────── */}
+        {activeTab === 'partners' && (
+          <PartnerManagementTab refreshSignal={partnerRefreshSignal} />
         )}
 
         {/* Universal Export Modal (Desktop + Android APK WebView + Mobile PWA) */}

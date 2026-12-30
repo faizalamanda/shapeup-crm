@@ -19,6 +19,8 @@ export interface UserContextType {
   currentUserRole: string | null
   currentUserPermissions: string[]
   isOwner: boolean
+  hasStaffAssignment: boolean
+  hasPartnerProfile: boolean
   isWabaActive: boolean
   subscription: EvaluatedSubscription | null
   subscriptionVerified: boolean
@@ -40,6 +42,8 @@ const UserContext = createContext<UserContextType>({
   currentUserRole: 'admin',
   currentUserPermissions: ['full_access'],
   isOwner: false,
+  hasStaffAssignment: false,
+  hasPartnerProfile: false,
   isWabaActive: false,
   subscription: null,
   subscriptionVerified: false,
@@ -113,6 +117,31 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
   const [isOwner, setIsOwner] = useState<boolean>(() => {
     if (typeof window !== 'undefined' && window.localStorage) {
       return localStorage.getItem('su_cached_is_owner') === 'true'
+    }
+    return false
+  })
+
+  const [hasStaffAssignment, setHasStaffAssignment] = useState<boolean>(() => {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return localStorage.getItem('su_cached_has_staff') === 'true'
+    }
+    return false
+  })
+
+  const [hasPartnerProfile, setHasPartnerProfile] = useState<boolean>(() => {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      try {
+        const saved = localStorage.getItem('su_cached_has_partner')
+        const lastUid = localStorage.getItem('su_last_logged_in_user_id')
+        if (saved) {
+          const parsed = JSON.parse(saved)
+          if (parsed && typeof parsed === 'object' && 'active' in parsed) {
+            if (!lastUid || !parsed.userId || parsed.userId === lastUid) {
+              return Boolean(parsed.active)
+            }
+          }
+        }
+      } catch {}
     }
     return false
   })
@@ -239,6 +268,8 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
           setCurrentUserRole(null)
           setCurrentUserPermissions([])
           setIsOwner(false)
+          setHasStaffAssignment(false)
+          setHasPartnerProfile(false)
           setIsWabaActive(false)
           setSubscription(null)
           setSubscriptionVerified(false)
@@ -333,15 +364,51 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
       setCurrentUserRole(contextData.currentUserRole)
       setCurrentUserPermissions(contextData.currentUserPermissions)
       setIsOwner(Boolean(contextData.isOwner))
+      setHasStaffAssignment(Boolean(contextData.hasStaffAssignment))
 
       if (contextData.businesses.length > 0) {
         setBusinessLoadStatus('ready')
         setBusinessLoadError(null)
+        // Non-blocking background partner check (0ms impact on active Owners & Staff)
+        supabase
+          .from('partners')
+          .select('id')
+          .eq('profile_id', userId)
+          .maybeSingle()
+          .then(({ data: partnerRow, error: partnerErr }) => {
+            if (loadId === loadIdRef.current && !partnerErr) {
+              const active = Boolean(partnerRow?.id)
+              setHasPartnerProfile(active)
+              try {
+                localStorage.setItem('su_cached_has_partner', JSON.stringify({ userId, active }))
+              } catch {}
+            }
+          })
       } else if (contextData.hasStaffAssignment) {
         // Staff row exists but joined business was unavailable — never show BusinessOnboarding
         setBusinessLoadStatus('error')
         setBusinessLoadError('Unit bisnis yang ditugaskan belum dapat dimuat. Silakan coba muat ulang.')
       } else {
+        // Zero-Flash Pure Partner Check: ONLY runs for accounts with 0 businesses & 0 staff assignments
+        let isPartnerUser = false
+        try {
+          const { data: partnerRow, error: partnerErr } = await supabase
+            .from('partners')
+            .select('id')
+            .eq('profile_id', userId)
+            .maybeSingle()
+          if (!partnerErr && partnerRow?.id) {
+            isPartnerUser = true
+          }
+        } catch {
+          // Graceful fallback if partner tables not migrated yet
+        }
+        if (loadId !== loadIdRef.current) return
+        setHasPartnerProfile(isPartnerUser)
+        try {
+          localStorage.setItem('su_cached_has_partner', JSON.stringify({ userId, active: isPartnerUser }))
+        } catch {}
+
         // Server confirmed 200 OK with 0 owned & 0 assigned businesses
         setBusinessLoadStatus('confirmed_empty')
         setBusinessLoadError(null)
@@ -390,6 +457,7 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
           localStorage.setItem('su_cached_role', contextData.currentUserRole)
           localStorage.setItem('su_cached_perms', JSON.stringify(contextData.currentUserPermissions))
           localStorage.setItem('su_cached_is_owner', String(Boolean(contextData.isOwner)))
+          localStorage.setItem('su_cached_has_staff', String(Boolean(contextData.hasStaffAssignment)))
         }
       } catch (e) {
         console.error('[UserContext] Error setting cache:', e)
@@ -442,6 +510,8 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
     setCurrentUserRole('admin')
     setCurrentUserPermissions(['full_access'])
     setIsOwner(false)
+    setHasStaffAssignment(false)
+    setHasPartnerProfile(false)
     setIsWabaActive(false)
     setSubscription(null)
     setSubscriptionVerified(false)
@@ -462,6 +532,7 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
           currentPath === '/' ||
           currentPath.startsWith('/login') ||
           currentPath.startsWith('/register') ||
+          currentPath.startsWith('/partner/register') ||
           currentPath.startsWith('/forgot-password') ||
           currentPath.startsWith('/reset-password') ||
           currentPath.startsWith('/auth') ||
@@ -790,6 +861,8 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
     setCurrentUserRole('admin')
     setCurrentUserPermissions(['full_access'])
     setIsOwner(false)
+    setHasStaffAssignment(false)
+    setHasPartnerProfile(false)
     setIsWabaActive(false)
     setSubscription(null)
     setSubscriptionVerified(false)
@@ -829,6 +902,8 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
     currentUserRole,
     currentUserPermissions,
     isOwner,
+    hasStaffAssignment,
+    hasPartnerProfile,
     isWabaActive,
     subscription,
     subscriptionVerified,
@@ -875,6 +950,8 @@ export function AppUserProvider({ children }: { children: React.ReactNode }) {
     currentUserRole,
     currentUserPermissions,
     isOwner,
+    hasStaffAssignment,
+    hasPartnerProfile,
     isWabaActive,
     subscription,
     subscriptionVerified,

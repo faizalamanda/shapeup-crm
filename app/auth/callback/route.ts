@@ -1,12 +1,13 @@
 import { createServerClient } from '@supabase/ssr'
 import { cookies } from 'next/headers'
 import { NextResponse } from 'next/server'
+import { safeInternalRedirectPath } from '@/lib/partnerHelper'
 
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url)
   const code = searchParams.get('code')
-  // if "next" is in param, use it as the redirect URL
-  const next = searchParams.get('next') ?? '/onboarding'
+  // if "next" is in param, validate as safe internal path (anti open-redirect)
+  const next = safeInternalRedirectPath(searchParams.get('next'), '/onboarding')
 
   if (code) {
     const cookieStore = await cookies()
