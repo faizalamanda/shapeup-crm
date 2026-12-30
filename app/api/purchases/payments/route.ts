@@ -79,6 +79,9 @@ export async function GET(req: Request) {
   try {
     // ── MODE 1: Unpaid bills grouped by vendor (or single vendor bills for payment form) ──
     if (mode === 'unpaid_by_vendor') {
+      const todayParam = searchParams.get('today') || ''
+      const hasValidClientToday = /^\d{4}-\d{2}-\d{2}$/.test(todayParam)
+
       let purchasesQuery = supabase
         .from('purchases')
         .select(
@@ -98,34 +101,33 @@ export async function GET(req: Request) {
         purchasesQuery = purchasesQuery.eq('supplier_id', validSupplierId)
       }
 
-      const [bizRes, purchasesRes, glRes, creditsRes, contactsRes] = await Promise.all([
-        supabase.from('businesses').select('timezone').eq('id', businessId).maybeSingle(),
+      let contactsQuery = supabase
+        .from('contacts')
+        .select('id, legacy_supplier_id')
+        .eq('business_id', businessId)
+
+      contactsQuery = validSupplierId
+        ? contactsQuery.eq('legacy_supplier_id', validSupplierId)
+        : contactsQuery.not('legacy_supplier_id', 'is', null)
+
+      const [bizRes, purchasesRes, creditsRes, contactsRes] = await Promise.all([
+        hasValidClientToday
+          ? Promise.resolve({ data: null })
+          : supabase.from('businesses').select('timezone').eq('id', businessId).maybeSingle(),
         purchasesQuery,
-        supabase
-          .from('v_purchase_ledger_balances')
-          .select('purchase_id, gl_payable_balance')
-          .eq('business_id', businessId),
         supabase
           .from('supplier_credits')
           .select('contact_id, balance')
           .eq('business_id', businessId)
           .gt('balance', 0),
-        supabase
-          .from('contacts')
-          .select('id, legacy_supplier_id')
-          .eq('business_id', businessId)
-          .not('legacy_supplier_id', 'is', null)
+        contactsQuery
       ])
 
       if (purchasesRes.error) {
         return NextResponse.json({ error: purchasesRes.error.message }, { status: 500 })
       }
 
-      const today = getTodayDate(bizRes.data?.timezone)
-      const glMap = new Map<string, number>()
-      for (const row of glRes.data || []) {
-        glMap.set(row.purchase_id, Number(row.gl_payable_balance || 0))
-      }
+      const today = hasValidClientToday ? todayParam : getTodayDate(bizRes.data?.timezone)
 
       const contactBySupplier = new Map<string, string>()
       for (const c of contactsRes.data || []) {
@@ -139,14 +141,12 @@ export async function GET(req: Request) {
 
       const bills = (purchasesRes.data || [])
         .map((p: any) => {
-          const docRemaining = Math.max(
+          const remaining = Math.max(
             0,
             Math.round(Number(p.grand_total || 0)) -
               Math.round(Number(p.amount_paid || 0)) -
               Math.round(Number(p.returned_payable_amount || 0))
           )
-          const glBal = glMap.has(p.id) ? Math.max(0, Math.round(glMap.get(p.id)!)) : docRemaining
-          const remaining = docRemaining > 0 ? Math.min(docRemaining, Math.max(docRemaining, glBal)) : 0
           const isOverdue = Boolean(p.due_date && p.due_date < today && remaining > 0)
           return {
             id: p.id as string,

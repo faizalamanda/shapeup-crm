@@ -8,8 +8,12 @@ import { supabase } from '@/lib/supabase'
 import { SupplierSelectCombobox, type SupplierComboboxItem } from '@/components/SupplierSelectCombobox'
 import { formatIDR, type Account } from '@/app/purchases/lib/purchaseTypes'
 import { getCachedPurchaseLookups, setCachedPurchaseLookups } from '@/app/purchases/lib/purchaseCache'
-import { upsertPaymentBatchInCache } from '../lib/paymentCache'
-import type { PurchasePaymentBatchItem, UnpaidBillItem } from '../lib/paymentTypes'
+import {
+  getCachedUnpaidVendors,
+  setCachedUnpaidVendors,
+  upsertPaymentBatchInCache
+} from '../lib/paymentCache'
+import type { PurchasePaymentBatchItem, UnpaidBillItem, UnpaidVendorGroup } from '../lib/paymentTypes'
 
 function getTodayLocal(tz?: string | null): string {
   try {
@@ -88,13 +92,120 @@ function NewPurchasePaymentFormInner() {
   const idempotencyKeyRef = useRef<string>(generateIdempotencyKey())
   const isSubmittingRef = useRef(false)
 
+  // 0ms Pre-warmed Unpaid Vendors Map + Race-Condition & Anti-Clobber Guards
+  const unpaidByVendorRef = useRef<Map<string, UnpaidVendorGroup>>(new Map())
+  const hasCacheSnapshotRef = useRef(false)
+  const prefetchedRef = useRef(false)
+  const prefetchInFlightRef = useRef(false)
+  const supplierIdRef = useRef(supplierId)
+  const businessIdRef = useRef(businessId)
+  const hasUserEditedAllocRef = useRef(false)
+  const billFetchAbortRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    supplierIdRef.current = supplierId
+  }, [supplierId])
+
+  useEffect(() => {
+    businessIdRef.current = businessId
+  }, [businessId])
+
   useEffect(() => {
     setDate(today)
   }, [today])
 
+  const applyVendorBills = useCallback(
+    (list: UnpaidBillItem[], creditBal: number, contactId: string | null, preserveUserEdits = false) => {
+      setBills(list)
+      setCreditBalance(creditBal)
+      setCreditContactId(contactId)
+
+      if (preserveUserEdits) {
+        const validIds = new Set(list.map(b => b.id))
+        setAllocMap(prev => {
+          const next: Record<string, string> = {}
+          for (const [k, v] of Object.entries(prev)) {
+            if (validIds.has(k)) next[k] = v
+          }
+          return next
+        })
+        return
+      }
+
+      setUseSupplierCredit(false)
+      const initMap: Record<string, string> = {}
+      if (list.length === 1) {
+        initMap[list[0].id] = String(list[0].remaining)
+      }
+      setAllocMap(initMap)
+      setWriteOffMap({})
+      setTransferBudget(list.length === 1 ? String(list[0].remaining) : '')
+    },
+    []
+  )
+
+  const prefetchAllUnpaidVendors = useCallback(async () => {
+    if (!businessId) return
+    const targetBizId = businessId
+    prefetchInFlightRef.current = true
+    try {
+      const res = await fetch(
+        `/api/purchases/payments?mode=unpaid_by_vendor&business_id=${encodeURIComponent(targetBizId)}&today=${encodeURIComponent(today)}`,
+        { headers: { 'x-business-id': targetBizId } }
+      )
+      const json = await res.json().catch(() => null)
+      if (!res.ok || !Array.isArray(json?.vendors) || businessIdRef.current !== targetBizId) return
+
+      const map = new Map<string, UnpaidVendorGroup>()
+      for (const v of json.vendors as UnpaidVendorGroup[]) {
+        if (v.supplier_id) map.set(v.supplier_id, v)
+      }
+      unpaidByVendorRef.current = map
+      hasCacheSnapshotRef.current = true
+      prefetchedRef.current = true
+      setCachedUnpaidVendors(targetBizId, json.vendors, json.today || today)
+
+      const activeSup = supplierIdRef.current
+      if (activeSup) {
+        const grp = map.get(activeSup)
+        applyVendorBills(
+          grp?.bills || [],
+          Number(grp?.supplier_credit_balance || 0),
+          grp?.contact_id || null,
+          hasUserEditedAllocRef.current
+        )
+        setBillsLoading(false)
+      }
+    } catch {
+      /* fallback to on-demand single-vendor fetch */
+    } finally {
+      if (businessIdRef.current === targetBizId) {
+        prefetchInFlightRef.current = false
+      }
+    }
+  }, [businessId, today, applyVendorBills])
+
   // 0ms Hydrate suppliers & accounts from shared purchaseCache, then SWR refresh
+  // Also pre-warm unpaid vendors map so selecting any vendor renders bills in 0ms
   useEffect(() => {
     if (!businessId) return
+
+    unpaidByVendorRef.current = new Map()
+    hasCacheSnapshotRef.current = false
+    prefetchedRef.current = false
+
+    const cachedUnpaid = getCachedUnpaidVendors(businessId)
+    if (cachedUnpaid && Array.isArray(cachedUnpaid.vendors)) {
+      const map = new Map<string, UnpaidVendorGroup>()
+      for (const v of cachedUnpaid.vendors) {
+        if (v.supplier_id) map.set(v.supplier_id, v)
+      }
+      unpaidByVendorRef.current = map
+      hasCacheSnapshotRef.current = true
+    }
+
+    prefetchAllUnpaidVendors()
+
     const cached = getCachedPurchaseLookups(businessId)
     if (cached) {
       setSuppliers(cached.suppliers || [])
@@ -143,53 +254,90 @@ function NewPurchasePaymentFormInner() {
     return () => {
       cancelled = true
     }
-  }, [businessId])
+  }, [businessId, prefetchAllUnpaidVendors])
 
-  // Load unpaid bills & supplier credit when supplier changes
+  // Load unpaid bills & supplier credit when supplier changes (0ms from pre-warmed map)
   const loadVendorBills = useCallback(
     async (targetSupplierId: string) => {
+      billFetchAbortRef.current?.abort()
+      hasUserEditedAllocRef.current = false
+
       if (!businessId || !targetSupplierId) {
         setBills([])
         setAllocMap({})
         setWriteOffMap({})
+        setTransferBudget('')
         setCreditBalance(0)
         setCreditContactId(null)
         setUseSupplierCredit(false)
+        setBillsLoading(false)
         return
       }
-      setBillsLoading(true)
+
+      const cachedGroup = unpaidByVendorRef.current.get(targetSupplierId)
+
+      // 0ms Instant Path: fresh prefetch already completed in this session
+      if (prefetchedRef.current) {
+        applyVendorBills(
+          cachedGroup?.bills || [],
+          Number(cachedGroup?.supplier_credit_balance || 0),
+          cachedGroup?.contact_id || null,
+          false
+        )
+        setBillsLoading(false)
+        return
+      }
+
+      // 0ms Instant Hydration from L1/L2 cache while background prefetch finishes
+      const hydratedFromCache = hasCacheSnapshotRef.current
+      if (hydratedFromCache) {
+        applyVendorBills(
+          cachedGroup?.bills || [],
+          Number(cachedGroup?.supplier_credit_balance || 0),
+          cachedGroup?.contact_id || null,
+          false
+        )
+        setBillsLoading(false)
+        if (prefetchInFlightRef.current) return
+      } else {
+        setBillsLoading(true)
+      }
+
+      const controller = new AbortController()
+      billFetchAbortRef.current = controller
       try {
         const res = await fetch(
-          `/api/purchases/payments?mode=unpaid_by_vendor&supplier_id=${encodeURIComponent(targetSupplierId)}&business_id=${encodeURIComponent(businessId)}`,
-          { headers: { 'x-business-id': businessId } }
+          `/api/purchases/payments?mode=unpaid_by_vendor&supplier_id=${encodeURIComponent(targetSupplierId)}&business_id=${encodeURIComponent(businessId)}&today=${encodeURIComponent(today)}`,
+          { headers: { 'x-business-id': businessId }, signal: controller.signal }
         )
         const json = await res.json().catch(() => null)
+        if (controller.signal.aborted || supplierIdRef.current !== targetSupplierId) return
         if (res.ok) {
           const list: UnpaidBillItem[] = Array.isArray(json?.bills) ? json.bills : []
-          setBills(list)
-          setCreditBalance(Number(json?.supplier_credit?.balance || 0))
-          setCreditContactId(json?.supplier_credit?.contact_id || null)
-          setUseSupplierCredit(false)
-          // Pre-fill empty allocations (user can click Lunasi Semua or Auto-Alokasi)
-          const initMap: Record<string, string> = {}
-          if (list.length === 1) {
-            initMap[list[0].id] = String(list[0].remaining)
-          }
-          setAllocMap(initMap)
-          setWriteOffMap({})
-          setTransferBudget(list.length === 1 ? String(list[0].remaining) : '')
+          applyVendorBills(
+            list,
+            Number(json?.supplier_credit?.balance || 0),
+            json?.supplier_credit?.contact_id || null,
+            hydratedFromCache && hasUserEditedAllocRef.current
+          )
         }
-      } catch (err) {
+      } catch (err: unknown) {
+        if (err instanceof DOMException && err.name === 'AbortError') return
         console.error('loadVendorBills error:', err)
       } finally {
-        setBillsLoading(false)
+        if (!controller.signal.aborted) {
+          setBillsLoading(false)
+        }
       }
     },
-    [businessId]
+    [businessId, today, applyVendorBills]
   )
 
   useEffect(() => {
-    if (supplierId) loadVendorBills(supplierId)
+    loadVendorBills(supplierId)
+    return () => {
+      billFetchAbortRef.current?.abort()
+    }
   }, [supplierId, loadVendorBills])
 
   const paymentAccounts = useMemo(
@@ -220,6 +368,7 @@ function NewPurchasePaymentFormInner() {
 
   // Zoho-style FIFO Auto-Allocate (Oldest Due First)
   const handleAutoAllocate = (customAmount?: number) => {
+    hasUserEditedAllocRef.current = true
     const budget = Math.round(
       customAmount !== undefined
         ? customAmount
@@ -243,12 +392,14 @@ function NewPurchasePaymentFormInner() {
   }
 
   const handlePayAllFull = () => {
+    hasUserEditedAllocRef.current = true
     const maxBudget = useSupplierCredit ? Math.min(totalOutstanding, creditBalance) : totalOutstanding
     setTransferBudget(String(maxBudget))
     handleAutoAllocate(maxBudget)
   }
 
   const toggleBillCheck = (bill: UnpaidBillItem, checked: boolean) => {
+    hasUserEditedAllocRef.current = true
     setAllocMap(prev => {
       const next = { ...prev }
       if (checked) {
@@ -272,6 +423,10 @@ function NewPurchasePaymentFormInner() {
     setNotes('')
     setUseSupplierCredit(false)
     setShowWriteOff(false)
+    unpaidByVendorRef.current = new Map()
+    hasCacheSnapshotRef.current = false
+    prefetchedRef.current = false
+    prefetchAllUnpaidVendors()
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -602,6 +757,7 @@ function NewPurchasePaymentFormInner() {
                   type="checkbox"
                   checked={useSupplierCredit}
                   onChange={e => {
+                    hasUserEditedAllocRef.current = true
                     const checked = e.target.checked
                     setUseSupplierCredit(checked)
                     if (checked) {
@@ -650,7 +806,12 @@ function NewPurchasePaymentFormInner() {
           </div>
 
           {/* Step 2: Bill Allocation (Zoho Auto-FIFO + Manual Override) */}
-          <div className="bg-white border border-slate-200/90 rounded-xl shadow-2xs overflow-hidden">
+          <div
+            onChangeCapture={() => {
+              hasUserEditedAllocRef.current = true
+            }}
+            className="bg-white border border-slate-200/90 rounded-xl shadow-2xs overflow-hidden"
+          >
             <div className="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
