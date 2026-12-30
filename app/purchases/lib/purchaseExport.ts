@@ -4,6 +4,7 @@ import { formatDisplayDate } from '@/lib/timeUtils'
 import {
   derivePurchaseStatus,
   getPurchaseBalance,
+  getPurchaseReturnStatus,
   Purchase,
   PURCHASE_VIEWS,
   PurchaseView
@@ -41,6 +42,7 @@ export async function exportPurchasesToFile({
 }: ExportPurchasesOptions): Promise<void> {
   const summaryRows = purchases.map(p => {
     const derived = derivePurchaseStatus(p, today)
+    const retStatus = getPurchaseReturnStatus(p)
     const balance = p.document_status === 'void' ? 0 : getPurchaseBalance(p)
     return {
       'No. Pembelian': p.purchase_number,
@@ -48,7 +50,7 @@ export async function exportPurchasesToFile({
       'Jatuh Tempo': p.due_date ? formatDisplayDate(p.due_date, 'short', timezone) : '-',
       'Pemasok': p.suppliers?.name || 'Tanpa Pemasok',
       'Ref. Pemasok': p.supplier_reference || '-',
-      'Status': derived.label,
+      'Status': retStatus.level !== 'none' ? `${derived.label} (${retStatus.label})` : derived.label,
       'Penerimaan': receiptStatusLabel(p.receipt_status),
       'Pembayaran': paymentStatusLabel(p.payment_status),
       'Subtotal (Rp)': Math.round(Number(p.subtotal || 0)),
@@ -57,7 +59,7 @@ export async function exportPurchasesToFile({
       'Pajak (Rp)': Math.round(Number(p.tax_total || 0)),
       'Total (Rp)': Math.round(Number(p.grand_total || 0)),
       'Dibayar (Rp)': Math.round(Number(p.amount_paid || 0)),
-      'Retur (Rp)': Math.round(Number(p.returned_payable_amount || 0)),
+      'Retur (Rp)': Math.round(retStatus.returnedTotal),
       'Sisa Tagihan (Rp)': Math.round(balance),
       'Catatan': p.notes || ''
     }

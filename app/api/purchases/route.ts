@@ -208,6 +208,8 @@ export async function GET(req: Request) {
       query = query.eq('document_status', 'ordered').neq('payment_status', 'paid').lt('due_date', today)
     } else if (view === 'completed') {
       query = query.eq('document_status', 'ordered').eq('receipt_status', 'full').eq('payment_status', 'paid')
+    } else if (view === 'returned') {
+      query = query.eq('document_status', 'ordered').gt('returned_total_amount', 0)
     } else if (view === 'void') {
       query = query.eq('document_status', 'void')
     }

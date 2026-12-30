@@ -1,4 +1,4 @@
-import { PURCHASE_VIEWS, type Account, type Purchase, type PurchaseSummary, type Supplier } from './purchaseTypes'
+import { PURCHASE_VIEWS, type Account, type Purchase, type PurchaseReturn, type PurchaseSummary, type Supplier } from './purchaseTypes'
 import type { BusinessTaxRate } from '@/lib/taxEngine'
 
 type CacheEntry<T> = { data: T; ts: number }
@@ -28,6 +28,7 @@ const summaryMemCache = new Map<string, CacheEntry<PurchaseSummary>>()
 const lookupMemCache = new Map<string, CacheEntry<PurchaseLookupCacheData>>()
 const productsMemCache = new Map<string, CacheEntry<unknown[]>>()
 const paymentsMemCache = new Map<string, CacheEntry<PurchasePaymentCacheRow[]>>()
+const returnsMemCache = new Map<string, CacheEntry<PurchaseReturn[]>>()
 
 const STORAGE_NS = 'su_purchases_v2_'
 const LIST_PREFIX = `${STORAGE_NS}list_`
@@ -36,6 +37,7 @@ const SUMMARY_PREFIX = `${STORAGE_NS}summary_`
 const LOOKUP_PREFIX = `${STORAGE_NS}lookup_`
 const PRODUCTS_PREFIX = `${STORAGE_NS}products_`
 const PAYMENTS_PREFIX = `${STORAGE_NS}payments_`
+const RETURNS_PREFIX = `${STORAGE_NS}returns_`
 
 const BROADCAST_CHANNEL = 'su_purchases_sync_v1'
 const CUSTOM_EVENT = 'shapeup:purchases_updated'
@@ -77,6 +79,7 @@ export function subscribePurchasesSync(businessId: string, onSync: (purchaseId?:
     summaryMemCache.delete(`${SUMMARY_PREFIX}${businessId}`)
     if (ev.data.purchaseId) {
       paymentsMemCache.delete(`${PAYMENTS_PREFIX}${businessId}_${ev.data.purchaseId}`)
+      returnsMemCache.delete(`${RETURNS_PREFIX}${businessId}_${ev.data.purchaseId}`)
     }
     onSync(ev.data.purchaseId)
   }
@@ -341,6 +344,40 @@ export function invalidatePurchasePaymentsCache(businessId: string, purchaseId: 
   }
 }
 
+export function getCachedPurchaseReturns(businessId: string, purchaseId: string): PurchaseReturn[] | null {
+  if (!businessId || !purchaseId) return null
+  const key = `${RETURNS_PREFIX}${businessId}_${purchaseId}`
+  const mem = returnsMemCache.get(key)
+  if (mem) return mem.data
+  const stored = readStorage<PurchaseReturn[]>(key)
+  if (stored) {
+    returnsMemCache.set(key, stored)
+    return stored.data
+  }
+  return null
+}
+
+export function setCachedPurchaseReturns(businessId: string, purchaseId: string, rows: PurchaseReturn[]): void {
+  if (!businessId || !purchaseId) return
+  const key = `${RETURNS_PREFIX}${businessId}_${purchaseId}`
+  const entry = { data: rows, ts: Date.now() }
+  returnsMemCache.set(key, entry)
+  writeStorage(key, entry)
+}
+
+export function invalidatePurchaseReturnsCache(businessId: string, purchaseId: string): void {
+  if (!businessId || !purchaseId) return
+  const key = `${RETURNS_PREFIX}${businessId}_${purchaseId}`
+  returnsMemCache.delete(key)
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.removeItem(key)
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 const KNOWN_VIEW_KEYS = PURCHASE_VIEWS.map(v => v.key).sort((a, b) => b.length - a.length)
 
 function extractViewFromSuffix(suffix: string): string {
@@ -367,6 +404,9 @@ export function upsertPurchaseInCache(businessId: string, saved: Purchase, isEdi
     if (view === 'awaiting_goods') return doc === 'ordered' && rec !== 'full'
     if (view === 'unpaid') return doc === 'ordered' && saved.payment_status !== 'paid'
     if (view === 'completed') return doc === 'ordered' && rec === 'full' && saved.payment_status === 'paid'
+    if (view === 'returned') {
+      return doc === 'ordered' && Math.max(Number(saved.returned_total_amount || 0), Number(saved.returned_payable_amount || 0)) > 0.01
+    }
     return true
   }
 

@@ -102,7 +102,7 @@ export type Purchase = {
 }
 
 /** List views (Zoho-style "View" dropdown). */
-export type PurchaseView = 'all' | 'draft' | 'ordered' | 'awaiting_goods' | 'unpaid' | 'overdue' | 'completed' | 'void'
+export type PurchaseView = 'all' | 'draft' | 'ordered' | 'awaiting_goods' | 'unpaid' | 'overdue' | 'completed' | 'returned' | 'void'
 
 export const PURCHASE_VIEWS: { key: PurchaseView; label: string }[] = [
   { key: 'all', label: 'Semua Pembelian' },
@@ -112,6 +112,7 @@ export const PURCHASE_VIEWS: { key: PurchaseView; label: string }[] = [
   { key: 'unpaid', label: 'Belum Dibayar' },
   { key: 'overdue', label: 'Jatuh Tempo' },
   { key: 'completed', label: 'Selesai' },
+  { key: 'returned', label: 'Ada Retur' },
   { key: 'void', label: 'Void' }
 ]
 
@@ -172,6 +173,42 @@ export type DerivedStatus = {
   label: string
   tone: 'gray' | 'blue' | 'purple' | 'amber' | 'red' | 'green'
   overdueDays: number
+}
+
+export type PurchaseReturnStatus = {
+  level: 'none' | 'partial' | 'full'
+  label: string
+  returnedTotal: number
+  returnedPayable: number
+}
+
+/**
+ * Safely derives return status for both legacy rows (where returned_* may be null/undefined)
+ * and new rows with active posted returns. Excludes draft/void documents.
+ */
+export function getPurchaseReturnStatus(
+  p: Pick<Purchase, 'document_status' | 'grand_total' | 'other_fees' | 'returned_total_amount' | 'returned_payable_amount'>
+): PurchaseReturnStatus {
+  const doc = p.document_status || 'ordered'
+  if (doc === 'draft' || doc === 'void') {
+    return { level: 'none', label: '', returnedTotal: 0, returnedPayable: 0 }
+  }
+  const returnedPayable = Math.max(0, Number(p.returned_payable_amount || 0))
+  const returnedTotal = Math.max(returnedPayable, Number(p.returned_total_amount || 0))
+  if (returnedTotal <= 0.01) {
+    return { level: 'none', label: '', returnedTotal: 0, returnedPayable: 0 }
+  }
+  const grandTotal = Math.max(0, Number(p.grand_total || 0))
+  const otherFees = Math.max(0, Number(p.other_fees || 0))
+  // Other fees (e.g. shipping) are not part of item returns; compare against returnable goods+tax base
+  const returnableBase = Math.max(0, grandTotal - otherFees)
+  const isFull = returnableBase > 0 ? returnedTotal >= returnableBase - 1 : returnedTotal >= grandTotal - 1
+  return {
+    level: isFull ? 'full' : 'partial',
+    label: isFull ? 'Diretur Penuh' : 'Diretur Sebagian',
+    returnedTotal,
+    returnedPayable
+  }
 }
 
 /**
