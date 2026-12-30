@@ -51,6 +51,7 @@ Seluruh RPC memakai `SECURITY DEFINER SET search_path = public` + Tenant Guard +
 
 ## 4. Performa 0ms, Optimistic Upsert & Non-Modal HCI UX
 - **API Fast-Path (`sin1`):** `app/api/purchases/payments/route.ts` & `[id]/void/route.ts` memakai `preferredRegion = 'sin1'`, explicit `business_id`, `v_purchase_ledger_balances` untuk KPI *Total Hutang* & *Jatuh Tempo*, serta `accountMapById` in-memory lookup (menghindari potensi PostgREST `PGRST201` karena `purchase_payments` memiliki 2 FK ke `accounts`).
+- **TypeScript PostgREST Nested Relation Guard:** Tanpa generated DB types, `@supabase/supabase-js` menginferensi relasi bersarang (`suppliers:supplier_id (...)`, `purchases:purchase_id (...)`) sebagai array `[]` sehingga akses `row.suppliers?.name` gagal saat `next build`. Wajib ketik eksplisit `const rows: any[] = res.data || []` saat deklarasi variabel hasil query relasi bersarang.
 - **0ms Cache & Cross-Module Sync (`app/purchases/payments/lib/paymentCache.ts`):**
   - Namespace `su_purchase_payments_v1_*` (otomatis dibersihkan `clearUserScopedLocalStorage()` saat logout/ganti akun).
   - `upsertPaymentBatchInCache()` melakukan view-aware optimistic upsert pada daftar pembayaran **dan** langsung memperbarui `purchaseCache.ts` (`/purchases`), serta mendengar kedua `BroadcastChannel` (`su_purchase_payments_sync_v1` & `su_purchases_sync_v1`).
