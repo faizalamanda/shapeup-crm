@@ -335,7 +335,7 @@ export async function GET(req: Request) {
     // Group child payments by batch_id
     const paymentsByBatch = new Map<string, any[]>()
     const legacyRows: any[] = []
-    for (const p of payRows) {
+    for (const p of payRows as any[]) {
       if (p.batch_id) {
         const arr = paymentsByBatch.get(p.batch_id) || []
         arr.push(p)
