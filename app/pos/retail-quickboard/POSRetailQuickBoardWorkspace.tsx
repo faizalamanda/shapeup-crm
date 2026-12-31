@@ -242,6 +242,22 @@ export default function POSRetailQuickBoardWorkspace({
     }
   }, [])
 
+  const [isModernDesktopGpu, setIsModernDesktopGpu] = useState(false)
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    if (reducedMotion) return
+    const cores = typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number'
+      ? navigator.hardwareConcurrency
+      : 4
+    const mem = typeof navigator !== 'undefined' && typeof (navigator as any).deviceMemory === 'number'
+      ? (navigator as any).deviceMemory
+      : 4
+    if (cores >= 4 && mem >= 4) {
+      setIsModernDesktopGpu(true)
+    }
+  }, [])
+
   useEffect(() => {
     return () => {
       if (scanToastTimerRef.current) clearTimeout(scanToastTimerRef.current)
@@ -1203,14 +1219,15 @@ export default function POSRetailQuickBoardWorkspace({
 
   return (
     <div
-      className="h-[100dvh] w-full flex flex-col bg-[#1D4ED8] text-slate-900 overflow-hidden select-none lg:px-2.5 lg:pb-2.5"
+      data-modern-gpu={isModernDesktopGpu ? '1' : '0'}
+      className="su-pos-brand-frame h-[100dvh] w-full flex flex-col text-slate-900 overflow-hidden select-none lg:px-1.5 lg:pb-1.5"
       style={{
         overscrollBehavior: 'none',
         touchAction: 'pan-y'
       }}
     >
-      {/* Top Brand Chrome (ShapeUp Royal Blue #1D4ED8 + PWA Emblem + Elevated White Active Tab) */}
-      <header className="h-12 shrink-0 bg-[#1D4ED8] text-white px-2.5 lg:px-0.5 flex items-end justify-between gap-2">
+      {/* Top Brand Chrome (Solid #1D4ED8 fallback, seamless progressive gradient on modern desktop) */}
+      <header className="h-12 shrink-0 bg-[#1D4ED8] lg:bg-transparent text-white px-2.5 lg:px-0.5 flex items-end justify-between gap-2">
         <div className="flex items-end gap-2 min-w-0 h-full pb-1.5 lg:pb-0">
           <div className="flex items-center gap-2 self-center shrink-0">
             <ShapeUpBrandMark className="w-7 h-7 shrink-0 rounded-lg ring-1 ring-white/30" aria-hidden="true" />
