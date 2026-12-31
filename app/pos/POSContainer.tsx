@@ -133,7 +133,6 @@ export default function POSContainer() {
       syncRetailQuickBoardUrl(false)
       setCurrentView('fnb_beta')
     } else if (modeInfo.isRetail && getRetailTemplate(activeBusiness?.id) === 'quickboard') {
-      syncRetailQuickBoardUrl(true)
       setCurrentView('retail_quickboard')
     } else {
       syncRetailQuickBoardUrl(false)
@@ -170,6 +169,26 @@ export default function POSContainer() {
     currentView === 'workspace' || currentView === 'fnb_beta' || currentView === 'retail_quickboard',
     handleBackToHub
   )
+
+  // Sync ?view=retail_quickboard AFTER useModalBackHandler has pushed/popped its history entry.
+  // Otherwise useModalBackHandler's 50ms cleanup history.back() lands on the prior entry with the stale query param.
+  useEffect(() => {
+    if (!hasCheckedReloadUrlRef.current && isRetailQuickBoardUrlActive()) return
+
+    if (currentView === 'retail_quickboard') {
+      syncRetailQuickBoardUrl(true)
+      return
+    }
+
+    syncRetailQuickBoardUrl(false)
+    const onPopState = () => syncRetailQuickBoardUrl(false)
+    window.addEventListener('popstate', onPopState)
+    const settleTimer = window.setTimeout(() => syncRetailQuickBoardUrl(false), 120)
+    return () => {
+      window.removeEventListener('popstate', onPopState)
+      window.clearTimeout(settleTimer)
+    }
+  }, [currentView])
 
   const effectiveCashierName =
     preloadedSession?.cashierName ||
