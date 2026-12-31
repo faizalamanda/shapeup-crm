@@ -1451,4 +1451,23 @@ $$\text{POSWorkspace (Keranjang)} \xrightarrow{\text{Enter / NumpadEnter}} \text
   - *Dual-Mode Tile Modal (`QuickBoardTileModal.tsx`)*: tambah baru langsung *Quick Picker* 1-tap (pilih produk/kategori → simpan & tutup), edit tile eksisting membuka *Inspector* (*live preview*, `Ganti Produk`/`Ganti Kategori`, label, warna, ukuran, hapus).
 - Untuk panduan lengkap dan peta file, baca [knowledge POS theme & QuickBoard architecture](../../knowledge/pos-theme-and-quickboard-architecture.md).
 
+---
+
+## 36. Mode `Retail QuickBoard (BETA)` (Minimarket Barcode-First, Shared `posWorkspaceEngine.ts`, & Reload-Persistent URL)
+
+- **Isolated Beta Shell & Zero Migration (`app/pos/retail-quickboard/`):**
+  - Dirender lewat `POSContainer.tsx` (`currentView: 'hub' | 'workspace' | 'fnb_beta' | 'retail_quickboard'`) dengan key preferensi `shapeup_pos_retail_template_${businessId}` (`getRetailTemplate` / `setRetailTemplate` di `lib/pos/posMode.ts`, default `'classic'`).
+  - Memakai `businesses.pos_mode = 'retail'` eksisting (**0 perubahan database**), kolom `products.sku` / `product_variants.sku` untuk barcode, dan menyembunyikan 100% fitur dapur.
+  - Pemilihan mode sejajar di `ReceiptSettingsModal.tsx` (**Ritel & Fashion** | **Retail QuickBoard BETA** | **Resto, Kafe & F&B** | **F&B QuickBoard BETA**).
+- **Reload-Persistent URL (`/pos?view=retail_quickboard`) & Cold-Offline Hydration:**
+  - Khusus `Retail QuickBoard (BETA)` (mode lama tetap belum disentuh), membuka register menyetel URL `/pos?view=retail_quickboard` via `window.history.replaceState(window.history.state, '', ...)` agar F5 / reload tidak kembali ke `POSHub` dan tetap kompatibel 100% dengan Service Worker (`public/sw.js` strip query params) & LIFO `useModalBackHandler`.
+  - Inisialisasi `currentView` wajib `'hub'` saat SSR lalu dipulihkan di `useEffect` mount pertama (anti React 19 Hydration Mismatch), sementara hidrasi L2 cache (`su_pos_hub_v2_${businessId}`, validasi `parsed.userId === userProfile.id`) dipisahkan dari guard satu-kali agar *cold-offline reload* tetap membaca shift aktif begitu `userProfile.id` siap.
+- **Shared Headless Workspace Engine (`lib/pos/posWorkspaceEngine.ts`):**
+  - Memusatkan logika bisnis reusable ("Sekali Edit, Berubah Semua"): `computePosCartTotals` (§13.3), `applyCartLineWholesale`, `validatePosCartBeforePayment` (agregasi stok induk + per-varian + Price Floor HPP + diskon global), `reIndexItemAuthorizations`, `collectCartAuthorizations`, `openPosShiftRequest`, `closePosShiftRequest`, `fetchPosSessionBootstrap` (dengan `fetchWithTimeout` `AbortController` 8s–12s anti *Lie-Fi*), `fetchCustomerUnpaidReceivables`, dan `buildPriorDebtReceiptFields` (paritas 100% struk FIFO Waterfall & blok `INFO PIUTANG PELANGGAN` §29.2).
+- **Minimarket Barcode & Keyboard-First UX (`lib/pos/posScanAndStock.ts`):**
+  - Mendukung prefix multiplier `qty*SKU` / `qtyxSKU` (`parseBarcodeQuantityPrefix`, batas `1..9999`) dan lookup `O(1)` (`buildSkuIndexMap` + `findExactSkuFromIndex`, teruji `< 2ms` pada 10.000 SKU).
+  - *Table-First Layout* (68% tabel keranjang `RetailCartTable` + 32% panel total raksasa & ringkasan kanan tanpa quick button), *Inline Smart Barcode/Search Bar* ber-Portal Dropdown (`useComboboxNavigation` + DOM Windowing 50 item + `useModalBackHandler` LIFO), modal opsional `RetailPriceCheckModal` (`F6` Cek Harga & `F10` Browse Katalog), shortcut `F2`/`F4`/`F6`/`F8`/`F9`/`F10`/`↑↓`/`+-`/`Del`/`Enter`, serta guard sinkronus `isHoldingRef`, `isCheckingOutRef`, `scanRequestSeqRef`, `focusScanInputOnDesktop`, & clamping numerik defensif.
+- Detail lengkap lihat Bab 6 di [knowledge POS theme & QuickBoard architecture](../../knowledge/pos-theme-and-quickboard-architecture.md).
+
+
 

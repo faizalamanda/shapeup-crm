@@ -105,3 +105,31 @@ export function setFnbTemplate(businessId: string | undefined, template: PosFnbT
     )
   } catch {}
 }
+
+export type PosRetailTemplate = 'classic' | 'quickboard'
+
+const RETAIL_TEMPLATE_KEY_PREFIX = 'shapeup_pos_retail_template_'
+
+/**
+ * Returns the selected Retail cashier workspace template for a specific business.
+ * Defaults to 'classic' so existing Retail/Fashion stores experience zero unexpected layout change.
+ */
+export function getRetailTemplate(businessId?: string): PosRetailTemplate {
+  if (typeof window === 'undefined' || !businessId) return 'classic'
+  try {
+    const val = localStorage.getItem(`${RETAIL_TEMPLATE_KEY_PREFIX}${businessId}`)
+    if (val === 'quickboard') return 'quickboard'
+  } catch {}
+  return 'classic'
+}
+
+export function setRetailTemplate(businessId: string | undefined, template: PosRetailTemplate): void {
+  if (typeof window === 'undefined' || !businessId) return
+  try {
+    localStorage.setItem(`${RETAIL_TEMPLATE_KEY_PREFIX}${businessId}`, template)
+    window.dispatchEvent(
+      new CustomEvent('shapeup:pos-mode-changed', { detail: { retailTemplate: template, businessId } })
+    )
+  } catch {}
+}
+

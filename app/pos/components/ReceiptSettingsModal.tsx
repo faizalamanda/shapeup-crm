@@ -34,7 +34,16 @@ import {
   saveStoredKitchenSettings,
   KitchenStationId
 } from '@/lib/pos/kitchenSettings'
-import { resolvePosMode, PosModeResolution, getFnbTemplate, setFnbTemplate, PosFnbTemplate } from '@/lib/pos/posMode'
+import {
+  resolvePosMode,
+  PosModeResolution,
+  getFnbTemplate,
+  setFnbTemplate,
+  PosFnbTemplate,
+  getRetailTemplate,
+  setRetailTemplate,
+  PosRetailTemplate
+} from '@/lib/pos/posMode'
 import { ProductionStation, syncProductionStationCache } from '@/lib/pos/productionRoutingService'
 import {
   type DevicePrinterEntry,
@@ -143,12 +152,18 @@ export default function ReceiptSettingsModal({
   const [currentPosMode, setCurrentPosMode] = useState<PosModeResolution>(() => resolvePosMode(activeBusiness))
   const posMode = currentPosMode
   const [fnbTemplate, setFnbTemplateState] = useState<PosFnbTemplate>(() => getFnbTemplate(targetBizId))
+  const [retailTemplate, setRetailTemplateState] = useState<PosRetailTemplate>(() => getRetailTemplate(targetBizId))
   useEffect(() => {
     setFnbTemplateState(getFnbTemplate(targetBizId))
+    setRetailTemplateState(getRetailTemplate(targetBizId))
   }, [targetBizId])
   const handleChangeFnbTemplate = (next: PosFnbTemplate) => {
     setFnbTemplateState(next)
     setFnbTemplate(targetBizId, next)
+  }
+  const handleChangeRetailTemplate = (next: PosRetailTemplate) => {
+    setRetailTemplateState(next)
+    setRetailTemplate(targetBizId, next)
   }
   const [modularStations, setModularStations] = useState<ProductionStation[]>([])
 
@@ -737,43 +752,48 @@ export default function ReceiptSettingsModal({
                 <span
                   className={`text-[11px] font-semibold px-2.5 py-1 rounded-full border ${
                     posMode.isRetail
-                      ? 'bg-blue-50 text-blue-700 border-blue-200'
+                      ? retailTemplate === 'quickboard'
+                        ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                        : 'bg-blue-50 text-blue-700 border-blue-200'
                       : fnbTemplate === 'quickboard'
                       ? 'bg-amber-50 text-amber-800 border-amber-300'
                       : 'bg-emerald-50 text-emerald-700 border-emerald-200'
                   }`}
                 >
                   {posMode.isRetail
-                    ? 'Ritel & Fashion Aktif'
+                    ? retailTemplate === 'quickboard'
+                      ? 'Retail QuickBoard Aktif'
+                      : 'Ritel & Fashion Aktif'
                     : fnbTemplate === 'quickboard'
                     ? 'F&B QuickBoard Aktif'
                     : 'Resto & F&B Aktif'}
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <button
                   type="button"
                   onClick={() => {
                     handleChangeFnbTemplate('classic')
+                    handleChangeRetailTemplate('classic')
                     handleChangePosMode('retail')
                   }}
                   className={`p-4 rounded-xl border text-left transition-all cursor-pointer ${
-                    posMode.isRetail
+                    posMode.isRetail && retailTemplate !== 'quickboard'
                       ? 'bg-blue-50/70 border-blue-600 ring-1 ring-blue-600'
                       : 'bg-white border-slate-200 hover:bg-slate-50'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-bold text-slate-900">Ritel &amp; Fashion</span>
-                    {posMode.isRetail && (
+                    {posMode.isRetail && retailTemplate !== 'quickboard' && (
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-600 text-white shrink-0">
                         Aktif
                       </span>
                     )}
                   </div>
                   <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-                    Cocok untuk toko pakaian, minimarket, dan barang. Fokus barcode scanner, varian, &amp; struk kasir. Tiket dapur disembunyikan.
+                    Tampilan kasir katalog kartu untuk toko pakaian dan barang. Fokus barcode scanner, varian, &amp; struk kasir. Tiket dapur disembunyikan.
                   </p>
                 </button>
 
@@ -781,6 +801,38 @@ export default function ReceiptSettingsModal({
                   type="button"
                   onClick={() => {
                     handleChangeFnbTemplate('classic')
+                    handleChangeRetailTemplate('quickboard')
+                    handleChangePosMode('retail')
+                  }}
+                  className={`p-4 rounded-xl border text-left transition-all cursor-pointer ${
+                    posMode.isRetail && retailTemplate === 'quickboard'
+                      ? 'bg-indigo-50/70 border-indigo-600 ring-1 ring-indigo-600'
+                      : 'bg-white border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-sm font-bold text-slate-900 truncate">Retail QuickBoard</span>
+                      <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-indigo-600 text-white shrink-0">
+                        BETA
+                      </span>
+                    </div>
+                    {posMode.isRetail && retailTemplate === 'quickboard' && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-600 text-white shrink-0">
+                        Aktif
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+                    Mode minimarket &amp; grosir berbasis tabel scan barcode, input cepat <span className="font-mono">qty*SKU</span>, shortcut keyboard (<span className="font-mono">F2–F10</span>), &amp; tahan reload.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleChangeFnbTemplate('classic')
+                    handleChangeRetailTemplate('classic')
                     handleChangePosMode('fnb')
                   }}
                   className={`p-4 rounded-xl border text-left transition-all cursor-pointer ${
@@ -806,6 +858,7 @@ export default function ReceiptSettingsModal({
                   type="button"
                   onClick={() => {
                     handleChangeFnbTemplate('quickboard')
+                    handleChangeRetailTemplate('classic')
                     handleChangePosMode('fnb')
                   }}
                   className={`p-4 rounded-xl border text-left transition-all cursor-pointer ${

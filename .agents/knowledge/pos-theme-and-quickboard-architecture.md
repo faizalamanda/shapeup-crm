@@ -92,3 +92,28 @@ Berdasarkan audit lapangan selama pembangunan `F&B QuickBoard (BETA)`, berikut *
    - **Mode Tambah (`!initialTile`) — *Quick Picker***: tab `Produk`/`Kategori` hanya menampilkan pencarian & daftar item. Ketuk 1 item → langsung simpan (warna kategori deterministik, `1×1`) & tutup modal.
    - **Mode Edit (`initialTile`) — *Inspector***: menampilkan *live preview* tile aktif + tombol `Ganti Produk`/`Ganti Kategori`, `Label Pendek`, `Warna Tile`, `Ukuran Tile`, `Hapus Slot`, dan `Simpan Tile`. Memilih item pengganti di *picker* langsung menyimpan perubahan (warna & ukuran tetap terjaga, `shortLabel` di-reset jika target berubah) & menutup modal.
 
+---
+
+## 6. Mode `Retail QuickBoard (BETA)` (Minimarket Barcode-First, Shared Engine, & Tahan Reload)
+
+Didesain khusus untuk minimarket, toko kelontong, dan grosir berbasis scanner barcode dengan estetika tabel berdensitas tinggi dan alur *keyboard-first* tanpa menyentuh mode POS eksisting (`POSWorkspace.tsx` & `POSQuickBoardWorkspace.tsx`).
+
+### 6.1 Peta File & Modul Reusable (`Zero Duplication`)
+- [`lib/pos/posMode.ts`](file:///home/antigravity/faizalamanda/shapeup-crm/lib/pos/posMode.ts) — `PosRetailTemplate = 'classic' | 'quickboard'`, `getRetailTemplate()`, `setRetailTemplate()` (key `shapeup_pos_retail_template_${businessId}`, default `'classic'`, **zero database migration**).
+- [`lib/pos/posScanAndStock.ts`](file:///home/antigravity/faizalamanda/shapeup-crm/lib/pos/posScanAndStock.ts) — `parseBarcodeQuantityPrefix()` (`5*8991234` / `12xSKU`, batas `1..9999`), `buildSkuIndexMap()`, dan `findExactSkuFromIndex()` (lookup `O(1)` teruji `< 2ms` pada 10.000 SKU).
+- [`lib/pos/posWorkspaceEngine.ts`](file:///home/antigravity/faizalamanda/shapeup-crm/lib/pos/posWorkspaceEngine.ts) — *Single Source of Truth* untuk logika workspace: `computePosCartTotals()`, `applyCartLineWholesale()`, `validatePosCartBeforePayment()` (stok induk + per-varian + HPP + diskon global), `reIndexItemAuthorizations()`, `collectCartAuthorizations()`, `openPosShiftRequest()`, `closePosShiftRequest()`, `fetchPosSessionBootstrap()` (dengan `fetchWithTimeout` `AbortController` 8s–12s anti *Lie-Fi*), `fetchCustomerUnpaidReceivables()`, dan `buildPriorDebtReceiptFields()` (paritas 100% struk FIFO Waterfall & blok piutang lain §29.2).
+- [`app/pos/retail-quickboard/POSRetailQuickBoardWorkspace.tsx`](file:///home/antigravity/faizalamanda/shapeup-crm/app/pos/retail-quickboard/POSRetailQuickBoardWorkspace.tsx) — shell kasir terisolasi (68% tabel keranjang + 32% panel total raksasa kanan tanpa quick button + inline barcode/search bar Portal Dropdown 50 item + shortcut `F2`/`F4`/`F6`/`F8`/`F9`/`F10`/`↑↓`/`+-`/`Del`/`Enter` + Global HID listener + 100% reuse seluruh modal transaksi/pembayaran/struk/retur).
+- [`app/pos/retail-quickboard/RetailCartTable.tsx`](file:///home/antigravity/faizalamanda/shapeup-crm/app/pos/retail-quickboard/RetailCartTable.tsx) — tabel transaksi minimarket (*inline qty*, badge grosir, diskon, catatan, adaptasi kartu mobile).
+- [`app/pos/retail-quickboard/RetailPriceCheckModal.tsx`](file:///home/antigravity/faizalamanda/shapeup-crm/app/pos/retail-quickboard/RetailPriceCheckModal.tsx) — modal opsional Cek Harga (`F6`, mendukung `qty*SKU`) & Browse Katalog per Kategori (`F10`, DOM windowing 50 item, `FullScreenModal`).
+- [`app/pos/retail-quickboard/RetailIcons.tsx`](file:///home/antigravity/faizalamanda/shapeup-crm/app/pos/retail-quickboard/RetailIcons.tsx) — ikon SVG inline tanpa dependensi eksternal.
+
+### 6.2 Reload-Persistent URL (`/pos?view=retail_quickboard`) & Runtime Hardening
+1. **Tahan Reload Tanpa SSR Hydration Error (`POSContainer.tsx`):**
+   - Membuka `Retail QuickBoard` menyetel `/pos?view=retail_quickboard` via `window.history.replaceState(window.history.state, '', ...)` (menjaga state `useModalBackHandler` & kompatibel dengan `public/sw.js` yang men-strip query params untuk App Shell offline).
+   - `currentView` tetap diinisialisasi `'hub'` pada SSR dan dipulihkan di `useEffect` mount pertama; hidrasi L2 cache (`su_pos_hub_v2_${businessId}`, wajib `parsed.userId === userProfile.id`) dipisahkan dari guard satu-kali agar *cold-offline reload* tetap memulihkan shift aktif begitu `userProfile.id` siap.
+   - Saat berpindah bisnis atau kembali ke Hub (`← Hub`), query `?view=retail_quickboard` otomatis dihapus kembali ke `/pos`.
+2. **Pagar Pengaman Runtime:**
+   - Guard sinkronus `isHoldingRef` (anti double-submit `F8` Hold), `isCheckingOutRef` (anti double-checkout), dan `scanRequestSeqRef` (membuang respons lambat `searchCatalogServer` yang sudah basi).
+   - `handleResumeHold` menyaring item korup tanpa `product.id`, `CartItemEditModal.onSave` menerapkan clamping numerik defensif (`qty >= 1`, `price >= 0`, `0 <= discount <= price`), dan `focusScanInputOnDesktop()` hanya memfokuskan kolom scan di layar `>= 768px` agar keyboard virtual HP tidak menyembul otomatis.
+
+

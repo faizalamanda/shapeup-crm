@@ -259,3 +259,102 @@ export function findExactSkuMatch<
   }
   return { status: 'none' }
 }
+
+export interface ParsedBarcodeInput {
+  quantity: number
+  code: string
+  hasPrefix: boolean
+}
+
+/**
+ * Parses minimarket multiplier prefix syntax such as `5*8991234` or `12xSKU01`.
+ * Falls back cleanly to `{ quantity: 1, code: trimmed, hasPrefix: false }` when no valid prefix exists.
+ */
+export function parseBarcodeQuantityPrefix(rawInput: string): ParsedBarcodeInput {
+  const trimmed = String(rawInput || '').trim()
+  if (!trimmed) return { quantity: 1, code: '', hasPrefix: false }
+
+  const match = trimmed.match(/^(\d{1,4})[*xX](\S+)$/)
+  if (match) {
+    const qty = parseInt(match[1], 10)
+    const code = match[2].trim()
+    if (Number.isFinite(qty) && qty >= 1 && qty <= 9999 && code.length > 0) {
+      return { quantity: qty, code, hasPrefix: true }
+    }
+  }
+
+  return { quantity: 1, code: trimmed, hasPrefix: false }
+}
+
+export type SkuIndexEntry<
+  TProduct extends PosStockProductLike = PosStockProductLike,
+  TVariant extends PosStockVariantLike = PosStockVariantLike
+> = {
+  product: TProduct
+  matchedVariant: TVariant | null
+}
+
+/**
+ * Builds an O(1) lookup Map keyed by lowercased SKU for high-cardinality minimarket catalogs.
+ */
+export function buildSkuIndexMap<
+  TProduct extends PosStockProductLike = PosStockProductLike,
+  TVariant extends PosStockVariantLike = PosStockVariantLike
+>(products: TProduct[]): Map<string, SkuIndexEntry<TProduct, TVariant>[]> {
+  const index = new Map<string, SkuIndexEntry<TProduct, TVariant>[]>()
+  if (!Array.isArray(products)) return index
+
+  for (const p of products) {
+    if (!p || p.is_sellable === false) continue
+
+    const pSku = String(p.sku || '').trim().toLowerCase()
+    if (pSku) {
+      const bucket = index.get(pSku) || []
+      if (!bucket.some((e) => e.product.id === p.id && e.matchedVariant === null)) {
+        bucket.push({ product: p, matchedVariant: null })
+        index.set(pSku, bucket)
+      }
+    }
+
+    const variants = Array.isArray(p.product_variants) ? (p.product_variants as TVariant[]) : []
+    for (const v of variants) {
+      if (!v) continue
+      const vSku = String(v.sku || '').trim().toLowerCase()
+      if (vSku) {
+        const bucket = index.get(vSku) || []
+        if (!bucket.some((e) => e.product.id === p.id && e.matchedVariant?.id === v.id)) {
+          bucket.push({ product: p, matchedVariant: v })
+          index.set(vSku, bucket)
+        }
+      }
+    }
+  }
+
+  return index
+}
+
+/**
+ * O(1) synchronous exact-SKU lookup using a prebuilt index map from buildSkuIndexMap().
+ */
+export function findExactSkuFromIndex<
+  TProduct extends PosStockProductLike = PosStockProductLike,
+  TVariant extends PosStockVariantLike = PosStockVariantLike
+>(
+  index: Map<string, SkuIndexEntry<TProduct, TVariant>[]>,
+  rawQuery: string
+): ExactSkuMatchResult<TProduct, TVariant> {
+  const q = String(rawQuery || '').trim().toLowerCase()
+  if (!q || /\s/.test(q)) return { status: 'none' }
+
+  const matches = index.get(q)
+  if (!matches || matches.length === 0) return { status: 'none' }
+  if (matches.length === 1) {
+    return {
+      status: 'single',
+      product: matches[0].product,
+      matchedVariant: matches[0].matchedVariant
+    }
+  }
+  return { status: 'multiple', count: matches.length }
+}
+
