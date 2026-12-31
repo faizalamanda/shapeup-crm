@@ -4,6 +4,7 @@ import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ArrowLeft,
+  ShapeUpBrandMark,
   Barcode,
   Search,
   RefreshCw,
@@ -1155,10 +1156,34 @@ export default function POSRetailQuickBoardWorkspace({
       }
     }
 
+    // Capture-phase Escape guard: prevent Escape from bubbling to useModalBackHandler
+    // and exiting the POS workspace when closing SKU dropdown or clearing scan input.
+    const handleCaptureEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || isAnyModalOpen) return
+      const isScanFocused =
+        typeof document !== 'undefined' && document.activeElement === scanInputRef.current
+      if (isDropdownOpen || scanInput.length > 0 || orderLookupBanner !== null || isScanFocused) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        hasUserNavigatedDropdownRef.current = false
+        setIsDropdownOpen(false)
+        setScanInput('')
+        setOrderLookupBanner(null)
+      }
+    }
+
+    window.addEventListener('keydown', handleCaptureEscape, true)
     window.addEventListener('keydown', handleGlobalKeyDown)
-    return () => window.removeEventListener('keydown', handleGlobalKeyDown)
+    return () => {
+      window.removeEventListener('keydown', handleCaptureEscape, true)
+      window.removeEventListener('keydown', handleGlobalKeyDown)
+    }
   }, [
     isAnyModalOpen,
+    isDropdownOpen,
+    scanInput,
+    orderLookupBanner,
+    setIsDropdownOpen,
     cart,
     selectedCartIndex,
     isSearchingServer,
@@ -1178,7 +1203,7 @@ export default function POSRetailQuickBoardWorkspace({
 
   return (
     <div
-      className="h-[100dvh] w-full flex flex-col bg-[#F5F7FA] text-slate-900 overflow-hidden select-none"
+      className="h-[100dvh] w-full flex flex-col bg-[#0F294A] text-slate-900 overflow-hidden select-none lg:px-2 lg:pb-2"
       style={{
         overscrollBehavior: 'none',
         touchAction: 'pan-y',
@@ -1186,26 +1211,31 @@ export default function POSRetailQuickBoardWorkspace({
         paddingRight: 'env(safe-area-inset-right, 0px)'
       }}
     >
-      {/* Top Navbar (Zoho Crisp 60-30-10: Clean White Surface + Semantic Icon Accents) */}
-      <header className="h-12 shrink-0 bg-white text-slate-900 px-3 flex items-center justify-between gap-2 border-b border-slate-200">
-        <div className="flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={() =>
-              onBackToHub({
-                activeShift,
-                accounts,
-                posRegisters,
-                cashierName
-              })
-            }
-            className="h-8 px-2.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-          >
-            <ArrowLeft className="w-3.5 h-3.5 text-slate-500" />
-            <span className="hidden sm:inline">Hub</span>
-          </button>
+      {/* Top Brand Chrome (ShapeUp Navy #0F294A + PWA Emblem + Elevated White Active Tab) */}
+      <header className="h-12 shrink-0 bg-[#0F294A] text-white px-2.5 lg:px-1 flex items-end justify-between gap-2">
+        <div className="flex items-end gap-2 min-w-0 h-full pb-1.5 lg:pb-0">
+          <div className="flex items-center gap-2 self-center shrink-0">
+            <ShapeUpBrandMark className="w-7 h-7 shrink-0" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={() =>
+                onBackToHub({
+                  activeShift,
+                  accounts,
+                  posRegisters,
+                  cashierName
+                })
+              }
+              className="h-8 px-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 text-amber-400" />
+              <span className="hidden sm:inline">Hub</span>
+            </button>
+          </div>
 
-          <div className="flex items-center gap-1.5 min-w-0">
+          {/* Active Workspace Folder-Tab (Connects seamlessly into white canvas on lg+) */}
+          <div className="flex items-center gap-2 min-w-0 h-9 lg:h-10 px-3 rounded-lg lg:rounded-b-none lg:rounded-t-xl bg-white text-slate-900 shadow-xs self-center lg:self-end">
+            <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" aria-hidden="true" />
             <span className="text-xs sm:text-sm font-bold tracking-tight text-slate-900 truncate">
               {activeBusiness?.name || 'Retail QuickBoard'}
             </span>
@@ -1217,15 +1247,15 @@ export default function POSRetailQuickBoardWorkspace({
           <button
             type="button"
             onClick={() => setIsShiftModalOpen(true)}
-            className={`inline-flex items-center gap-1.5 h-7 px-2 md:px-2.5 rounded-full text-[11px] font-semibold cursor-pointer shrink-0 border ${
+            className={`self-center inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[11px] font-semibold cursor-pointer shrink-0 border transition-colors ${
               activeShift
-                ? 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                ? 'bg-white/10 text-white border-white/15 hover:bg-white/15'
+                : 'bg-amber-500 text-slate-950 border-amber-400 hover:bg-amber-400'
             }`}
             title={activeShift ? `Shift Aktif: ${cashierName}` : 'Buka Shift Kasir'}
           >
             <span
-              className={`w-2 h-2 rounded-full ${activeShift ? 'bg-emerald-500' : 'bg-amber-500'}`}
+              className={`w-2 h-2 rounded-full ${activeShift ? 'bg-emerald-400' : 'bg-slate-900'}`}
             />
             <span className="md:hidden">{activeShift ? 'Shift' : 'Buka'}</span>
             <span className="hidden md:inline">
@@ -1234,7 +1264,7 @@ export default function POSRetailQuickBoardWorkspace({
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 self-center">
           {(outboxCounts.pending > 0 || outboxCounts.failed > 0) && (
             <button
               type="button"
@@ -1244,8 +1274,8 @@ export default function POSRetailQuickBoardWorkspace({
               }}
               className={`h-8 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer border ${
                 outboxCounts.failed > 0
-                  ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
-                  : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                  ? 'bg-rose-500 text-white border-rose-400 hover:bg-rose-600'
+                  : 'bg-amber-500 text-slate-950 border-amber-400 hover:bg-amber-400'
               }`}
               title="Antrean sinkronisasi offline"
             >
@@ -1257,13 +1287,13 @@ export default function POSRetailQuickBoardWorkspace({
           <button
             type="button"
             onClick={() => setIsHoldModalOpen(true)}
-            className="h-8 px-2.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-8 px-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             title="Daftar Transaksi Ditahan (Hold)"
           >
-            <PauseCircle className="w-3.5 h-3.5 text-amber-600" />
+            <PauseCircle className="w-3.5 h-3.5 text-amber-400" />
             <span className="hidden sm:inline">Hold</span>
             {heldOrders.length > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold tabular-nums">
+              <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold tabular-nums">
                 {heldOrders.length}
               </span>
             )}
@@ -1272,30 +1302,32 @@ export default function POSRetailQuickBoardWorkspace({
           <button
             type="button"
             onClick={onOpenOrderHistory}
-            className="h-8 px-2.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-8 px-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             title="Pusat Layanan Nota, Piutang & Retur"
           >
-            <FileText className="w-3.5 h-3.5 text-blue-600" />
+            <FileText className="w-3.5 h-3.5 text-blue-300" />
             <span className="hidden sm:inline">Nota</span>
           </button>
 
           <button
             type="button"
             onClick={() => refreshCatalog()}
-            className="h-8 w-8 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-500 hover:text-slate-700 flex items-center justify-center cursor-pointer"
+            className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-blue-100 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
             title="Sinkronkan Katalog Produk"
             aria-label="Sinkronkan Katalog"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${catalogSyncing ? 'animate-spin text-blue-600' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${catalogSyncing ? 'animate-spin text-amber-400' : ''}`} />
           </button>
         </div>
       </header>
 
-      {/* Floating Bluetooth Printer Status Bar (only renders when BT configured) */}
-      <POSBluetoothStatusBar onOpenQuickModal={() => setIsBluetoothQuickOpen(true)} />
+      {/* Inner Crisp White Workspace Canvas (Framed on Desktop lg+) */}
+      <div className="flex-1 min-h-0 flex flex-col bg-white lg:rounded-xl overflow-hidden shadow-sm">
+        {/* Floating Bluetooth Printer Status Bar (only renders when BT configured) */}
+        <POSBluetoothStatusBar onOpenQuickModal={() => setIsBluetoothQuickOpen(true)} />
 
-      {/* Main Split Workspace: 68% Left Table + 32% Right Action & Total Rail */}
-      <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
+        {/* Main Split Workspace: 68% Left Table + 32% Right Action & Total Rail */}
+        <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
         {/* LEFT PANE: Smart Barcode/Search Bar + High-Density Retail Cart Table */}
         <section className="flex-1 min-w-0 min-h-0 flex flex-col bg-white">
           {/* Smart Scan & Search Bar */}
@@ -1895,6 +1927,7 @@ export default function POSRetailQuickBoardWorkspace({
           {products.length.toLocaleString('id-ID')} SKU aktif
         </div>
       </footer>
+      </div>
 
       {/* Non-Blocking Scan Micro-Toast */}
       {scanToast && (

@@ -19,6 +19,14 @@ export const ArrowLeft = (p: IconProps) => (
   </svg>
 )
 
+export const ShapeUpBrandMark = (p: IconProps) => (
+  <svg viewBox="0 0 32 32" fill="none" {...p}>
+    <rect width="32" height="32" rx="8" fill="#2563EB" />
+    <path d="M8.5 23.5L16 8.5L23.5 23.5H8.5Z" fill="#FFFFFF" />
+    <path d="M12.8 18.5L16 12L19.2 18.5H12.8Z" fill="#F59E0B" />
+  </svg>
+)
+
 export const Barcode = (p: IconProps) => (
   <svg {...base(p)} stroke="none" fill="currentColor">
     <rect x="2" y="4" width="2.5" height="16" rx="0.5" />

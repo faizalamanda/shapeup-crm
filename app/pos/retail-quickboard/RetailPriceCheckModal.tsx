@@ -163,54 +163,88 @@ export default function RetailPriceCheckModal({
       }
     >
       <div className="flex flex-col gap-4">
-        {/* Mode Switcher Tabs */}
-        <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('price_check')
-              setQuery('')
-            }}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer border ${
-              activeTab === 'price_check'
-                ? 'bg-blue-600 text-white border-blue-600'
-                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            Cek Harga (F6)
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('catalog')
-              setQuery('')
-            }}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer border ${
-              activeTab === 'catalog'
-                ? 'bg-blue-600 text-white border-blue-600'
-                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            Browse Katalog &amp; Non-Barcode (F10)
-          </button>
-        </div>
+        {/* Sticky Top Controls (no nested scrollbox per mobile-modal-ux) */}
+        <div className="sticky -top-5 z-20 bg-white pt-5 pb-3 -mt-5 -mx-4 px-4 sm:-mx-6 sm:px-6 border-b border-slate-200 space-y-3">
+          {/* Mode Switcher Tabs */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('price_check')
+                setQuery('')
+              }}
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer border ${
+                activeTab === 'price_check'
+                  ? 'bg-blue-600 text-white border-blue-600'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              Cek Harga (F6)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('catalog')
+                setQuery('')
+              }}
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer border ${
+                activeTab === 'catalog'
+                  ? 'bg-blue-600 text-white border-blue-600'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              Browse Katalog &amp; Non-Barcode (F10)
+            </button>
+          </div>
 
-        {/* Search / Scan Input */}
-        <form onSubmit={handlePriceCheckSubmit} className="relative">
-          <Search className="w-4 h-4 text-blue-600 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            ref={inputRef}
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={
-              activeTab === 'price_check'
-                ? 'Scan barcode atau ketik nama / SKU lalu tekan Enter...'
-                : 'Cari nama produk atau SKU...'
-            }
-            className="w-full pl-10 pr-4 py-2.5 rounded-lg border-[1.5px] border-blue-500 bg-[#F8FAFF] focus:bg-white text-base sm:text-sm font-medium text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/15"
-          />
-        </form>
+          {/* Search / Scan Input */}
+          <form onSubmit={handlePriceCheckSubmit} className="relative">
+            <Search className="w-4 h-4 text-blue-600 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              ref={inputRef}
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={
+                activeTab === 'price_check'
+                  ? 'Scan barcode atau ketik nama / SKU lalu tekan Enter...'
+                  : 'Cari nama produk atau SKU...'
+              }
+              className="w-full pl-10 pr-4 py-2.5 rounded-lg border-[1.5px] border-blue-500 bg-[#F8FAFF] focus:bg-white text-base sm:text-sm font-medium text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/15"
+            />
+          </form>
+
+          {/* Sticky Category Pills for Browse Catalog */}
+          {activeTab === 'catalog' && (
+            <div className="flex items-center gap-2 overflow-x-auto pb-0.5 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+              <button
+                type="button"
+                onClick={() => setSelectedCategoryId('all')}
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 cursor-pointer border ${
+                  selectedCategoryId === 'all'
+                    ? 'bg-blue-600 text-white border-blue-600'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                Semua Kategori
+              </button>
+              {(categories || []).map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setSelectedCategoryId(String(cat.id))}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 cursor-pointer border ${
+                    selectedCategoryId === String(cat.id)
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {cat.name}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
 
         {/* Tab 1: Price Check Display */}
         {activeTab === 'price_check' && (

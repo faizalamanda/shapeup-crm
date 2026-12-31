@@ -115,5 +115,18 @@ Didesain khusus untuk minimarket, toko kelontong, dan grosir berbasis scanner ba
 2. **Pagar Pengaman Runtime:**
    - Guard sinkronus `isHoldingRef` (anti double-submit `F8` Hold), `isCheckingOutRef` (anti double-checkout), dan `scanRequestSeqRef` (membuang respons lambat `searchCatalogServer` yang sudah basi).
    - `handleResumeHold` menyaring item korup tanpa `product.id`, `CartItemEditModal.onSave` menerapkan clamping numerik defensif (`qty >= 1`, `price >= 0`, `0 <= discount <= price`), dan `focusScanInputOnDesktop()` hanya memfokuskan kolom scan di layar `>= 768px` agar keyboard virtual HP tidak menyembul otomatis.
+   - **Capture-Phase `Escape` Guard:** `POSRetailQuickBoardWorkspace.tsx` memasang `window.addEventListener('keydown', handleCaptureEscape, true)` (fase capture) saat `!isAnyModalOpen` ketika dropdown SKU terbuka, input scan berisi teks, banner nota aktif, atau input scan sedang fokus (`stopImmediatePropagation()`), ditambah `stopImmediatePropagation()` di `onKeyDown` input scan agar `Esc` tidak pernah *bubble* ke `useModalBackHandler` dan keluar ke `POSHub`.
+
+### 6.3 Standar Visual Zoho Crisp, ShapeUp Branded Outer Frame, & Ergonomi Layar
+1. **ShapeUp Branded Outer Frame (`#0F294A`) & Zero-Gradient Armor:**
+   - Outer shell memakai **Deep ShapeUp Navy (`#0F294A`)** solid (`lg:px-2 lg:pb-2` pada desktop `>= 1024px`, `0px` *edge-to-edge* pada mobile/tablet) yang membingkai kanvas putih `lg:rounded-xl` di dalamnya—mengadopsi *framed shell* Zoho POS namun berkarakter warna PWA ShapeUp (`#2563EB` & `#F59E0B` via `ShapeUpBrandMark`) dan **bebas `bg-gradient-*` / `backdrop-blur-*`**.
+   - Nama unit bisnis tampil dalam *elevated white folder-tab* (`lg:rounded-t-xl bg-white`) di header agar menyatu dengan kanvas kerja putih.
+   - Panel kanan memakai `#F8FAFF` Ice Blue Hero Total beraksen garis atas `border-t-blue-600`, footer hint ber-*keycap* `<kbd>` fisik, dan tombol aksi beraksen ikon semantik (WCAG AA).
+2. **Proporsi Tabel Desktop (`lg:table`) vs Compact Card (`lg:hidden`) & Kolom `Sat.`:**
+   - `RetailCartTable.tsx` memakai breakpoint tabel desktop `lg:table` (`>= 1024px`) dengan kolom `SKU / Kode` khusus `xl:table-cell` (`>= 1280px`) agar kolom `Nama Produk` tidak terjepit di tablet/laptop kecil.
+   - Satuan (`pcs`) dipindah ke kolom khusus **`Sat.`** (`w-14 text-center`) di sebelah `Qty`, dan baris badge di bawah nama produk hanya dirender jika ada `Grosir` atau `Otorisasi`.
+   - Di `< 1024px` (`lg:hidden`), dipakai *Compact Card Row* dengan tipografi seragam (`text-sm` nama & subtotal, `text-xs` metadata + harga inline `/{unit}`).
+3. **Sticky Search Header di Browse Katalog (`F10`):**
+   - `RetailPriceCheckModal.tsx` membungkus tab switcher, kolom kata kunci, dan pill kategori dengan `sticky -top-5 z-20 bg-white` di dalam `FullScreenModal` (tanpa *nested scrollbox*).
 
 
