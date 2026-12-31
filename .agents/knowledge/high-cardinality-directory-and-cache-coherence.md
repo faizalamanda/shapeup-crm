@@ -64,5 +64,9 @@ Mengadopsi konsep koherensi cache prosesor (Invalidation & Write-Update Broadcas
 6. **`app/customers/page.tsx`, `FilterBar.tsx`, `app/api/customers/metadata/route.ts`, & `customer_metrics.tags`:**
    - Filter label pelanggan (`tags` JSONB) dieksekusi langsung di `customer_metrics` dengan GIN index (`idx_customers_metadata_tags_gin`) dan `.contains('tags', JSON.stringify(...))` (wajib string JSON agar `postgrest-js` tidak mengirim `cs.{...}` yang gagal di kolom `jsonb`).
    - Daftar label unik diambil via RPC `get_customer_tags_summary(p_business_id)` (aman $> 1.000$ baris & memiliki guard `auth.uid()`), serta `POST /api/customers/metadata` diselaraskan ke `getApiContext({ req, requestedBusinessId })`.
+7. **`app/api/orders/invoices/route.ts`, `app/orders/invoices/page.tsx`, & `app/orders/invoices/lib/invoiceCache.ts`:**
+   - Mengatasi pemotongan diam-diam 1.000 baris pada daftar & pencarian invoice dengan *Server-Side Search + Paginasi* (`page`, `limit`, `tab`, `channel`, `creator_id`, `search`, `count: 'exact'`, tie-breaker `.order('created_at', { ascending: false }).order('id', { ascending: false })`).
+   - Pencarian server melakukan resolusi paralel pelanggan (termasuk nomor HP simetris `08` $\leftrightarrow$ `628` via `buildPhoneSearchVariants()` dan handle marketplace) serta pembuat (`profiles`), lalu menggabungkan semua grup `OR` secara aman ke satu parameter PostgREST `.or('and(or(...),or(...))')`.
+   - Metrik KPI (*Jatuh Tempo*, *Belum Lunas*, *Draft*, *Terbayar 30 Hari*) & *facets* (kanal, pembuat) dihitung via `computeInvoiceSummaryAndFacets()` dengan `fetchAllSupabaseRows()` pada kolom ringan (L0 server cache 15 detik) + L1/L2 client meta cache (`su_invoices_v2_meta_`) untuk hidrasi instan `0ms` tanpa membebani kuota `localStorage` 5 MB.
 
 
