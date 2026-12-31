@@ -20,7 +20,8 @@ import {
   AlertCircle,
   X,
   KeyRound,
-  ShoppingBag
+  ShoppingBag,
+  Plus
 } from './RetailIcons'
 import { supabase } from '@/lib/supabase'
 import { useUserContext } from '@/components/UserContext'
@@ -73,6 +74,7 @@ import { ReceiptData, warmUpBluetoothPrinter } from '@/lib/pos/printerAdapter'
 import { buildReceiptDataFromOrder, buildHoldOrderReceiptData } from '@/lib/pos/receiptDataBuilder'
 import RetailCartTable, { type RetailCartLine } from './RetailCartTable'
 import RetailPriceCheckModal from './RetailPriceCheckModal'
+import RetailCustomItemModal from './RetailCustomItemModal'
 import VariantSelectorModal from '../components/VariantSelectorModal'
 import CashPaymentModal, { type PaymentResult } from '../components/CashPaymentModal'
 import PaymentSuccessView from '../components/PaymentSuccessView'
@@ -201,6 +203,7 @@ export default function POSRetailQuickBoardWorkspace({
     isOpen: boolean
     tab: 'price_check' | 'catalog'
   }>({ isOpen: false, tab: 'price_check' })
+  const [isCustomItemOpen, setIsCustomItemOpen] = useState(false)
 
   // Checkout / Receipt / Outbox State
   const [checkingOut, setCheckingOut] = useState(false)
@@ -536,6 +539,37 @@ export default function POSRetailQuickBoardWorkspace({
     setAuthorizations((prev) => reIndexItemAuthorizations(prev, index))
     setCart((prev) => prev.filter((_, i) => i !== index))
   }, [])
+
+  // Custom Item / Biaya Lain (100% aligned with legacy POSWorkspace schema)
+  const handleAddCustomItem = useCallback(
+    (name: string, price: number) => {
+      const cleanName = name.trim() || 'Item Manual / Custom'
+      const cleanPrice = Math.max(0, Math.round(Number(price || 0)))
+      if (cleanPrice <= 0) return
+
+      const targetIndex = cart.length
+      setCart((prev) => [
+        ...prev,
+        {
+          product: {
+            id: `custom-${Date.now()}`,
+            name: cleanName,
+            sku: 'CUSTOM',
+            type: 'service',
+            stock_type: 'available',
+            price: cleanPrice
+          },
+          quantity: 1,
+          finalPrice: cleanPrice,
+          discount: 0
+        }
+      ])
+      setSelectedCartIndex(targetIndex)
+      playPosBeep('success')
+      showToast('success', `+1 ${cleanName}`)
+    },
+    [cart.length, showToast]
+  )
 
   const sellableProducts = useMemo(
     () => products.filter((p) => p && p.is_sellable !== false),
@@ -1037,6 +1071,7 @@ export default function POSRetailQuickBoardWorkspace({
     isBluetoothQuickOpen ||
     isClearConfirmOpen ||
     priceCheckModal.isOpen ||
+    isCustomItemOpen ||
     authModalState.isOpen ||
     Boolean(hasExternalModalOpen)
 
@@ -1073,6 +1108,12 @@ export default function POSRetailQuickBoardWorkspace({
         e.preventDefault()
         setIsDropdownOpen(false)
         setPriceCheckModal({ isOpen: true, tab: 'price_check' })
+        return
+      }
+      if (e.key === 'F7') {
+        e.preventDefault()
+        setIsDropdownOpen(false)
+        setIsCustomItemOpen(true)
         return
       }
       if (e.key === 'F8') {
@@ -1743,6 +1784,20 @@ export default function POSRetailQuickBoardWorkspace({
                 </span>
               </div>
 
+              <div className="pt-2 border-t border-slate-200/80 flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setIsCustomItemOpen(true)}
+                  className="inline-flex items-center gap-1.5 text-blue-700 hover:text-blue-800 font-semibold cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Biaya Lain / Item Manual</span>
+                </button>
+                <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-mono font-semibold text-slate-500">
+                  F7
+                </kbd>
+              </div>
+
               {orderNote && (
                 <div className="pt-2 border-t border-slate-200/80 text-xs text-slate-700 break-words">
                   <span className="font-semibold text-slate-800">Catatan:</span> {orderNote}
@@ -1812,31 +1867,38 @@ export default function POSRetailQuickBoardWorkspace({
                   setCustomerSearch('')
                   setIsCustomerPickerOpen(true)
                 }}
-                className="inline-flex items-center gap-1.5 text-slate-800 font-semibold truncate max-w-[50%]"
+                className="inline-flex items-center gap-1.5 text-slate-800 font-semibold truncate max-w-[42%]"
               >
                 <User className="w-4 h-4 shrink-0 text-blue-600" />
                 <span className="truncate">{selectedCustomer?.name || 'Walk-in'}</span>
               </button>
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsCustomItemOpen(true)}
+                  className="px-2 py-1 rounded-md border border-slate-200 bg-white text-xs font-semibold text-blue-700"
+                >
+                  +Biaya
+                </button>
                 <button
                   type="button"
                   disabled={cart.length === 0 || isHoldingOrder}
                   onClick={handleHoldOrder}
-                  className="px-2.5 py-1 rounded-md border border-slate-200 bg-white text-xs font-semibold text-slate-700 disabled:opacity-40"
+                  className="px-2 py-1 rounded-md border border-slate-200 bg-white text-xs font-semibold text-slate-700 disabled:opacity-40"
                 >
                   Hold
                 </button>
                 <button
                   type="button"
                   onClick={() => setIsOrderNoteOpen(true)}
-                  className="px-2.5 py-1 rounded-md border border-slate-200 bg-white text-xs font-semibold text-blue-700"
+                  className="px-2 py-1 rounded-md border border-slate-200 bg-white text-xs font-semibold text-slate-700"
                 >
                   Catatan
                 </button>
                 <button
                   type="button"
                   onClick={() => setIsGlobalDiscountOpen(true)}
-                  className="px-2.5 py-1 rounded-md border border-slate-200 bg-white text-xs font-semibold text-emerald-700"
+                  className="px-2 py-1 rounded-md border border-slate-200 bg-white text-xs font-semibold text-emerald-700"
                 >
                   Diskon
                 </button>
@@ -1900,6 +1962,12 @@ export default function POSRetailQuickBoardWorkspace({
               F6
             </kbd>
             Cek Harga
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-300 border-b-2 font-mono text-[10px] font-bold text-slate-700">
+              F7
+            </kbd>
+            Biaya Lain
           </span>
           <span className="inline-flex items-center gap-1">
             <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-300 border-b-2 font-mono text-[10px] font-bold text-slate-700">
@@ -2370,6 +2438,16 @@ export default function POSRetailQuickBoardWorkspace({
         isOpen={isPreviewReceiptOpen}
         onClose={() => setIsPreviewReceiptOpen(false)}
         receipt={previewReceipt}
+      />
+
+      <RetailCustomItemModal
+        isOpen={isCustomItemOpen}
+        onClose={() => {
+          setIsCustomItemOpen(false)
+          focusScanInputOnDesktop()
+        }}
+        onAddCustomItem={handleAddCustomItem}
+        formatIDR={formatIDR}
       />
 
       <PriceAuthorizationModal
