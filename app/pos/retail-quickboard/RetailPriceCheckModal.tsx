@@ -374,35 +374,6 @@ export default function RetailPriceCheckModal({
         {/* Tab 2: Browse Catalog by Category */}
         {activeTab === 'catalog' && (
           <div className="space-y-3">
-            {/* Category Pills */}
-            <div className="flex items-center gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
-              <button
-                type="button"
-                onClick={() => setSelectedCategoryId('all')}
-                className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 cursor-pointer border ${
-                  selectedCategoryId === 'all'
-                    ? 'bg-blue-600 text-white border-blue-600'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                Semua Kategori
-              </button>
-              {(categories || []).map((cat) => (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => setSelectedCategoryId(String(cat.id))}
-                  className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 cursor-pointer border ${
-                    selectedCategoryId === String(cat.id)
-                      ? 'bg-blue-600 text-white border-blue-600'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  {cat.name}
-                </button>
-              ))}
-            </div>
-
             {/* Product List (DOM Windowed max 50) */}
             {filteredCatalog.length === 0 ? (
               <div className="py-10 text-center text-xs text-slate-500">
