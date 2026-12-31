@@ -1,6 +1,7 @@
 import { getApiContext } from '@/lib/apiContext'
 import { getActivePaymentAccounts, resolvePaymentAccountFromCOA } from '@/lib/accountHelper'
-import { resolveOrCreateCustomer } from '@/lib/customerHelper'
+import { fetchAllSupabaseRows } from '@/lib/chunkedQueryHelper'
+import { buildPhoneSearchVariants, resolveOrCreateCustomer } from '@/lib/customerHelper'
 import { syncOrderToLedger } from '@/lib/orderLedger'
 import { calculateInvoiceTaxes, TaxMode } from '@/lib/taxEngine'
 import { getOrSeedBusinessTaxes } from '@/lib/taxServerHelper'
@@ -153,6 +154,152 @@ function formatDDMMYYYY(date: Date, timezone: string): string {
   return `${day}${month}${year}`
 }
 
+const INVOICE_BASE_OR_FILTER =
+  'source_platform.eq.Invoice,raw_source_data->>is_invoice.eq.true,order_number.ilike.INV-%'
+
+function sanitizePostgrestSearch(raw: string): string {
+  return raw.trim().replace(/[,()"]/g, ' ').replace(/\s+/g, ' ').trim()
+}
+
+type InvoiceSummaryMetrics = {
+  overdue: number
+  outstanding: number
+  draft: number
+  paid30Days: number
+}
+
+type InvoiceSummaryAndFacets = {
+  summary: InvoiceSummaryMetrics
+  facets: {
+    channels: string[]
+    creators: { id: string; name: string }[]
+  }
+}
+
+async function computeInvoiceSummaryAndFacets(
+  businessId: string,
+  supabaseAdmin: any
+): Promise<InvoiceSummaryAndFacets> {
+  const cacheKey = `${businessId}:__summary_facets__`
+  const cached = globalCache.get(cacheKey)
+  if (cached && Date.now() - cached.timestamp < 15000) {
+    return cached.data as InvoiceSummaryAndFacets
+  }
+
+  const rows = await fetchAllSupabaseRows<any>((from, to) =>
+    supabaseAdmin
+      .from('orders')
+      .select(
+        'id, status, payment_status, grand_total, amount_paid, order_date, source_platform, user_id, due_date:raw_source_data->>due_date, source_channel:raw_source_data->source_order->>channel'
+      )
+      .eq('business_id', businessId)
+      .or(INVOICE_BASE_OR_FILTER)
+      .order('id', { ascending: true })
+      .range(from, to)
+  )
+
+  let overdue = 0
+  let outstanding = 0
+  let draft = 0
+  let paid30Days = 0
+
+  const today = new Date()
+  const thirtyDaysAgo = new Date(today.getTime() - 30 * 24 * 60 * 60 * 1000)
+  const channelSet = new Set<string>()
+  const creatorIdSet = new Set<string>()
+
+  for (const inv of rows) {
+    const grandTotal = Number(inv.grand_total || 0)
+    const rawAmtPaid = Number(inv.amount_paid || 0)
+    const isPaid = inv.payment_status
+      ? inv.payment_status === 'paid'
+      : inv.status === 'completed' || (rawAmtPaid >= grandTotal - 0.01 && grandTotal > 0)
+    const amountPaid = isPaid && !rawAmtPaid ? grandTotal : rawAmtPaid
+    const remaining = isPaid ? 0 : Math.max(0, grandTotal - amountPaid)
+
+    if (inv.status === 'pending') {
+      draft += grandTotal
+    } else if (inv.status !== 'cancelled') {
+      if (remaining > 0) {
+        outstanding += remaining
+        if (inv.due_date && new Date(inv.due_date) < today) {
+          overdue += remaining
+        }
+      }
+      if (inv.order_date && new Date(inv.order_date) >= thirtyDaysAgo) {
+        paid30Days += isPaid ? grandTotal : amountPaid
+      }
+    }
+
+    const ch = String(inv.source_channel || inv.source_platform || 'Invoice').trim()
+    if (ch) channelSet.add(ch)
+    if (inv.user_id) creatorIdSet.add(inv.user_id)
+  }
+
+  let creators: { id: string; name: string }[] = []
+  const creatorIds = Array.from(creatorIdSet)
+  if (creatorIds.length > 0) {
+    const { data: profiles } = await supabaseAdmin
+      .from('profiles')
+      .select('id, full_name, email')
+      .in('id', creatorIds)
+    if (Array.isArray(profiles)) {
+      creators = profiles
+        .map((p: any) => ({ id: p.id, name: p.full_name || p.email || 'Staf' }))
+        .sort((a, b) => a.name.localeCompare(b.name, 'id'))
+    }
+  }
+
+  const result: InvoiceSummaryAndFacets = {
+    summary: { overdue, outstanding, draft, paid30Days },
+    facets: {
+      channels: Array.from(channelSet).sort((a, b) => a.localeCompare(b, 'id')),
+      creators
+    }
+  }
+
+  globalCache.set(cacheKey, { data: result, timestamp: Date.now() })
+  return result
+}
+
+async function hydrateCreatorsAndNormalize(invoices: any[], supabaseAdmin: any) {
+  let profileMap = new Map<string, any>()
+  const userIds = Array.from(new Set(invoices.map(inv => inv.user_id).filter(Boolean)))
+  if (userIds.length > 0) {
+    const { data: staffMembers, error: staffErr } = await supabaseAdmin
+      .from('profiles')
+      .select('id, full_name, email')
+      .in('id', userIds)
+
+    if (!staffErr && staffMembers) {
+      profileMap = new Map(staffMembers.map((p: any) => [p.id, p]))
+    }
+  }
+
+  return invoices.map(inv => {
+    const grandTotalNum = Number(inv.grand_total || 0)
+    const normalizedPayStatus =
+      inv.payment_status ||
+      (inv.status === 'completed'
+        ? 'paid'
+        : Number(inv.amount_paid || 0) >= grandTotalNum - 0.01 && grandTotalNum > 0
+          ? 'paid'
+          : Number(inv.amount_paid || 0) > 0
+            ? 'partial'
+            : 'unpaid')
+    const normalizedAmtPaid =
+      normalizedPayStatus === 'paid' && !Number(inv.amount_paid)
+        ? grandTotalNum
+        : Number(inv.amount_paid || 0)
+    return {
+      ...inv,
+      payment_status: normalizedPayStatus,
+      amount_paid: normalizedAmtPaid,
+      creator: inv.user_id ? profileMap.get(inv.user_id) || null : null
+    }
+  })
+}
+
 export async function GET(req: Request) {
   try {
     const { searchParams } = new URL(req.url)
@@ -163,6 +310,14 @@ export async function GET(req: Request) {
 
     const status = searchParams.get('status')
     const paymentStatus = searchParams.get('payment_status')
+    const tab = searchParams.get('tab') || 'all'
+    const channel = searchParams.get('channel') || 'all'
+    const creatorId = searchParams.get('creator_id') || 'all'
+    const rawSearch = searchParams.get('search') || ''
+    const pageParam = searchParams.get('page')
+    const limitParam = searchParams.get('limit')
+    const includeSummary =
+      searchParams.get('include_summary') === '1' || searchParams.get('include_summary') === 'true'
     const onlyAccounts = searchParams.get('only_accounts') === 'true'
 
     if (onlyAccounts) {
@@ -186,67 +341,196 @@ export async function GET(req: Request) {
       })
     }
 
-    // Check Server-Side Cache
-    const cacheKey = `${businessId}:${status || 'all'}:${paymentStatus || 'all'}`
-    const cachedData = getInvoicesCache(cacheKey)
-    if (cachedData) {
-      return NextResponse.json({ success: true, invoices: cachedData })
+    const isPaginated = pageParam !== null || limitParam !== null || rawSearch.trim() !== '' || tab !== 'all' || channel !== 'all' || creatorId !== 'all' || includeSummary
+
+    if (!isPaginated) {
+      // Backward-compatible unpaginated mode (chunked to prevent PostgREST 1,000-row silent truncation)
+      const cacheKey = `${businessId}:${status || 'all'}:${paymentStatus || 'all'}`
+      const cachedData = getInvoicesCache(cacheKey)
+      if (cachedData) {
+        return NextResponse.json({ success: true, invoices: cachedData })
+      }
+
+      const invoices = await fetchAllSupabaseRows<any>((from, to) => {
+        let q = supabaseAdmin
+          .from('orders')
+          .select('*, customers(id, name, phone, email)')
+          .eq('business_id', businessId)
+          .or(INVOICE_BASE_OR_FILTER)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+
+        if (status && status !== 'all') q = q.eq('status', status)
+        if (paymentStatus && paymentStatus !== 'all') q = q.eq('payment_status', paymentStatus)
+        return q
+      })
+
+      const invoicesWithCreator = await hydrateCreatorsAndNormalize(invoices, supabaseAdmin)
+      setInvoicesCache(cacheKey, invoicesWithCreator)
+      return NextResponse.json({ success: true, invoices: invoicesWithCreator })
     }
 
-    // 2. Query invoices using supabaseAdmin to bypass RLS for customers
-    // Resilient filter: source_platform = 'Invoice' OR raw_source_data->>is_invoice = 'true' OR order_number starts with INV-
+    // Paginated + Server-Side Search mode (Vercel Safe Number Parsing)
+    const rawPage = parseInt(pageParam || '1', 10)
+    const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1
+    const rawLimit = parseInt(limitParam || '25', 10)
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, rawLimit) : 25
+    const from = (page - 1) * limit
+    const to = from + limit - 1
+
+    const sanitizedSearch = sanitizePostgrestSearch(rawSearch)
+
+    // Check short-lived server cache for default paginated view without search
+    const pageCacheKey = `${businessId}:p:${page}:${limit}:${tab}:${channel}:${creatorId}:${status || 'all'}:${paymentStatus || 'all'}:${sanitizedSearch}:${includeSummary ? '1' : '0'}`
+    if (!sanitizedSearch) {
+      const cachedPage = getInvoicesCache(pageCacheKey)
+      if (cachedPage) {
+        return NextResponse.json(cachedPage)
+      }
+    }
+
+    // Resolve matching customers (with symmetric 08 <-> 628 phone matching) & creators in parallel when searching
+    let matchedCustomerIds: string[] = []
+    let matchedCreatorIds: string[] = []
+
+    if (sanitizedSearch) {
+      const phoneVariants = buildPhoneSearchVariants(sanitizedSearch)
+        .map(v => sanitizePostgrestSearch(v))
+        .filter(Boolean)
+
+      const customerOrParts = [
+        `name.ilike.%${sanitizedSearch}%`,
+        `email.ilike.%${sanitizedSearch}%`,
+        `phone.ilike.%${sanitizedSearch}%`,
+        `metadata->marketplace_profiles->>shopee.ilike.%${sanitizedSearch}%`,
+        `metadata->marketplace_profiles->>tiktok.ilike.%${sanitizedSearch}%`,
+        `metadata->marketplace_profiles->>tokopedia.ilike.%${sanitizedSearch}%`,
+        `metadata->marketplace_profiles->>other_handle.ilike.%${sanitizedSearch}%`
+      ]
+      for (const pv of phoneVariants) {
+        if (pv !== sanitizedSearch) {
+          customerOrParts.push(`phone.ilike.%${pv}%`)
+        }
+      }
+
+      const [custRes, profRes] = await Promise.all([
+        supabaseAdmin
+          .from('customers')
+          .select('id')
+          .eq('business_id', businessId)
+          .or(customerOrParts.join(','))
+          .limit(150),
+        supabaseAdmin
+          .from('profiles')
+          .select('id')
+          .ilike('full_name', `%${sanitizedSearch}%`)
+          .limit(30)
+      ])
+
+      if (!custRes.error && Array.isArray(custRes.data)) {
+        matchedCustomerIds = custRes.data.map((c: any) => c.id).filter(Boolean)
+      }
+      if (!profRes.error && Array.isArray(profRes.data)) {
+        matchedCreatorIds = profRes.data.map((p: any) => p.id).filter(Boolean)
+      }
+    }
+
+    // Build combined AND-of-OR PostgREST filter groups safely (single .or() parameter)
+    const orGroups: string[] = [INVOICE_BASE_OR_FILTER]
+
     let query = supabaseAdmin
       .from('orders')
-      .select('*, customers(id, name, phone, email)')
+      .select('*, customers(id, name, phone, email)', { count: 'exact' })
       .eq('business_id', businessId)
-      .or('source_platform.eq.Invoice,raw_source_data->>is_invoice.eq.true,order_number.ilike.INV-%')
-      .order('created_at', { ascending: false })
 
+    // Tab filters (matching two-dimensional invoice lifecycle + legacy completed fallback)
+    if (tab === 'draft') {
+      query = query.eq('status', 'pending')
+    } else if (tab === 'shipped') {
+      query = query.eq('status', 'shipped')
+    } else if (tab === 'cancelled') {
+      query = query.eq('status', 'cancelled')
+    } else if (tab === 'partial') {
+      query = query.eq('payment_status', 'partial')
+    } else if (tab === 'unpaid') {
+      query = query.not('status', 'in', '(pending,cancelled)')
+      orGroups.push('payment_status.eq.unpaid,payment_status.eq.partial,and(payment_status.is.null,status.neq.completed)')
+    } else if (tab === 'paid') {
+      orGroups.push('payment_status.eq.paid,and(payment_status.is.null,status.eq.completed)')
+    }
+
+    // Legacy explicit status / payment_status params
     if (status && status !== 'all') {
       query = query.eq('status', status)
     }
-
     if (paymentStatus && paymentStatus !== 'all') {
       query = query.eq('payment_status', paymentStatus)
     }
 
-    const { data: invoices, error: queryErr } = await query
-
-    if (queryErr) throw queryErr
-
-    // Fetch creators (profiles) & normalize legacy payment_status/amount_paid
-    let profileMap = new Map<string, any>()
-    const userIds = Array.from(new Set(invoices.map(inv => inv.user_id).filter(Boolean)))
-    if (userIds.length > 0) {
-      const { data: staffMembers, error: staffErr } = await supabaseAdmin
-        .from('profiles')
-        .select('id, full_name, email')
-        .in('id', userIds)
-
-      if (!staffErr && staffMembers) {
-        profileMap = new Map(staffMembers.map(p => [p.id, p]))
+    // Channel filter
+    if (channel && channel !== 'all') {
+      const safeChannel = sanitizePostgrestSearch(channel)
+      if (safeChannel) {
+        orGroups.push(`raw_source_data->source_order->>channel.eq.${safeChannel},source_platform.eq.${safeChannel}`)
       }
     }
 
-    const invoicesWithCreator = invoices.map(inv => {
-      const grandTotalNum = Number(inv.grand_total || 0)
-      const normalizedPayStatus = inv.payment_status
-        || (inv.status === 'completed' ? 'paid' : (Number(inv.amount_paid || 0) >= grandTotalNum - 0.01 && grandTotalNum > 0 ? 'paid' : (Number(inv.amount_paid || 0) > 0 ? 'partial' : 'unpaid')))
-      const normalizedAmtPaid = normalizedPayStatus === 'paid' && !Number(inv.amount_paid)
-        ? grandTotalNum
-        : Number(inv.amount_paid || 0)
-      return {
-        ...inv,
-        payment_status: normalizedPayStatus,
-        amount_paid: normalizedAmtPaid,
-        creator: inv.user_id ? (profileMap.get(inv.user_id) || null) : null
+    // Creator filter
+    if (creatorId && creatorId !== 'all' && isUuid(creatorId)) {
+      query = query.eq('user_id', creatorId)
+    }
+
+    // Search filter across order_number, reference_no, channel, notes, customers, and creators
+    if (sanitizedSearch) {
+      const searchOrParts = [
+        `order_number.ilike.%${sanitizedSearch}%`,
+        `source_platform.ilike.%${sanitizedSearch}%`,
+        `raw_source_data->source_order->>reference_no.ilike.%${sanitizedSearch}%`,
+        `raw_source_data->source_order->>channel.ilike.%${sanitizedSearch}%`,
+        `raw_source_data->>notes.ilike.%${sanitizedSearch}%`
+      ]
+      if (matchedCustomerIds.length > 0) {
+        searchOrParts.push(`customer_id.in.(${matchedCustomerIds.join(',')})`)
       }
-    })
+      if (matchedCreatorIds.length > 0) {
+        searchOrParts.push(`user_id.in.(${matchedCreatorIds.join(',')})`)
+      }
+      orGroups.push(searchOrParts.join(','))
+    }
 
-    // Set Server-Side Cache
-    setInvoicesCache(cacheKey, invoicesWithCreator)
+    if (orGroups.length === 1) {
+      query = query.or(orGroups[0])
+    } else {
+      query = query.or(`and(${orGroups.map(g => `or(${g})`).join(',')})`)
+    }
 
-    return NextResponse.json({ success: true, invoices: invoicesWithCreator })
+    const [listRes, summaryFacets] = await Promise.all([
+      query
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to),
+      includeSummary ? computeInvoiceSummaryAndFacets(businessId, supabaseAdmin) : Promise.resolve(null)
+    ])
+
+    if (listRes.error) throw listRes.error
+
+    const invoicesWithCreator = await hydrateCreatorsAndNormalize(listRes.data || [], supabaseAdmin)
+
+    const payload = {
+      success: true,
+      invoices: invoicesWithCreator,
+      totalCount: listRes.count ?? invoicesWithCreator.length,
+      page,
+      limit,
+      ...(summaryFacets ? { summary: summaryFacets.summary, facets: summaryFacets.facets } : {})
+    }
+
+    if (!sanitizedSearch) {
+      setInvoicesCache(pageCacheKey, payload)
+    }
+
+    return NextResponse.json(payload)
   } catch (err: any) {
     console.error('Fetch Invoices Error:', err)
     return NextResponse.json({ error: err.message || 'Internal server error' }, { status: 500 })

@@ -1,15 +1,19 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { PageLayout } from '@/components/ui/PageLayout'
 import { FullScreenModal } from '@/components/ui/FullScreenModal'
 import { useUserContext } from '@/components/UserContext'
+import { Pagination } from '@/app/components/Pagination'
 import { formatDisplayDate } from '@/lib/timeUtils'
 import { InvoiceDetailPane } from './components/InvoiceDetailPane'
 import {
+  findCachedInvoiceById,
   getCachedInvoiceList,
+  getCachedInvoiceListMeta,
   setCachedInvoiceList,
+  setCachedInvoiceListMeta,
   subscribeInvoicesSync
 } from './lib/invoiceCache'
 import { formatIDR, InvoiceRecord } from './lib/invoiceTypes'
@@ -53,20 +57,36 @@ const getPaymentStatusBadge = (paymentStatus?: string, status?: string, amountPa
   }
 }
 
+const EMPTY_METRICS = { overdue: 0, outstanding: 0, draft: 0, paid30Days: 0 }
+
 export default function InvoicesPage() {
   const { activeBusiness } = useUserContext()
   const businessId = activeBusiness?.id || ''
   const timezone = activeBusiness?.timezone || 'Asia/Jakarta'
 
   const [invoices, setInvoices] = useState<InvoiceRecord[]>([])
+  const [totalCount, setTotalCount] = useState<number>(0)
+  const [currentPage, setCurrentPage] = useState<number>(1)
+  const [pageSize, setPageSize] = useState<number>(25)
   const [loading, setLoading] = useState(true)
+  const [isFetching, setIsFetching] = useState(false)
+
   const [activeTab, setActiveTab] = useState<string>('all')
   const [searchQuery, setSearchQuery] = useState<string>('')
+  const [debouncedSearch, setDebouncedSearch] = useState<string>('')
   const [selectedCreatorId, setSelectedCreatorId] = useState<string>('all')
   const [selectedChannel, setSelectedChannel] = useState<string>('all')
-  const [displayLimit, setDisplayLimit] = useState<number>(20)
+
+  const [metrics, setMetrics] = useState(EMPTY_METRICS)
+  const [channelsList, setChannelsList] = useState<string[]>([])
+  const [creatorsList, setCreatorsList] = useState<{ id: string; name: string }[]>([])
+
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedInvoiceFallback, setSelectedInvoiceFallback] = useState<InvoiceRecord | null>(null)
   const [isDesktop, setIsDesktop] = useState<boolean>(true)
+
+  const abortRef = useRef<AbortController | null>(null)
+  const hasLoadedSummaryRef = useRef<string>('')
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -83,158 +103,203 @@ export default function InvoicesPage() {
     return () => mq.removeEventListener('change', onChange)
   }, [])
 
-  const fetchInvoices = useCallback(async (silent = false) => {
+  // Debounce search input (250ms) and trim accidental whitespace
+  useEffect(() => {
+    const trimmed = searchQuery.trim()
+    const timer = setTimeout(() => {
+      setDebouncedSearch(prev => {
+        if (prev !== trimmed) {
+          setCurrentPage(1)
+        }
+        return trimmed
+      })
+    }, 250)
+    return () => clearTimeout(timer)
+  }, [searchQuery])
+
+  const fetchInvoices = useCallback(
+    async (opts?: { silent?: boolean; forceSummary?: boolean }) => {
+      if (!businessId) return
+      const silent = Boolean(opts?.silent)
+      const isDefaultView =
+        currentPage === 1 &&
+        pageSize === 25 &&
+        activeTab === 'all' &&
+        debouncedSearch === '' &&
+        selectedChannel === 'all' &&
+        selectedCreatorId === 'all'
+
+      const includeSummary =
+        Boolean(opts?.forceSummary) || hasLoadedSummaryRef.current !== businessId
+
+      if (abortRef.current) {
+        abortRef.current.abort()
+      }
+      const controller = new AbortController()
+      abortRef.current = controller
+
+      if (!silent) setIsFetching(true)
+      try {
+        const params = new URLSearchParams({
+          business_id: businessId,
+          page: String(currentPage),
+          limit: String(pageSize),
+          tab: activeTab,
+          channel: selectedChannel,
+          creator_id: selectedCreatorId
+        })
+        if (debouncedSearch) params.set('search', debouncedSearch)
+        if (includeSummary) params.set('include_summary', '1')
+
+        const response = await fetch(`/api/orders/invoices?${params.toString()}`, {
+          signal: controller.signal
+        })
+        const result = await response.json()
+        if (!response.ok) throw new Error(result.error || 'Gagal memuat invoice')
+
+        const freshInvoices = (result.invoices || []) as InvoiceRecord[]
+        const freshTotal = Number(result.totalCount ?? freshInvoices.length)
+        setInvoices(freshInvoices)
+        setTotalCount(freshTotal)
+
+        if (result.summary) {
+          setMetrics(result.summary)
+          hasLoadedSummaryRef.current = businessId
+        }
+        if (result.facets) {
+          setChannelsList(result.facets.channels || [])
+          setCreatorsList(result.facets.creators || [])
+        }
+
+        if (isDefaultView) {
+          setCachedInvoiceList(businessId, freshInvoices, 'all')
+          if (result.summary && result.facets) {
+            setCachedInvoiceListMeta(businessId, {
+              totalCount: freshTotal,
+              summary: result.summary,
+              facets: result.facets
+            })
+          }
+        }
+      } catch (err: unknown) {
+        if (err instanceof Error && err.name === 'AbortError') return
+        console.error('Failed to load invoices:', err)
+      } finally {
+        if (abortRef.current === controller) {
+          setLoading(false)
+          setIsFetching(false)
+        }
+      }
+    },
+    [businessId, currentPage, pageSize, activeTab, debouncedSearch, selectedChannel, selectedCreatorId]
+  )
+
+  // Instant 0ms cache hydration on business switch / mount
+  useEffect(() => {
     if (!businessId) return
-    if (!silent) setLoading(true)
-    try {
-      const response = await fetch(`/api/orders/invoices?business_id=${encodeURIComponent(businessId)}`)
-      const result = await response.json()
-      if (!response.ok) throw new Error(result.error || 'Gagal memuat invoice')
-      const freshInvoices = (result.invoices || []) as InvoiceRecord[]
-      setInvoices(freshInvoices)
-      setCachedInvoiceList(businessId, freshInvoices, 'all')
-    } catch (err) {
-      console.error('Failed to load invoices:', err)
-    } finally {
+    hasLoadedSummaryRef.current = ''
+    setCurrentPage(1)
+    setSelectedInvoiceFallback(null)
+
+    const cachedList = getCachedInvoiceList(businessId, 'all')
+    const cachedMeta = getCachedInvoiceListMeta(businessId)
+    if (cachedList && cachedList.length > 0) {
+      setInvoices(cachedList.slice(0, 25))
+      setTotalCount(cachedMeta?.totalCount ?? cachedList.length)
+      if (cachedMeta?.summary) setMetrics(cachedMeta.summary)
+      if (cachedMeta?.facets) {
+        setChannelsList(cachedMeta.facets.channels || [])
+        setCreatorsList(cachedMeta.facets.creators || [])
+      }
       setLoading(false)
+    } else {
+      setInvoices([])
+      setTotalCount(0)
+      setMetrics(EMPTY_METRICS)
+      setChannelsList([])
+      setCreatorsList([])
+      setLoading(true)
     }
   }, [businessId])
 
+  // Fetch from server whenever businessId, page, pageSize, or filters/search change
   useEffect(() => {
     if (!businessId) return
-    const cached = getCachedInvoiceList(businessId, 'all')
-    if (cached && cached.length > 0) {
-      setInvoices(cached)
-      setLoading(false)
-      fetchInvoices(true)
-    } else {
-      fetchInvoices(false)
-    }
-  }, [businessId, fetchInvoices])
+    const hasWarmData = invoices.length > 0
+    fetchInvoices({ silent: hasWarmData && currentPage === 1 && !debouncedSearch && activeTab === 'all' && selectedChannel === 'all' && selectedCreatorId === 'all' })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fetchInvoices])
 
+  // Cross-tab & mutation sync
   useEffect(() => {
     if (!businessId) return
     return subscribeInvoicesSync(businessId, () => {
-      fetchInvoices(true)
+      fetchInvoices({ silent: true, forceSummary: true })
     })
   }, [businessId, fetchInvoices])
 
-  useEffect(() => {
-    setDisplayLimit(20)
-  }, [activeTab, searchQuery, selectedCreatorId, selectedChannel])
-
-  const loadMoreRef = useCallback((node: HTMLDivElement | null) => {
-    if (!node) return
-    const observer = new IntersectionObserver(
-      entries => {
-        if (entries[0].isIntersecting) setDisplayLimit(prev => prev + 20)
-      },
-      { threshold: 0.1 }
-    )
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [])
-
-  // Wave Apps Metrics
-  const metrics = useMemo(() => {
-    let overdue = 0
-    let outstanding = 0
-    let draft = 0
-    let paid30Days = 0
-
-    const today = new Date()
-    const thirtyDaysAgo = new Date(today.getTime() - 30 * 24 * 60 * 60 * 1000)
-
-    invoices.forEach(inv => {
-      const grandTotal = Number(inv.grand_total || 0)
-      const amountPaid = Number(inv.amount_paid || 0)
-      const isPaid = inv.payment_status ? inv.payment_status === 'paid' : inv.status === 'completed'
-      const remaining = isPaid ? 0 : Math.max(0, grandTotal - amountPaid)
-
-      if (inv.status === 'pending') {
-        draft += grandTotal
-      } else if (inv.status !== 'cancelled') {
-        if (remaining > 0) {
-          outstanding += remaining
-          const dueDateStr = inv.raw_source_data?.due_date
-          if (dueDateStr && new Date(dueDateStr) < today) {
-            overdue += remaining
-          }
-        }
-        if (new Date(inv.order_date) >= thirtyDaysAgo) {
-          paid30Days += isPaid ? grandTotal : amountPaid
-        }
-      }
-    })
-
-    return { overdue, outstanding, draft, paid30Days }
-  }, [invoices])
-
-  const creatorsList = useMemo(() => {
-    const listMap = new Map<string, string>()
-    invoices.forEach(inv => {
-      if (inv.creator) listMap.set(inv.creator.id, inv.creator.full_name)
-    })
-    return Array.from(listMap.entries()).map(([id, name]) => ({ id, name }))
-  }, [invoices])
-
-  const channelsList = useMemo(() => {
-    const set = new Set<string>()
-    invoices.forEach(inv => {
-      const ch = inv.raw_source_data?.source_order?.channel || inv.source_platform || 'Invoice'
-      if (ch) set.add(ch)
-    })
-    return Array.from(set).sort()
-  }, [invoices])
-
-  const filteredInvoices = useMemo(() => {
-    return invoices.filter(inv => {
-      if (activeTab === 'draft' && inv.status !== 'pending') return false
-      if (activeTab === 'shipped' && inv.status !== 'shipped') return false
-      if (activeTab === 'unpaid') {
-        const isPaid = inv.payment_status ? inv.payment_status === 'paid' : inv.status === 'completed'
-        if (isPaid || inv.status === 'pending' || inv.status === 'cancelled') return false
-      }
-      if (activeTab === 'partial' && inv.payment_status !== 'partial') return false
-      if (activeTab === 'paid') {
-        const isPaid = inv.payment_status ? inv.payment_status === 'paid' : inv.status === 'completed'
-        if (!isPaid) return false
-      }
-      if (activeTab === 'cancelled' && inv.status !== 'cancelled') return false
-
-      if (selectedCreatorId !== 'all' && inv.creator?.id !== selectedCreatorId) return false
-
-      const invChannel = inv.raw_source_data?.source_order?.channel || inv.source_platform || 'Invoice'
-      if (selectedChannel !== 'all' && invChannel !== selectedChannel) return false
-
-      if (searchQuery.trim() === '') return true
-      const q = searchQuery.toLowerCase()
-      return (
-        (inv.order_number || '').toLowerCase().includes(q) ||
-        (inv.customers?.name || '').toLowerCase().includes(q) ||
-        (inv.customers?.phone || '').toLowerCase().includes(q) ||
-        (inv.creator?.full_name || '').toLowerCase().includes(q) ||
-        (inv.raw_source_data?.source_order?.reference_no || '').toLowerCase().includes(q) ||
-        invChannel.toLowerCase().includes(q)
-      )
-    })
-  }, [invoices, activeTab, selectedCreatorId, selectedChannel, searchQuery])
-
-  const displayedInvoices = useMemo(
-    () => filteredInvoices.slice(0, displayLimit),
-    [filteredInvoices, displayLimit]
-  )
-
-  const selectedInvoice = useMemo(
+  // Resolve selected invoice even if it is not on the currently visible page (e.g. ?selected=<id>)
+  const selectedInvoiceInPage = useMemo(
     () => invoices.find(i => i.id === selectedId) || null,
     [invoices, selectedId]
   )
 
-  const splitMode = isDesktop && Boolean(selectedInvoice)
+  useEffect(() => {
+    if (!selectedId || !businessId) {
+      setSelectedInvoiceFallback(null)
+      return
+    }
+    if (selectedInvoiceInPage) {
+      setSelectedInvoiceFallback(selectedInvoiceInPage)
+      return
+    }
+    const cached = findCachedInvoiceById(businessId, selectedId)
+    if (cached) {
+      setSelectedInvoiceFallback(cached)
+    }
+    let cancelled = false
+    fetch(`/api/orders/invoices/${encodeURIComponent(selectedId)}?business_id=${encodeURIComponent(businessId)}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (!cancelled && data?.invoice) {
+          setSelectedInvoiceFallback(data.invoice)
+        }
+      })
+      .catch(() => {
+        /* ignore */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [selectedId, businessId, selectedInvoiceInPage])
 
-  const handleInvoiceUpdated = useCallback((updated: InvoiceRecord) => {
-    setInvoices(prev => prev.map(item => (item.id === updated.id ? { ...item, ...updated } : item)))
+  const selectedInvoice = selectedInvoiceInPage || selectedInvoiceFallback
+  const splitMode = isDesktop && Boolean(selectedInvoice)
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize))
+
+  const handleTabChange = useCallback((tabId: string) => {
+    setActiveTab(tabId)
+    setCurrentPage(1)
   }, [])
+
+  const handleChannelChange = useCallback((val: string) => {
+    setSelectedChannel(val)
+    setCurrentPage(1)
+  }, [])
+
+  const handleCreatorChange = useCallback((val: string) => {
+    setSelectedCreatorId(val)
+    setCurrentPage(1)
+  }, [])
+
+  const handleInvoiceUpdated = useCallback(
+    (updated: InvoiceRecord) => {
+      setInvoices(prev => prev.map(item => (item.id === updated.id ? { ...item, ...updated } : item)))
+      setSelectedInvoiceFallback(prev => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev))
+      fetchInvoices({ silent: true, forceSummary: true })
+    },
+    [fetchInvoices]
+  )
 
   return (
     <PageLayout
@@ -256,7 +321,7 @@ export default function InvoicesPage() {
         <div className="bg-white border border-slate-200 rounded-lg grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 overflow-hidden">
           <button
             type="button"
-            onClick={() => setActiveTab('unpaid')}
+            onClick={() => handleTabChange('unpaid')}
             className="p-4 text-left hover:bg-slate-50 transition-colors cursor-pointer"
           >
             <div className="text-[11px] font-semibold uppercase tracking-wider text-rose-600">Jatuh Tempo</div>
@@ -264,7 +329,7 @@ export default function InvoicesPage() {
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('unpaid')}
+            onClick={() => handleTabChange('unpaid')}
             className="p-4 text-left hover:bg-slate-50 transition-colors cursor-pointer"
           >
             <div className="text-[11px] font-semibold uppercase tracking-wider text-blue-600">Belum Lunas</div>
@@ -272,7 +337,7 @@ export default function InvoicesPage() {
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('draft')}
+            onClick={() => handleTabChange('draft')}
             className="p-4 text-left hover:bg-slate-50 transition-colors cursor-pointer"
           >
             <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-600">Draft</div>
@@ -280,7 +345,7 @@ export default function InvoicesPage() {
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('paid')}
+            onClick={() => handleTabChange('paid')}
             className="p-4 text-left hover:bg-slate-50 transition-colors cursor-pointer"
           >
             <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-600">Terbayar (30 Hari)</div>
@@ -303,7 +368,7 @@ export default function InvoicesPage() {
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => handleTabChange(tab.id)}
                 className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
                   activeTab === tab.id
                     ? 'bg-slate-800 text-white'
@@ -316,17 +381,29 @@ export default function InvoicesPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-initial justify-end">
-            <input
-              type="text"
-              placeholder="Cari no. faktur, customer, ref..."
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              className="w-full sm:w-56 px-3 py-1.5 text-xs border border-slate-200 rounded-md focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 outline-none"
-            />
+            <div className="relative w-full sm:w-64">
+              <input
+                type="text"
+                placeholder="Cari no. faktur, customer, HP, ref..."
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                className="w-full px-3 pr-8 py-1.5 text-xs border border-slate-200 rounded-md focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500 outline-none"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Hapus pencarian"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs px-1 cursor-pointer"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
             {channelsList.length > 1 && (
               <select
                 value={selectedChannel}
-                onChange={e => setSelectedChannel(e.target.value)}
+                onChange={e => handleChannelChange(e.target.value)}
                 className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-md bg-white text-slate-700 outline-none"
               >
                 <option value="all">Semua Kanal</option>
@@ -336,7 +413,7 @@ export default function InvoicesPage() {
             {creatorsList.length > 1 && (
               <select
                 value={selectedCreatorId}
-                onChange={e => setSelectedCreatorId(e.target.value)}
+                onChange={e => handleCreatorChange(e.target.value)}
                 className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-md bg-white text-slate-700 outline-none"
               >
                 <option value="all">Semua Pembuat</option>
@@ -352,14 +429,34 @@ export default function InvoicesPage() {
           <div className="min-w-0">
             {loading ? (
               <div className="bg-white border border-slate-200 rounded-lg p-10 text-center text-[13px] text-slate-400">Memuat daftar invoice...</div>
-            ) : displayedInvoices.length === 0 ? (
+            ) : invoices.length === 0 ? (
               <div className="bg-white border border-slate-200 rounded-lg p-12 text-center">
-                <h3 className="text-sm font-semibold text-slate-800">Tidak ada invoice ditemukan</h3>
-                <p className="text-xs text-slate-400 mt-1">Ubah filter atau buat faktur invoice baru.</p>
+                <h3 className="text-sm font-semibold text-slate-800">
+                  {isFetching ? 'Mencari invoice...' : 'Tidak ada invoice ditemukan'}
+                </h3>
+                <p className="text-xs text-slate-400 mt-1">
+                  {debouncedSearch
+                    ? `Tidak ada hasil untuk "${debouncedSearch}" pada filter saat ini.`
+                    : 'Ubah filter atau buat faktur invoice baru.'}
+                </p>
+                {!isFetching && (activeTab !== 'all' || selectedChannel !== 'all' || selectedCreatorId !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('all')
+                      setSelectedChannel('all')
+                      setSelectedCreatorId('all')
+                      setCurrentPage(1)
+                    }}
+                    className="mt-3 inline-flex items-center px-3 py-1.5 text-xs font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors cursor-pointer"
+                  >
+                    Tampilkan di Semua Status & Filter
+                  </button>
+                )}
               </div>
             ) : splitMode || !isDesktop ? (
-              <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100 overflow-hidden">
-                {displayedInvoices.map(inv => {
+              <div className={`bg-white border border-slate-200 rounded-lg divide-y divide-slate-100 overflow-hidden transition-opacity ${isFetching ? 'opacity-60' : ''}`}>
+                {invoices.map(inv => {
                   const active = inv.id === selectedId
                   const grandTotal = Number(inv.grand_total || 0)
                   const amountPaid = Number(inv.amount_paid || 0)
@@ -429,7 +526,7 @@ export default function InvoicesPage() {
                 })}
               </div>
             ) : (
-              <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <div className={`bg-white border border-slate-200 rounded-lg overflow-hidden transition-opacity ${isFetching ? 'opacity-60' : ''}`}>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
@@ -447,7 +544,7 @@ export default function InvoicesPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-[13px] text-slate-700">
-                      {displayedInvoices.map(inv => {
+                      {invoices.map(inv => {
                         const grandTotal = Number(inv.grand_total || 0)
                         const amountPaid = Number(inv.amount_paid || 0)
                         const isPaid = inv.payment_status ? inv.payment_status === 'paid' : inv.status === 'completed'
@@ -518,10 +615,46 @@ export default function InvoicesPage() {
               </div>
             )}
 
-            {displayedInvoices.length < filteredInvoices.length && (
-              <div ref={loadMoreRef} className="p-3 text-center text-xs text-slate-400">
-                Memuat lebih banyak...
-              </div>
+            {/* Pagination Controls */}
+            {!loading && totalCount > 0 && (
+              splitMode || !isDesktop ? (
+                <div className="mt-3 flex items-center justify-between gap-2 px-1 text-xs text-slate-500">
+                  <span className="tabular-nums">
+                    Hal {currentPage}/{totalPages} ({totalCount.toLocaleString('id-ID')})
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={currentPage <= 1 || isFetching}
+                      onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                      className="px-2.5 py-1 rounded border border-slate-200 bg-white text-slate-700 font-medium disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      ← Prev
+                    </button>
+                    <button
+                      type="button"
+                      disabled={currentPage >= totalPages || isFetching}
+                      onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+                      className="px-2.5 py-1 rounded border border-slate-200 bg-white text-slate-700 font-medium disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      Next →
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <Pagination
+                  currentPage={currentPage}
+                  totalCount={totalCount}
+                  pageSize={pageSize}
+                  onPageChange={setCurrentPage}
+                  onPageSizeChange={sz => {
+                    setPageSize(sz)
+                    setCurrentPage(1)
+                  }}
+                  pageSizeOptions={[25, 50, 100]}
+                  isLoading={isFetching}
+                />
+              )
             )}
           </div>
 

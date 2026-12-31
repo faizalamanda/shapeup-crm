@@ -7,11 +7,27 @@ const detailMemCache = new Map<string, CacheEntry<InvoiceRecord>>()
 const lookupMemCache = new Map<string, CacheEntry<InvoiceLookupData>>()
 const productsMemCache = new Map<string, CacheEntry<unknown[]>>()
 
+export type InvoiceListMetaCache = {
+  totalCount: number
+  summary: {
+    overdue: number
+    outstanding: number
+    draft: number
+    paid30Days: number
+  }
+  facets: {
+    channels: string[]
+    creators: { id: string; name: string }[]
+  }
+}
+const metaMemCache = new Map<string, CacheEntry<InvoiceListMetaCache>>()
+
 const STORAGE_NS = 'su_invoices_v2_'
 const LIST_PREFIX = `${STORAGE_NS}list_`
 const DETAIL_PREFIX = `${STORAGE_NS}detail_`
 const LOOKUP_PREFIX = `${STORAGE_NS}lookup_`
 const PRODUCTS_PREFIX = `${STORAGE_NS}products_`
+const META_PREFIX = `${STORAGE_NS}meta_`
 
 const BROADCAST_CHANNEL = 'su_invoices_sync_v1'
 const CUSTOM_EVENT = 'shapeup:invoices_updated'
@@ -135,6 +151,27 @@ export function setCachedInvoiceList(businessId: string, invoices: InvoiceRecord
   writeStorage(key, entry)
 }
 
+export function getCachedInvoiceListMeta(businessId: string): InvoiceListMetaCache | null {
+  if (!businessId) return null
+  const key = `${META_PREFIX}${businessId}`
+  const mem = metaMemCache.get(key)
+  if (mem) return mem.data
+  const disk = readStorage<InvoiceListMetaCache>(key)
+  if (disk?.data) {
+    metaMemCache.set(key, disk)
+    return disk.data
+  }
+  return null
+}
+
+export function setCachedInvoiceListMeta(businessId: string, meta: InvoiceListMetaCache): void {
+  if (!businessId) return
+  const key = `${META_PREFIX}${businessId}`
+  const entry = { data: meta, ts: Date.now() }
+  metaMemCache.set(key, entry)
+  writeStorage(key, entry)
+}
+
 export function findCachedInvoiceById(businessId: string, invoiceId: string): InvoiceRecord | null {
   if (!businessId || !invoiceId) return null
 
@@ -195,6 +232,7 @@ export function invalidateInvoiceCache(businessId: string, invoiceId?: string): 
   for (const k of listMemCache.keys()) {
     if (k.startsWith(listPrefix)) listMemCache.delete(k)
   }
+  metaMemCache.delete(`${META_PREFIX}${businessId}`)
   if (invoiceId) {
     detailMemCache.delete(`${DETAIL_PREFIX}${businessId}_${invoiceId}`)
   }
