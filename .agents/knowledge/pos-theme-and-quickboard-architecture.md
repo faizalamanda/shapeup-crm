@@ -118,8 +118,8 @@ Didesain khusus untuk minimarket, toko kelontong, dan grosir berbasis scanner ba
    - **Capture-Phase `Escape` Guard:** `POSRetailQuickBoardWorkspace.tsx` memasang `window.addEventListener('keydown', handleCaptureEscape, true)` (fase capture) saat `!isAnyModalOpen` ketika dropdown SKU terbuka, input scan berisi teks, banner nota aktif, atau input scan sedang fokus (`stopImmediatePropagation()`), ditambah `stopImmediatePropagation()` di `onKeyDown` input scan agar `Esc` tidak pernah *bubble* ke `useModalBackHandler` dan keluar ke `POSHub`.
 
 ### 6.3 Standar Visual Zoho Crisp, ShapeUp Branded Outer Frame, & Ergonomi Layar
-1. **ShapeUp Branded Outer Frame (`#0F294A`) & Zero-Gradient Armor:**
-   - Outer shell memakai **Deep ShapeUp Navy (`#0F294A`)** solid (`lg:px-2 lg:pb-2` pada desktop `>= 1024px`, `0px` *edge-to-edge* pada mobile/tablet) yang membingkai kanvas putih `lg:rounded-xl` di dalamnya—mengadopsi *framed shell* Zoho POS namun berkarakter warna PWA ShapeUp (`#2563EB` & `#F59E0B` via `ShapeUpBrandMark`) dan **bebas `bg-gradient-*` / `backdrop-blur-*`**.
+1. **ShapeUp Branded Outer Frame (`#1D4ED8`) & Zero-Gradient Armor:**
+   - Outer shell memakai **ShapeUp Royal Blue (`#1D4ED8`)** solid (`lg:px-2.5 lg:pb-2.5` pada desktop `>= 1024px`, `0px` *edge-to-edge* pada mobile/tablet, tanpa inline `paddingLeft/Right` yang menimpa wrapper) yang membingkai kanvas putih `lg:rounded-xl` di dalamnya—mengadopsi *framed shell* Zoho POS namun berkarakter warna PWA ShapeUp (`#2563EB` & `#F59E0B` via `ShapeUpBrandMark`) dan **bebas `bg-gradient-*` / `backdrop-blur-*`**.
    - Nama unit bisnis tampil dalam *elevated white folder-tab* (`lg:rounded-t-xl bg-white`) di header agar menyatu dengan kanvas kerja putih.
    - Panel kanan memakai `#F8FAFF` Ice Blue Hero Total beraksen garis atas `border-t-blue-600`, footer hint ber-*keycap* `<kbd>` fisik, dan tombol aksi beraksen ikon semantik (WCAG AA).
 2. **Proporsi Tabel Desktop (`lg:table`) vs Compact Card (`lg:hidden`) & Kolom `Sat.`:**

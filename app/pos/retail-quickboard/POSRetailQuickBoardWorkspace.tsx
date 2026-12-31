@@ -1203,19 +1203,17 @@ export default function POSRetailQuickBoardWorkspace({
 
   return (
     <div
-      className="h-[100dvh] w-full flex flex-col bg-[#0F294A] text-slate-900 overflow-hidden select-none lg:px-2 lg:pb-2"
+      className="h-[100dvh] w-full flex flex-col bg-[#1D4ED8] text-slate-900 overflow-hidden select-none lg:px-2.5 lg:pb-2.5"
       style={{
         overscrollBehavior: 'none',
-        touchAction: 'pan-y',
-        paddingLeft: 'env(safe-area-inset-left, 0px)',
-        paddingRight: 'env(safe-area-inset-right, 0px)'
+        touchAction: 'pan-y'
       }}
     >
-      {/* Top Brand Chrome (ShapeUp Navy #0F294A + PWA Emblem + Elevated White Active Tab) */}
-      <header className="h-12 shrink-0 bg-[#0F294A] text-white px-2.5 lg:px-1 flex items-end justify-between gap-2">
+      {/* Top Brand Chrome (ShapeUp Royal Blue #1D4ED8 + PWA Emblem + Elevated White Active Tab) */}
+      <header className="h-12 shrink-0 bg-[#1D4ED8] text-white px-2.5 lg:px-0.5 flex items-end justify-between gap-2">
         <div className="flex items-end gap-2 min-w-0 h-full pb-1.5 lg:pb-0">
           <div className="flex items-center gap-2 self-center shrink-0">
-            <ShapeUpBrandMark className="w-7 h-7 shrink-0" aria-hidden="true" />
+            <ShapeUpBrandMark className="w-7 h-7 shrink-0 rounded-lg ring-1 ring-white/30" aria-hidden="true" />
             <button
               type="button"
               onClick={() =>
@@ -1226,9 +1224,9 @@ export default function POSRetailQuickBoardWorkspace({
                   cashierName
                 })
               }
-              className="h-8 px-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+              className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
             >
-              <ArrowLeft className="w-3.5 h-3.5 text-amber-400" />
+              <ArrowLeft className="w-3.5 h-3.5 text-amber-300" />
               <span className="hidden sm:inline">Hub</span>
             </button>
           </div>
@@ -1249,13 +1247,13 @@ export default function POSRetailQuickBoardWorkspace({
             onClick={() => setIsShiftModalOpen(true)}
             className={`self-center inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[11px] font-semibold cursor-pointer shrink-0 border transition-colors ${
               activeShift
-                ? 'bg-white/10 text-white border-white/15 hover:bg-white/15'
-                : 'bg-amber-500 text-slate-950 border-amber-400 hover:bg-amber-400'
+                ? 'bg-white/15 text-white border-white/20 hover:bg-white/25'
+                : 'bg-amber-400 text-slate-950 border-amber-300 hover:bg-amber-300'
             }`}
             title={activeShift ? `Shift Aktif: ${cashierName}` : 'Buka Shift Kasir'}
           >
             <span
-              className={`w-2 h-2 rounded-full ${activeShift ? 'bg-emerald-400' : 'bg-slate-900'}`}
+              className={`w-2 h-2 rounded-full ${activeShift ? 'bg-emerald-300' : 'bg-slate-900'}`}
             />
             <span className="md:hidden">{activeShift ? 'Shift' : 'Buka'}</span>
             <span className="hidden md:inline">
@@ -1275,7 +1273,7 @@ export default function POSRetailQuickBoardWorkspace({
               className={`h-8 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer border ${
                 outboxCounts.failed > 0
                   ? 'bg-rose-500 text-white border-rose-400 hover:bg-rose-600'
-                  : 'bg-amber-500 text-slate-950 border-amber-400 hover:bg-amber-400'
+                  : 'bg-amber-400 text-slate-950 border-amber-300 hover:bg-amber-300'
               }`}
               title="Antrean sinkronisasi offline"
             >
@@ -1287,13 +1285,13 @@ export default function POSRetailQuickBoardWorkspace({
           <button
             type="button"
             onClick={() => setIsHoldModalOpen(true)}
-            className="h-8 px-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             title="Daftar Transaksi Ditahan (Hold)"
           >
-            <PauseCircle className="w-3.5 h-3.5 text-amber-400" />
+            <PauseCircle className="w-3.5 h-3.5 text-amber-300" />
             <span className="hidden sm:inline">Hold</span>
             {heldOrders.length > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold tabular-nums">
+              <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-bold tabular-nums">
                 {heldOrders.length}
               </span>
             )}
@@ -1302,21 +1300,21 @@ export default function POSRetailQuickBoardWorkspace({
           <button
             type="button"
             onClick={onOpenOrderHistory}
-            className="h-8 px-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             title="Pusat Layanan Nota, Piutang & Retur"
           >
-            <FileText className="w-3.5 h-3.5 text-blue-300" />
+            <FileText className="w-3.5 h-3.5 text-blue-100" />
             <span className="hidden sm:inline">Nota</span>
           </button>
 
           <button
             type="button"
             onClick={() => refreshCatalog()}
-            className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-blue-100 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
+            className="h-8 w-8 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-white flex items-center justify-center cursor-pointer transition-colors"
             title="Sinkronkan Katalog Produk"
             aria-label="Sinkronkan Katalog"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${catalogSyncing ? 'animate-spin text-amber-400' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${catalogSyncing ? 'animate-spin text-amber-300' : ''}`} />
           </button>
         </div>
       </header>
