@@ -1226,11 +1226,11 @@ export default function POSRetailQuickBoardWorkspace({
         touchAction: 'pan-y'
       }}
     >
-      {/* Top Brand Chrome (Solid #1D4ED8 fallback, seamless progressive gradient on modern desktop) */}
-      <header className="h-12 shrink-0 bg-[#1D4ED8] lg:bg-transparent text-white px-2.5 lg:px-0.5 flex items-end justify-between gap-2">
+      {/* Top Brand Chrome (Compact 40px desktop height matching 6px outer frame) */}
+      <header className="h-11 lg:h-10 shrink-0 bg-[#1D4ED8] lg:bg-transparent text-white px-2.5 lg:px-0.5 flex items-end justify-between gap-2">
         <div className="flex items-end gap-2 min-w-0 h-full pb-1.5 lg:pb-0">
-          <div className="flex items-center gap-2 self-center shrink-0">
-            <ShapeUpBrandMark className="w-7 h-7 shrink-0 rounded-lg ring-1 ring-white/30" aria-hidden="true" />
+          <div className="flex items-center gap-1.5 self-center shrink-0">
+            <ShapeUpBrandMark className="w-6 h-6 shrink-0 rounded-md ring-1 ring-white/30" aria-hidden="true" />
             <button
               type="button"
               onClick={() =>
@@ -1241,17 +1241,17 @@ export default function POSRetailQuickBoardWorkspace({
                   cashierName
                 })
               }
-              className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+              className="h-8 lg:h-7 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
             >
               <ArrowLeft className="w-3.5 h-3.5 text-amber-300" />
               <span className="hidden sm:inline">Hub</span>
             </button>
           </div>
 
-          {/* Active Workspace Folder-Tab (Connects seamlessly into white canvas on lg+) */}
-          <div className="flex items-center gap-2 min-w-0 h-9 lg:h-10 px-3 rounded-lg lg:rounded-b-none lg:rounded-t-xl bg-white text-slate-900 shadow-xs self-center lg:self-end">
+          {/* Active Workspace Folder-Tab (34px height leaves 6px top breathing room matching 6px side frame) */}
+          <div className="flex items-center gap-2 min-w-0 h-8 lg:h-[34px] px-3 rounded-lg lg:rounded-b-none lg:rounded-t-xl bg-white text-slate-900 shadow-xs self-center lg:self-end">
             <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" aria-hidden="true" />
-            <span className="text-xs sm:text-sm font-bold tracking-tight text-slate-900 truncate">
+            <span className="text-xs sm:text-[13px] font-bold tracking-tight text-slate-900 truncate">
               {activeBusiness?.name || 'Retail QuickBoard'}
             </span>
             <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 shrink-0">
@@ -1262,7 +1262,7 @@ export default function POSRetailQuickBoardWorkspace({
           <button
             type="button"
             onClick={() => setIsShiftModalOpen(true)}
-            className={`self-center inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[11px] font-semibold cursor-pointer shrink-0 border transition-colors ${
+            className={`self-center inline-flex items-center gap-1.5 h-8 lg:h-7 px-2.5 rounded-lg text-[11px] font-semibold cursor-pointer shrink-0 border transition-colors ${
               activeShift
                 ? 'bg-white/15 text-white border-white/20 hover:bg-white/25'
                 : 'bg-amber-400 text-slate-950 border-amber-300 hover:bg-amber-300'
@@ -1287,7 +1287,7 @@ export default function POSRetailQuickBoardWorkspace({
                 flushOfflineOrderQueue(businessId)
                 onOpenOrderHistory()
               }}
-              className={`h-8 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer border ${
+              className={`h-8 lg:h-7 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer border ${
                 outboxCounts.failed > 0
                   ? 'bg-rose-500 text-white border-rose-400 hover:bg-rose-600'
                   : 'bg-amber-400 text-slate-950 border-amber-300 hover:bg-amber-300'
@@ -1302,7 +1302,7 @@ export default function POSRetailQuickBoardWorkspace({
           <button
             type="button"
             onClick={() => setIsHoldModalOpen(true)}
-            className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            className="h-8 lg:h-7 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             title="Daftar Transaksi Ditahan (Hold)"
           >
             <PauseCircle className="w-3.5 h-3.5 text-amber-300" />
@@ -1317,7 +1317,7 @@ export default function POSRetailQuickBoardWorkspace({
           <button
             type="button"
             onClick={onOpenOrderHistory}
-            className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            className="h-8 lg:h-7 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             title="Pusat Layanan Nota, Piutang & Retur"
           >
             <FileText className="w-3.5 h-3.5 text-blue-100" />
@@ -1327,7 +1327,7 @@ export default function POSRetailQuickBoardWorkspace({
           <button
             type="button"
             onClick={() => refreshCatalog()}
-            className="h-8 w-8 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-white flex items-center justify-center cursor-pointer transition-colors"
+            className="h-8 w-8 lg:h-7 lg:w-7 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-white flex items-center justify-center cursor-pointer transition-colors"
             title="Sinkronkan Katalog Produk"
             aria-label="Sinkronkan Katalog"
           >
