@@ -108,6 +108,33 @@ export function collectCartAuthorizations(
 }
 
 /**
+ * Single Source of Truth builder for manual/custom fee cart lines across all POS modes.
+ */
+export function createPosCustomCartLine(name: string, price: number, seedId?: string): PosCartLineWithPricing {
+  const cleanName = String(name || '').trim() || 'Item Manual / Custom'
+  const cleanPrice = Math.max(0, Math.round(Number(price || 0)))
+  const customId = seedId ? `custom-${seedId}` : `custom-${Date.now()}`
+
+  return {
+    product: {
+      id: customId,
+      name: cleanName,
+      sku: 'CUSTOM',
+      type: 'service',
+      stock_type: 'available',
+      cost_price: 0,
+      stock_quantity: 0,
+      price: cleanPrice
+    },
+    selectedVariant: null,
+    selectedModifiers: [],
+    quantity: 1,
+    finalPrice: cleanPrice,
+    discount: 0
+  }
+}
+
+/**
  * Applies Wholesale Tiered Volume Pricing to a cart line while honoring all mandatory guards
  * (skips manual price overrides, manager authorizations, dimension products, and custom keypad items).
  */

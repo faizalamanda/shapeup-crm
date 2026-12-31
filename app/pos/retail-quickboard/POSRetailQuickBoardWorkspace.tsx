@@ -50,7 +50,8 @@ import {
   closePosShiftRequest,
   fetchPosSessionBootstrap,
   fetchCustomerUnpaidReceivables,
-  buildPriorDebtReceiptFields
+  buildPriorDebtReceiptFields,
+  createPosCustomCartLine
 } from '@/lib/pos/posWorkspaceEngine'
 import {
   createCheckoutAttemptId,
@@ -74,7 +75,7 @@ import { ReceiptData, warmUpBluetoothPrinter } from '@/lib/pos/printerAdapter'
 import { buildReceiptDataFromOrder, buildHoldOrderReceiptData } from '@/lib/pos/receiptDataBuilder'
 import RetailCartTable, { type RetailCartLine } from './RetailCartTable'
 import RetailPriceCheckModal from './RetailPriceCheckModal'
-import RetailCustomItemModal from './RetailCustomItemModal'
+import CustomItemModal from '../components/CustomItemModal'
 import VariantSelectorModal from '../components/VariantSelectorModal'
 import CashPaymentModal, { type PaymentResult } from '../components/CashPaymentModal'
 import PaymentSuccessView from '../components/PaymentSuccessView'
@@ -540,33 +541,17 @@ export default function POSRetailQuickBoardWorkspace({
     setCart((prev) => prev.filter((_, i) => i !== index))
   }, [])
 
-  // Custom Item / Biaya Lain (100% aligned with legacy POSWorkspace schema)
+  // Custom Item / Biaya Lain (Single Source of Truth via posWorkspaceEngine)
   const handleAddCustomItem = useCallback(
     (name: string, price: number) => {
-      const cleanName = name.trim() || 'Item Manual / Custom'
-      const cleanPrice = Math.max(0, Math.round(Number(price || 0)))
-      if (cleanPrice <= 0) return
+      const line = createPosCustomCartLine(name, price)
+      if (line.finalPrice <= 0) return
 
       const targetIndex = cart.length
-      setCart((prev) => [
-        ...prev,
-        {
-          product: {
-            id: `custom-${Date.now()}`,
-            name: cleanName,
-            sku: 'CUSTOM',
-            type: 'service',
-            stock_type: 'available',
-            price: cleanPrice
-          },
-          quantity: 1,
-          finalPrice: cleanPrice,
-          discount: 0
-        }
-      ])
+      setCart((prev) => [...prev, line as RetailCartLine])
       setSelectedCartIndex(targetIndex)
       playPosBeep('success')
-      showToast('success', `+1 ${cleanName}`)
+      showToast('success', `+1 ${line.product?.name}`)
     },
     [cart.length, showToast]
   )
@@ -2440,7 +2425,7 @@ export default function POSRetailQuickBoardWorkspace({
         receipt={previewReceipt}
       />
 
-      <RetailCustomItemModal
+      <CustomItemModal
         isOpen={isCustomItemOpen}
         onClose={() => {
           setIsCustomItemOpen(false)
