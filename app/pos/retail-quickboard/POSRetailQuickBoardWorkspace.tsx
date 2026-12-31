@@ -1178,7 +1178,7 @@ export default function POSRetailQuickBoardWorkspace({
 
   return (
     <div
-      className="h-[100dvh] w-full flex flex-col bg-slate-100 text-slate-900 overflow-hidden select-none"
+      className="h-[100dvh] w-full flex flex-col bg-[#F5F7FA] text-slate-900 overflow-hidden select-none"
       style={{
         overscrollBehavior: 'none',
         touchAction: 'pan-y',
@@ -1186,8 +1186,8 @@ export default function POSRetailQuickBoardWorkspace({
         paddingRight: 'env(safe-area-inset-right, 0px)'
       }}
     >
-      {/* Top Navbar (Clean Editorial Zoho/iPOS Header) */}
-      <header className="h-12 shrink-0 bg-slate-900 text-white px-3 flex items-center justify-between gap-2 border-b border-slate-800">
+      {/* Top Navbar (Zoho Crisp 60-30-10: Clean White Surface + Semantic Icon Accents) */}
+      <header className="h-12 shrink-0 bg-white text-slate-900 px-3 flex items-center justify-between gap-2 border-b border-slate-200">
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
@@ -1199,17 +1199,17 @@ export default function POSRetailQuickBoardWorkspace({
                 cashierName
               })
             }
-            className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            className="h-8 px-2.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
+            <ArrowLeft className="w-3.5 h-3.5 text-slate-500" />
             <span className="hidden sm:inline">Hub</span>
           </button>
 
           <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-xs sm:text-sm font-bold tracking-tight truncate">
+            <span className="text-xs sm:text-sm font-bold tracking-tight text-slate-900 truncate">
               {activeBusiness?.name || 'Retail QuickBoard'}
             </span>
-            <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-blue-500 text-white shrink-0">
+            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 shrink-0">
               RETAIL
             </span>
           </div>
@@ -1217,16 +1217,20 @@ export default function POSRetailQuickBoardWorkspace({
           <button
             type="button"
             onClick={() => setIsShiftModalOpen(true)}
-            className={`hidden md:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-semibold cursor-pointer shrink-0 ${
+            className={`inline-flex items-center gap-1.5 h-7 px-2 md:px-2.5 rounded-full text-[11px] font-semibold cursor-pointer shrink-0 border ${
               activeShift
-                ? 'bg-emerald-900/70 text-emerald-200 border border-emerald-700/70 hover:bg-emerald-800/80'
-                : 'bg-amber-900/80 text-amber-200 border border-amber-700 hover:bg-amber-800'
+                ? 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
             }`}
+            title={activeShift ? `Shift Aktif: ${cashierName}` : 'Buka Shift Kasir'}
           >
             <span
-              className={`w-1.5 h-1.5 rounded-full ${activeShift ? 'bg-emerald-400' : 'bg-amber-400'}`}
+              className={`w-2 h-2 rounded-full ${activeShift ? 'bg-emerald-500' : 'bg-amber-500'}`}
             />
-            {activeShift ? `Shift: ${cashierName}` : 'Shift Belum Buka'}
+            <span className="md:hidden">{activeShift ? 'Shift' : 'Buka'}</span>
+            <span className="hidden md:inline">
+              {activeShift ? `Shift: ${cashierName}` : 'Shift Belum Buka'}
+            </span>
           </button>
         </div>
 
@@ -1238,10 +1242,10 @@ export default function POSRetailQuickBoardWorkspace({
                 flushOfflineOrderQueue(businessId)
                 onOpenOrderHistory()
               }}
-              className={`h-8 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${
+              className={`h-8 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer border ${
                 outboxCounts.failed > 0
-                  ? 'bg-rose-600 text-white'
-                  : 'bg-amber-500 text-slate-950'
+                  ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                  : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
               }`}
               title="Antrean sinkronisasi offline"
             >
@@ -1253,13 +1257,13 @@ export default function POSRetailQuickBoardWorkspace({
           <button
             type="button"
             onClick={() => setIsHoldModalOpen(true)}
-            className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-8 px-2.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             title="Daftar Transaksi Ditahan (Hold)"
           >
-            <PauseCircle className="w-3.5 h-3.5" />
+            <PauseCircle className="w-3.5 h-3.5 text-amber-600" />
             <span className="hidden sm:inline">Hold</span>
             {heldOrders.length > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black tabular-nums">
+              <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold tabular-nums">
                 {heldOrders.length}
               </span>
             )}
@@ -1268,21 +1272,21 @@ export default function POSRetailQuickBoardWorkspace({
           <button
             type="button"
             onClick={onOpenOrderHistory}
-            className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-8 px-2.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             title="Pusat Layanan Nota, Piutang & Retur"
           >
-            <FileText className="w-3.5 h-3.5" />
+            <FileText className="w-3.5 h-3.5 text-blue-600" />
             <span className="hidden sm:inline">Nota</span>
           </button>
 
           <button
             type="button"
             onClick={() => refreshCatalog()}
-            className="h-8 w-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center cursor-pointer"
+            className="h-8 w-8 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-500 hover:text-slate-700 flex items-center justify-center cursor-pointer"
             title="Sinkronkan Katalog Produk"
             aria-label="Sinkronkan Katalog"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${catalogSyncing ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${catalogSyncing ? 'animate-spin text-blue-600' : ''}`} />
           </button>
         </div>
       </header>
@@ -1295,10 +1299,10 @@ export default function POSRetailQuickBoardWorkspace({
         {/* LEFT PANE: Smart Barcode/Search Bar + High-Density Retail Cart Table */}
         <section className="flex-1 min-w-0 min-h-0 flex flex-col bg-white">
           {/* Smart Scan & Search Bar */}
-          <div className="p-2.5 sm:p-3 bg-slate-50 border-b border-slate-200 shrink-0">
+          <div className="p-2.5 sm:p-3 bg-white border-b border-slate-200 shrink-0">
             <div ref={searchContainerRef} className="flex items-center gap-2">
               <div className="relative flex-1 min-w-0">
-                <Barcode className="w-4 h-4 text-blue-600 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Barcode className="w-[18px] h-[18px] text-blue-600 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   ref={scanInputRef}
                   type="text"
@@ -1319,6 +1323,38 @@ export default function POSRetailQuickBoardWorkspace({
                     if (scanInput.trim().length > 0) setIsDropdownOpen(true)
                   }}
                   onKeyDown={(e) => {
+                    // iPOS Minimarket Reflex: when scan bar is empty & dropdown closed,
+                    // allow immediate ↑/↓ row selection and +/- qty adjustment on active row
+                    if (
+                      !scanInput &&
+                      !isDropdownOpen &&
+                      cart.length > 0 &&
+                      !e.ctrlKey &&
+                      !e.metaKey &&
+                      !e.altKey
+                    ) {
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault()
+                        setSelectedCartIndex((prev) => (prev === null ? 0 : Math.min(cart.length - 1, prev + 1)))
+                        return
+                      }
+                      if (e.key === 'ArrowUp') {
+                        e.preventDefault()
+                        setSelectedCartIndex((prev) => (prev === null ? cart.length - 1 : Math.max(0, prev - 1)))
+                        return
+                      }
+                      if ((e.key === '+' || e.key === '=') && selectedCartIndex !== null) {
+                        e.preventDefault()
+                        handleUpdateQty(selectedCartIndex, 1)
+                        return
+                      }
+                      if (e.key === '-' && selectedCartIndex !== null) {
+                        e.preventDefault()
+                        handleUpdateQty(selectedCartIndex, -1)
+                        return
+                      }
+                    }
+
                     if (e.key === 'ArrowDown' && isDropdownOpen && searchDropdownResults.length > 0) {
                       e.preventDefault()
                       hasUserNavigatedDropdownRef.current = true
@@ -1396,12 +1432,12 @@ export default function POSRetailQuickBoardWorkspace({
                       ? 'Memuat katalog produk...'
                       : 'Scan barcode / ketik 5*SKU / cari nama produk... (F2)'
                   }
-                  className="w-full h-10 sm:h-11 pl-9 pr-16 rounded-lg border-2 border-blue-600/80 bg-white text-base sm:text-sm font-medium text-slate-900 placeholder:text-slate-400 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/15"
+                  className="w-full h-10 sm:h-11 pl-10 pr-16 rounded-lg border-[1.5px] border-blue-500 bg-[#F8FAFF] focus:bg-white text-base sm:text-sm font-medium text-slate-900 placeholder:text-slate-500 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/15"
                 />
 
                 <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
                   {parsedScanPreview.hasPrefix && (
-                    <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[10px] font-mono font-bold">
+                    <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[11px] font-mono font-bold">
                       {parsedScanPreview.quantity}×
                     </span>
                   )}
@@ -1414,10 +1450,10 @@ export default function POSRetailQuickBoardWorkspace({
                         setOrderLookupBanner(null)
                         scanInputRef.current?.focus()
                       }}
-                      className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      className="p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
                       aria-label="Hapus pencarian"
                     >
-                      <X className="w-3.5 h-3.5" />
+                      <X className="w-4 h-4" />
                     </button>
                   )}
                 </div>
@@ -1426,23 +1462,27 @@ export default function POSRetailQuickBoardWorkspace({
               <button
                 type="button"
                 onClick={() => setPriceCheckModal({ isOpen: true, tab: 'price_check' })}
-                className="h-10 sm:h-11 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                className="h-10 sm:h-11 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
                 title="Cek Harga Cepat (F6)"
               >
-                <Search className="w-3.5 h-3.5 text-slate-500" />
+                <Search className="w-4 h-4 text-teal-600" />
                 <span className="hidden lg:inline">Cek Harga</span>
-                <span className="hidden xl:inline text-[10px] font-mono text-slate-400">F6</span>
+                <kbd className="hidden xl:inline px-1.5 py-0.5 rounded bg-slate-50 border border-slate-200 text-[10px] font-mono font-semibold text-slate-600">
+                  F6
+                </kbd>
               </button>
 
               <button
                 type="button"
                 onClick={() => setPriceCheckModal({ isOpen: true, tab: 'catalog' })}
-                className="h-10 sm:h-11 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                className="h-10 sm:h-11 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
                 title="Browse Katalog & Barang Non-Barcode (F10)"
               >
-                <Grid className="w-3.5 h-3.5 text-slate-500" />
+                <Grid className="w-4 h-4 text-indigo-600" />
                 <span className="hidden lg:inline">Katalog</span>
-                <span className="hidden xl:inline text-[10px] font-mono text-slate-400">F10</span>
+                <kbd className="hidden xl:inline px-1.5 py-0.5 rounded bg-slate-50 border border-slate-200 text-[10px] font-mono font-semibold text-slate-600">
+                  F10
+                </kbd>
               </button>
             </div>
 
@@ -1484,7 +1524,7 @@ export default function POSRetailQuickBoardWorkspace({
                 className="bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden"
               >
                 {searchDropdownResults.length === 0 ? (
-                  <div className="px-4 py-4 text-xs text-slate-500 text-center">
+                  <div className="px-4 py-4 text-xs text-slate-600 text-center">
                     {isSearchingServer
                       ? 'Mencari di server...'
                       : 'Produk tidak ditemukan di katalog lokal. Tekan Enter untuk cek barcode di server.'}
@@ -1518,9 +1558,9 @@ export default function POSRetailQuickBoardWorkspace({
                             }`}
                           >
                             <div className="min-w-0 flex-1">
-                              <div className="text-[13px] font-medium text-slate-900 truncate">{p.name}</div>
-                              <div className="flex items-center gap-2 text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                                {p.sku && <span className="font-mono">{p.sku}</span>}
+                              <div className="text-sm font-medium text-slate-900 truncate">{p.name}</div>
+                              <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5 tabular-nums">
+                                {p.sku && <span className="font-mono text-slate-600">{p.sku}</span>}
                                 {isTracked && (
                                   <span className={isOut ? 'text-rose-600 font-bold' : ''}>
                                     Stok: {p.stock_quantity ?? 0}
@@ -1534,20 +1574,20 @@ export default function POSRetailQuickBoardWorkspace({
                               </div>
                             </div>
                             <div className="text-right shrink-0">
-                              <div className="text-[12.5px] font-mono font-bold text-slate-900 tabular-nums">
+                              <div className="text-[13px] font-mono font-bold text-slate-900 tabular-nums">
                                 {formatIDR(Number(p.price || 0))}
                               </div>
-                              {p.unit && <div className="text-[10px] text-slate-400">/{p.unit}</div>}
+                              {p.unit && <div className="text-[11px] text-slate-500">/{p.unit}</div>}
                             </div>
                           </button>
                         )
                       })}
                     </div>
-                    <div className="px-3.5 py-1.5 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+                    <div className="px-3.5 py-1.5 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-600">
                       <span>
                         Menampilkan {searchDropdownResults.length} hasil teratas — gunakan ↑/↓ atau klik untuk memilih
                       </span>
-                      <span className="font-mono text-slate-400">Esc tutup</span>
+                      <span className="font-mono text-slate-500">Esc tutup</span>
                     </div>
                   </>
                 )}
@@ -1567,17 +1607,23 @@ export default function POSRetailQuickBoardWorkspace({
           />
         </section>
 
-        {/* RIGHT RAIL: Zoho POS Clean Summary & iPOS Hero Total */}
+        {/* RIGHT RAIL: Zoho Crisp 60-30-10 Summary & Hero Total */}
         <aside className="w-full md:w-[330px] lg:w-[365px] xl:w-[395px] shrink-0 bg-white border-t md:border-t-0 md:border-l border-slate-200 flex flex-col overflow-hidden">
-          {/* Hero Grand Total Display (Desktop/Tablet) */}
-          <div className="hidden md:block bg-slate-950 text-white px-5 py-4 shrink-0">
-            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              <span>Total Tagihan</span>
-              <span className="font-mono tabular-nums text-slate-300">
+          {/* Hero Grand Total Display (Desktop/Tablet — Light Crisp Surface + Top Blue Accent) */}
+          <div className="hidden md:block bg-[#F8FAFF] border-t-[3px] border-t-blue-600 border-b border-slate-200 px-5 py-4 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Total Tagihan
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 font-mono text-[11px] font-semibold tabular-nums text-emerald-700">
                 {cart.length} item • {totalPcs} pcs
               </span>
             </div>
-            <div className="text-3xl lg:text-4xl font-mono font-black tracking-tight tabular-nums mt-1 text-right text-emerald-400 truncate">
+            <div
+              className={`text-3xl lg:text-4xl font-mono font-extrabold tracking-tight tabular-nums mt-1.5 text-right truncate ${
+                grandTotal > 0 ? 'text-blue-700' : 'text-slate-900'
+              }`}
+            >
               {formatIDR(grandTotal)}
             </div>
           </div>
@@ -1605,27 +1651,27 @@ export default function POSRetailQuickBoardWorkspace({
                 setCustomerSearch('')
                 setIsCustomerPickerOpen(true)
               }}
-              className="w-full px-3 py-2.5 rounded-lg border border-slate-200 hover:border-slate-300 bg-slate-50 flex items-center justify-between gap-2 text-left cursor-pointer"
+              className="w-full px-3 py-2.5 rounded-lg border border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50 flex items-center justify-between gap-2 text-left cursor-pointer"
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-full bg-white border border-slate-200 flex items-center justify-center text-slate-600 shrink-0">
+                <div className="w-9 h-9 rounded-full bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600 shrink-0">
                   <User className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                     Pelanggan
                   </div>
-                  <div className="text-xs font-bold text-slate-900 truncate">
+                  <div className="text-[13px] font-bold text-slate-900 truncate">
                     {selectedCustomer?.name || 'Pelanggan Umum (Walk-in)'}
                   </div>
                 </div>
               </div>
-              <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+              <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
             </button>
 
             {/* Lean Bill Summary (§13.3: Net Subtotal + Global Discount only) */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2 text-xs">
-              <div className="flex items-center justify-between text-slate-600">
+            <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5 space-y-2.5 text-[13px]">
+              <div className="flex items-center justify-between text-slate-700">
                 <span>Sub-Total ({totalPcs} pcs)</span>
                 <span className="font-mono font-semibold text-slate-900 tabular-nums">
                   {formatIDR(netSubtotal)}
@@ -1636,14 +1682,14 @@ export default function POSRetailQuickBoardWorkspace({
                 <button
                   type="button"
                   onClick={() => setIsGlobalDiscountOpen(true)}
-                  className="inline-flex items-center gap-1 text-emerald-700 hover:text-emerald-800 font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 text-emerald-700 hover:text-emerald-800 font-semibold cursor-pointer"
                 >
-                  <Tag className="w-3.5 h-3.5" />
+                  <Tag className="w-4 h-4" />
                   <span>{globalDiscountAmount > 0 ? 'Diskon Global' : '+ Diskon Global'}</span>
                 </button>
                 <span
                   className={`font-mono font-semibold tabular-nums ${
-                    globalDiscountAmount > 0 ? 'text-rose-600' : 'text-slate-400'
+                    globalDiscountAmount > 0 ? 'text-rose-600' : 'text-slate-500'
                   }`}
                 >
                   {globalDiscountAmount > 0 ? `-${formatIDR(globalDiscountAmount)}` : 'Rp 0'}
@@ -1651,45 +1697,45 @@ export default function POSRetailQuickBoardWorkspace({
               </div>
 
               {orderNote && (
-                <div className="pt-2 border-t border-slate-200/80 text-[11px] text-slate-600 break-words">
-                  <span className="font-semibold text-slate-700">Catatan:</span> {orderNote}
+                <div className="pt-2 border-t border-slate-200/80 text-xs text-slate-700 break-words">
+                  <span className="font-semibold text-slate-800">Catatan:</span> {orderNote}
                 </div>
               )}
             </div>
 
-            {/* Transaction Action Grid */}
+            {/* Transaction Action Grid (Icon-Tinted Neutral Buttons — 60-30-10) */}
             <div className="grid grid-cols-2 gap-2 mt-auto">
               <button
                 type="button"
                 disabled={cart.length === 0 || isHoldingOrder}
                 onClick={handleHoldOrder}
-                className={`h-10 px-3 rounded-lg border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                className={`h-10 px-3 rounded-lg border text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
                   cart.length === 0
                     ? 'border-slate-200 bg-slate-50 text-slate-400 cursor-not-allowed'
                     : activeHoldId
                       ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 cursor-pointer'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer'
+                      : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50 cursor-pointer'
                 }`}
               >
-                <PauseCircle className="w-3.5 h-3.5" />
+                <PauseCircle className={`w-4 h-4 ${cart.length === 0 ? 'text-slate-400' : 'text-amber-600'}`} />
                 <span>{activeHoldId ? 'Update Hold' : 'Hold (F8)'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setIsOrderNoteOpen(true)}
-                className="h-10 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                className="h-10 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <StickyNote className="w-3.5 h-3.5" />
+                <StickyNote className="w-4 h-4 text-blue-600" />
                 <span>{orderNote ? 'Edit Catatan' : 'Catatan'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setIsGlobalDiscountOpen(true)}
-                className="h-10 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                className="h-10 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <Tag className="w-3.5 h-3.5" />
+                <Tag className="w-4 h-4 text-emerald-600" />
                 <span>Diskon</span>
               </button>
 
@@ -1697,13 +1743,13 @@ export default function POSRetailQuickBoardWorkspace({
                 type="button"
                 disabled={cart.length === 0}
                 onClick={() => setIsClearConfirmOpen(true)}
-                className={`h-10 px-3 rounded-lg border text-xs font-bold inline-flex items-center justify-center gap-1.5 ${
+                className={`h-10 px-3 rounded-lg border text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 ${
                   cart.length === 0
                     ? 'border-slate-200 bg-slate-50 text-slate-400 cursor-not-allowed'
-                    : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 cursor-pointer'
+                    : 'border-slate-200 bg-white text-rose-600 hover:bg-rose-50 hover:border-rose-200 cursor-pointer'
                 }`}
               >
-                <Trash2 className="w-3.5 h-3.5" />
+                <Trash2 className={`w-4 h-4 ${cart.length === 0 ? 'text-slate-400' : 'text-rose-500'}`} />
                 <span>Kosongkan</span>
               </button>
             </div>
@@ -1719,24 +1765,31 @@ export default function POSRetailQuickBoardWorkspace({
                   setCustomerSearch('')
                   setIsCustomerPickerOpen(true)
                 }}
-                className="inline-flex items-center gap-1.5 text-slate-700 font-semibold truncate max-w-[55%]"
+                className="inline-flex items-center gap-1.5 text-slate-800 font-semibold truncate max-w-[50%]"
               >
-                <User className="w-3.5 h-3.5 shrink-0 text-slate-500" />
+                <User className="w-4 h-4 shrink-0 text-blue-600" />
                 <span className="truncate">{selectedCustomer?.name || 'Walk-in'}</span>
               </button>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   disabled={cart.length === 0 || isHoldingOrder}
                   onClick={handleHoldOrder}
-                  className="px-2.5 py-1 rounded-md border border-slate-200 text-[11px] font-bold text-slate-700 disabled:opacity-40"
+                  className="px-2.5 py-1 rounded-md border border-slate-200 bg-white text-xs font-semibold text-slate-700 disabled:opacity-40"
                 >
                   Hold
                 </button>
                 <button
                   type="button"
+                  onClick={() => setIsOrderNoteOpen(true)}
+                  className="px-2.5 py-1 rounded-md border border-slate-200 bg-white text-xs font-semibold text-blue-700"
+                >
+                  Catatan
+                </button>
+                <button
+                  type="button"
                   onClick={() => setIsGlobalDiscountOpen(true)}
-                  className="px-2.5 py-1 rounded-md border border-slate-200 text-[11px] font-bold text-emerald-700"
+                  className="px-2.5 py-1 rounded-md border border-slate-200 bg-white text-xs font-semibold text-emerald-700"
                 >
                   Diskon
                 </button>
@@ -1747,9 +1800,9 @@ export default function POSRetailQuickBoardWorkspace({
               <button
                 type="button"
                 onClick={() => setIsShiftModalOpen(true)}
-                className="w-full h-12 rounded-xl bg-amber-600 hover:bg-amber-700 active:bg-amber-800 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full h-12 rounded-xl bg-amber-600 hover:bg-amber-700 active:bg-amber-800 text-white text-[15px] font-bold flex items-center justify-center gap-2 cursor-pointer"
               >
-                <KeyRound className="w-4 h-4" />
+                <KeyRound className="w-[18px] h-[18px]" />
                 <span>Buka Shift Dulu</span>
               </button>
             ) : (
@@ -1757,19 +1810,19 @@ export default function POSRetailQuickBoardWorkspace({
                 type="button"
                 disabled={cart.length === 0 || checkingOut}
                 onClick={handleOpenPayment}
-                className={`w-full h-12 px-4 rounded-xl text-sm font-bold flex items-center justify-between gap-2 transition-colors ${
+                className={`w-full h-12 px-4 rounded-xl text-[15px] font-bold flex items-center justify-between gap-2 transition-colors ${
                   cart.length === 0 || checkingOut
-                    ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                    ? 'bg-slate-100 border border-slate-200 text-slate-400 cursor-not-allowed'
                     : 'bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white cursor-pointer'
                 }`}
               >
                 <span className="inline-flex items-center gap-2">
-                  <ShoppingBag className="w-4 h-4" />
+                  <ShoppingBag className="w-[18px] h-[18px]" />
                   <span>Bayar</span>
                 </span>
                 <span
-                  className={`px-2.5 py-1 rounded-lg font-mono text-sm font-black tabular-nums ${
-                    cart.length === 0 ? 'bg-slate-300/60 text-slate-500' : 'bg-blue-800/60 text-white'
+                  className={`px-2.5 py-1 rounded-lg font-mono text-sm font-bold tabular-nums ${
+                    cart.length === 0 ? 'bg-slate-200/70 text-slate-500' : 'bg-blue-700 text-white'
                   }`}
                 >
                   {formatIDR(grandTotal)}
@@ -1780,56 +1833,83 @@ export default function POSRetailQuickBoardWorkspace({
         </aside>
       </div>
 
-      {/* Desktop Keyboard Shortcut Hint Bar (iPOS style) */}
-      <footer className="hidden md:flex h-7 shrink-0 bg-slate-900 text-slate-400 px-3.5 items-center justify-between text-[11px] border-t border-slate-800">
+      {/* Desktop Keyboard Shortcut Hint Bar (Light Surface + Physical Keycaps) */}
+      <footer className="hidden md:flex h-8 shrink-0 bg-[#F8FAFC] text-slate-600 px-3.5 items-center justify-between text-[11px] border-t border-slate-200">
         <div className="flex items-center gap-3 overflow-x-auto [scrollbar-width:none]">
-          <span>
-            <strong className="text-slate-200 font-mono">F2</strong> Scan
+          <span className="inline-flex items-center gap-1">
+            <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-300 border-b-2 font-mono text-[10px] font-bold text-slate-700">
+              F2
+            </kbd>
+            Scan
           </span>
-          <span>
-            <strong className="text-slate-200 font-mono">F4</strong> Edit Item
+          <span className="inline-flex items-center gap-1">
+            <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-300 border-b-2 font-mono text-[10px] font-bold text-slate-700">
+              F4
+            </kbd>
+            Edit Item
           </span>
-          <span>
-            <strong className="text-slate-200 font-mono">F6</strong> Cek Harga
+          <span className="inline-flex items-center gap-1">
+            <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-300 border-b-2 font-mono text-[10px] font-bold text-slate-700">
+              F6
+            </kbd>
+            Cek Harga
           </span>
-          <span>
-            <strong className="text-slate-200 font-mono">F8</strong> Hold
+          <span className="inline-flex items-center gap-1">
+            <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-300 border-b-2 font-mono text-[10px] font-bold text-slate-700">
+              F8
+            </kbd>
+            Hold
           </span>
-          <span>
-            <strong className="text-slate-200 font-mono">F9 / Enter</strong> Bayar
+          <span className="inline-flex items-center gap-1">
+            <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-300 border-b-2 font-mono text-[10px] font-bold text-slate-700">
+              F9 / Enter
+            </kbd>
+            Bayar
           </span>
-          <span>
-            <strong className="text-slate-200 font-mono">F10</strong> Katalog
+          <span className="inline-flex items-center gap-1">
+            <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-300 border-b-2 font-mono text-[10px] font-bold text-slate-700">
+              F10
+            </kbd>
+            Katalog
           </span>
-          <span>
-            <strong className="text-slate-200 font-mono">↑↓</strong> Pilih Baris
+          <span className="inline-flex items-center gap-1">
+            <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-300 border-b-2 font-mono text-[10px] font-bold text-slate-700">
+              ↑↓
+            </kbd>
+            Baris
           </span>
-          <span>
-            <strong className="text-slate-200 font-mono">+/-</strong> Qty
+          <span className="inline-flex items-center gap-1">
+            <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-300 border-b-2 font-mono text-[10px] font-bold text-slate-700">
+              +/-
+            </kbd>
+            Qty
           </span>
-          <span>
-            <strong className="text-slate-200 font-mono">Del</strong> Hapus
+          <span className="inline-flex items-center gap-1">
+            <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-300 border-b-2 font-mono text-[10px] font-bold text-slate-700">
+              Del
+            </kbd>
+            Hapus
           </span>
         </div>
-        <div className="text-[10px] font-mono text-slate-500 shrink-0">
+        <div className="text-[11px] font-mono text-slate-500 shrink-0 tabular-nums">
           {products.length.toLocaleString('id-ID')} SKU aktif
         </div>
       </footer>
 
       {/* Non-Blocking Scan Micro-Toast */}
       {scanToast && (
-        <div className="fixed bottom-16 md:bottom-10 left-1/2 -translate-x-1/2 z-50 pointer-events-none">
+        <div className="fixed bottom-16 md:bottom-11 left-1/2 -translate-x-1/2 z-50 pointer-events-none">
           <div
             className={`px-3.5 py-2 rounded-lg shadow-md text-xs font-bold inline-flex items-center gap-2 border ${
               scanToast.kind === 'success'
-                ? 'bg-slate-900 text-white border-slate-700'
+                ? 'bg-emerald-600 text-white border-emerald-700'
                 : scanToast.kind === 'error'
                   ? 'bg-rose-600 text-white border-rose-700'
                   : 'bg-blue-600 text-white border-blue-700'
             }`}
           >
             {scanToast.kind === 'success' ? (
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <CheckCircle2 className="w-3.5 h-3.5 text-white shrink-0" />
             ) : (
               <AlertCircle className="w-3.5 h-3.5 shrink-0" />
             )}

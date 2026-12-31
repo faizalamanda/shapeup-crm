@@ -20,12 +20,13 @@ export const ArrowLeft = (p: IconProps) => (
 )
 
 export const Barcode = (p: IconProps) => (
-  <svg {...base(p)}>
-    <path d="M3 5v14" />
-    <path d="M8 5v14" />
-    <path d="M12 5v14" />
-    <path d="M17 5v14" />
-    <path d="M21 5v14" />
+  <svg {...base(p)} stroke="none" fill="currentColor">
+    <rect x="2" y="4" width="2.5" height="16" rx="0.5" />
+    <rect x="6" y="4" width="1.2" height="16" rx="0.4" />
+    <rect x="8.8" y="4" width="2.6" height="16" rx="0.5" />
+    <rect x="13" y="4" width="1.2" height="16" rx="0.4" />
+    <rect x="15.8" y="4" width="2.2" height="16" rx="0.5" />
+    <rect x="19.5" y="4" width="2.5" height="16" rx="0.5" />
   </svg>
 )
 

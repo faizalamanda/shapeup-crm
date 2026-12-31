@@ -171,10 +171,10 @@ export default function RetailPriceCheckModal({
               setActiveTab('price_check')
               setQuery('')
             }}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer border ${
               activeTab === 'price_check'
-                ? 'bg-slate-900 text-white'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                ? 'bg-blue-600 text-white border-blue-600'
+                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
             }`}
           >
             Cek Harga (F6)
@@ -185,10 +185,10 @@ export default function RetailPriceCheckModal({
               setActiveTab('catalog')
               setQuery('')
             }}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer border ${
               activeTab === 'catalog'
-                ? 'bg-slate-900 text-white'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                ? 'bg-blue-600 text-white border-blue-600'
+                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
             }`}
           >
             Browse Katalog &amp; Non-Barcode (F10)
@@ -197,7 +197,7 @@ export default function RetailPriceCheckModal({
 
         {/* Search / Scan Input */}
         <form onSubmit={handlePriceCheckSubmit} className="relative">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Search className="w-4 h-4 text-blue-600 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             ref={inputRef}
             type="text"
@@ -208,7 +208,7 @@ export default function RetailPriceCheckModal({
                 ? 'Scan barcode atau ketik nama / SKU lalu tekan Enter...'
                 : 'Cari nama produk atau SKU...'
             }
-            className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-slate-300 bg-white text-base sm:text-sm font-medium text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/15"
+            className="w-full pl-10 pr-4 py-2.5 rounded-lg border-[1.5px] border-blue-500 bg-[#F8FAFF] focus:bg-white text-base sm:text-sm font-medium text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/15"
           />
         </form>
 
@@ -216,7 +216,7 @@ export default function RetailPriceCheckModal({
         {activeTab === 'price_check' && (
           <div className="space-y-4">
             {inspectedProduct ? (
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 space-y-4">
+              <div className="rounded-xl border border-slate-200 border-t-[3px] border-t-blue-600 bg-[#F8FAFF] p-5 space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="min-w-0 flex-1">
                     <div className="text-xs font-mono text-slate-500">
@@ -253,7 +253,7 @@ export default function RetailPriceCheckModal({
                     <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                       Harga Jual
                     </div>
-                    <div className="text-3xl font-mono font-black text-slate-950 tabular-nums mt-0.5">
+                    <div className="text-3xl font-mono font-extrabold text-blue-700 tabular-nums mt-0.5">
                       {formatIDR(inspectedPrice)}
                     </div>
                   </div>
@@ -298,9 +298,9 @@ export default function RetailPriceCheckModal({
                 </div>
               </div>
             ) : (
-              <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-8 text-center">
-                <CheckCircle2 className="w-8 h-8 text-slate-400 mx-auto mb-2" />
-                <p className="text-sm font-semibold text-slate-700">Scan Barcode untuk Cek Harga</p>
+              <div className="rounded-xl border border-dashed border-slate-300 bg-[#F8FAFC] p-8 text-center">
+                <CheckCircle2 className="w-8 h-8 text-blue-500 mx-auto mb-2" />
+                <p className="text-sm font-semibold text-slate-800">Scan Barcode untuk Cek Harga</p>
                 <p className="text-xs text-slate-500 mt-1">
                   Hasil harga normal, harga grosir, dan sisa stok akan tampil besar di sini tanpa menambah ke keranjang.
                 </p>
@@ -347,7 +347,7 @@ export default function RetailPriceCheckModal({
                 onClick={() => setSelectedCategoryId('all')}
                 className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 cursor-pointer border ${
                   selectedCategoryId === 'all'
-                    ? 'bg-slate-900 text-white border-slate-900'
+                    ? 'bg-blue-600 text-white border-blue-600'
                     : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                 }`}
               >
@@ -360,7 +360,7 @@ export default function RetailPriceCheckModal({
                   onClick={() => setSelectedCategoryId(String(cat.id))}
                   className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 cursor-pointer border ${
                     selectedCategoryId === String(cat.id)
-                      ? 'bg-slate-900 text-white border-slate-900'
+                      ? 'bg-blue-600 text-white border-blue-600'
                       : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                   }`}
                 >
