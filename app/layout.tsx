@@ -259,11 +259,10 @@ const menuItems: MenuItem[] = [
   {
     name: 'Inventori', href: '/products', icon: Icons.products, group: 2,
     children: [
-      { name: 'Daftar Produk',        href: '/products' },
-      { name: 'Impor Produk & Resep', href: '/products/import' },
-      { name: 'Kartu Stok',           href: '/inventory/reports' },
-      { name: 'Stock Opname',         href: '/stock-opname' },
-      { name: 'Retur & RMA',          href: '/products/rma' },
+      { name: 'Daftar Produk', href: '/products' },
+      { name: 'Kartu Stok',    href: '/inventory/reports' },
+      { name: 'Stock Opname',  href: '/stock-opname' },
+      { name: 'Retur & RMA',   href: '/products/rma' },
     ],
   },
 
