@@ -31,8 +31,33 @@ type MenuItem = {
   children?: { name: string; href: string }[]
 }
 
-function getActiveChildHref(children: { name: string; href: string }[] | undefined, pathname: string): string | null {
+function getGlobalActiveChildHref(items: MenuItem[], pathname: string): string | null {
+  let bestMatch: string | null = null
+  for (const item of items) {
+    if (!item.children || item.children.length === 0) continue
+    for (const child of item.children) {
+      const isExact = pathname === child.href
+      const isPrefix = child.href !== '/' && pathname.startsWith(`${child.href}/`)
+      if (isExact || isPrefix) {
+        if (!bestMatch || child.href.length > bestMatch.length) {
+          bestMatch = child.href
+        }
+      }
+    }
+  }
+  return bestMatch
+}
+
+function getActiveChildHref(
+  children: { name: string; href: string }[] | undefined,
+  pathname: string,
+  globalBestMatch?: string | null
+): string | null {
   if (!children || children.length === 0) return null
+  if (globalBestMatch !== undefined) {
+    if (!globalBestMatch) return null
+    return children.some(child => child.href === globalBestMatch) ? globalBestMatch : null
+  }
   let bestMatch: string | null = null
   for (const child of children) {
     const isExact = pathname === child.href
@@ -176,13 +201,28 @@ const Icons = {
       <path d="m19 9-5 5-4-4-3 3"/>
     </svg>
   ),
+  purchases: (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="9" cy="21" r="1"/>
+      <circle cx="20" cy="21" r="1"/>
+      <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/>
+    </svg>
+  ),
+  inventory: (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M22 8.35V20a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8.35A2 2 0 0 1 3.26 6.5l8-3.2a2 2 0 0 1 1.48 0l8 3.2A2 2 0 0 1 22 8.35Z"/>
+      <path d="M6 18h12"/>
+      <path d="M6 14h12"/>
+      <rect width="12" height="12" x="6" y="10"/>
+    </svg>
+  ),
 }
 
 const menuItems: MenuItem[] = [
   // Group 1 — Beranda & Laporan
   { name: 'Onboarding', href: '/onboarding', icon: Icons.onboarding, group: 1 },
   {
-    name: 'Report', href: '/dashboard', icon: Icons.reports, group: 1,
+    name: 'Laporan', href: '/dashboard', icon: Icons.reports, group: 1,
     children: [
       { name: 'Overview',            href: '/dashboard' },
       { name: 'Profit Dashboard',    href: '/reports/profit' },
@@ -208,25 +248,31 @@ const menuItems: MenuItem[] = [
     ],
   },
   {
-    name: 'Produk', href: '/products', icon: Icons.products, group: 2,
+    name: 'Pembelian', href: '/purchases', icon: Icons.purchases, group: 2,
     children: [
-      { name: 'Daftar Produk',            href: '/products' },
-      { name: 'Pembelian',                href: '/purchases' },
-      { name: 'Pembayaran Pembelian',     href: '/purchases/payments' },
-      { name: 'Stock Opname',             href: '/stock-opname' },
-      { name: 'Retur & RMA',              href: '/products/rma' },
-      { name: 'Laporan Stok (Inventory)', href: '/inventory/reports' },
+      { name: 'Daftar Pembelian',     href: '/purchases' },
+      { name: 'Pembayaran Pembelian', href: '/purchases/payments' },
+      { name: 'Pemasok (Suppliers)',  href: '/suppliers' },
     ],
   },
+  { name: 'Biaya (Pengeluaran)', href: '/expenses', icon: Icons.expenses, group: 2 },
   {
-    name: 'Biaya (Pengeluaran)', href: '/expenses', icon: Icons.expenses, group: 2,
+    name: 'Stok & Gudang', href: '/inventory/reports', icon: Icons.inventory, group: 2,
     children: [
-      { name: 'Daftar Pengeluaran',  href: '/expenses' },
-      { name: 'Pemasok (Suppliers)', href: '/suppliers' },
+      { name: 'Stok & Mutasi', href: '/inventory/reports' },
+      { name: 'Stock Opname',  href: '/stock-opname' },
+      { name: 'Retur & RMA',   href: '/products/rma' },
     ],
   },
 
-  // Group 3 — Relasi, Keuangan & HR
+  // Group 3 — Data Master, Keuangan & Tim
+  {
+    name: 'Produk', href: '/products', icon: Icons.products, group: 3,
+    children: [
+      { name: 'Daftar Produk',        href: '/products' },
+      { name: 'Impor Produk & Resep', href: '/products/import' },
+    ],
+  },
   { name: 'Kontak (Beta)', href: '/contacts', icon: Icons.contacts, group: 3 },
   {
     name: 'Customer', href: '/customers', icon: Icons.customers, group: 3,
@@ -248,7 +294,7 @@ const menuItems: MenuItem[] = [
   },
   { name: 'Karyawan & Gaji', href: '/employees', icon: Icons.employees, group: 3 },
 
-  // Group 4 — Growth & Komunikasi
+  // Group 4 — Pertumbuhan & Komunikasi
   { name: 'Marketing', href: '/marketing', icon: Icons.marketing, group: 4 },
   { name: 'Pipeline',  href: '/pipeline',  icon: Icons.pipeline,  group: 4 },
   {
@@ -463,9 +509,10 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const updated: Record<string, boolean> = {}
+    const globalBestChildHref = getGlobalActiveChildHref(menuItems, pathname)
     menuItems.forEach(item => {
       if (item.children) {
-        const activeChildHref = getActiveChildHref(item.children, pathname)
+        const activeChildHref = getActiveChildHref(item.children, pathname, globalBestChildHref)
         if (activeChildHref) {
           updated[item.name] = true
         }
@@ -957,9 +1004,11 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
 
           {/* Nav */}
           <nav style={{ flex: 1, overflowY: 'auto', padding: '12px 8px' }}>
-            {allowedMenuItems.map((item, idx) => {
+            {(() => {
+              const globalBestChildHref = getGlobalActiveChildHref(allowedMenuItems, pathname)
+              return allowedMenuItems.map((item, idx) => {
               const showDivider = idx > 0 && allowedMenuItems[idx - 1].group !== item.group
-              const activeChildHref = getActiveChildHref(item.children, pathname)
+              const activeChildHref = getActiveChildHref(item.children, pathname, globalBestChildHref)
               const isActive = item.children && item.children.length > 0
                 ? Boolean(activeChildHref)
                 : pathname === item.href || (item.href !== '/' && item.href !== '#' && pathname.startsWith(`${item.href}/`))
@@ -1075,7 +1124,8 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
                   )}
                 </div>
               )
-            })}
+            })
+            })()}
           </nav>
 
           {/* Bottom */}
