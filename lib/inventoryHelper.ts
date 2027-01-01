@@ -1,6 +1,11 @@
 import { SupabaseClient } from '@supabase/supabase-js'
 import { calculateProductHpp, calculateProductsHppBatch } from './recipeHelper'
 import { recordStockMovements, MoveSourceType } from './stockLedger'
+import {
+  CostingOutResult,
+  recordCostingInBatch,
+  recordCostingOutBatch
+} from '@/lib/costing'
 
 const productCacheBySku: Record<string, Record<string, any>> = {}
 const productCacheByName: Record<string, Record<string, any>> = {}
@@ -255,11 +260,83 @@ export async function applyStockMovement(
     }
   }
 
-  if (targetMoves.size === 0) return
+  if (targetMoves.size === 0) return new Map<string, CostingOutResult>()
+
+  const actualCogsMap = new Map<string, CostingOutResult>()
+
+  const isLayerMethod = (prod: any): boolean => {
+    const m = String(prod?.valuation_method || '').toUpperCase()
+    return m === 'FIFO' || m === 'LIFO'
+  }
+
+  // 2b. For DEDUCT: consume layers via 1-roundtrip Global Costing Engine BEFORE inserting stock_moves
+  // so stock_moves.unit_cost & GL 501000/102000 carry exact FIFO/LIFO layer HPP.
+  // 0ms Fast-Path: skip RPC completely when all items in the cart use AVERAGE.
+  if (direction === 'deduct') {
+    const batchOutItems = Array.from(targetMoves.entries())
+      .filter(([, moveInfo]) => moveInfo && moveInfo.qty > 0 && moveInfo.dbProduct?.id && isLayerMethod(moveInfo.dbProduct))
+      .map(([moveKey, moveInfo]) => ({
+        key: moveKey,
+        productId: moveInfo.dbProduct.id,
+        variantId: moveInfo.variantId || null,
+        qty: moveInfo.qty
+      }))
+
+    if (batchOutItems.length > 0) {
+      const { byKey } = await recordCostingOutBatch(supabase, {
+        businessId,
+        sourceType: 'order',
+        sourceId: isUuid(sourceId) ? sourceId : null,
+        reference,
+        consumedAt: createdAt || new Date().toISOString(),
+        items: batchOutItems
+      })
+
+      for (const [k, res] of byKey.entries()) {
+        actualCogsMap.set(k, res)
+        if (res.method && res.method !== 'AVERAGE') {
+          const moveInfo = targetMoves.get(k)
+          if (moveInfo) {
+            moveInfo.unitCost = Number(res.effective_unit_cost || 0)
+          }
+        }
+      }
+    }
+  }
+
+  // 2c. For RESTORE (order cancel): look up historical deducted unit_cost from original order stock_moves
+  const historicalCostByKey = new Map<string, number>()
+  if (direction === 'restore' && sourceType === 'order' && isUuid(sourceId)) {
+    const { data: origMoves } = await supabase
+      .from('stock_moves')
+      .select('product_id, variant_id, unit_cost')
+      .eq('business_id', businessId)
+      .eq('source_type', 'order')
+      .eq('source_id', sourceId)
+      .eq('type', 'delivery')
+
+    for (const om of origMoves || []) {
+      const key = om.variant_id ? `${om.product_id}_${om.variant_id}` : om.product_id
+      const uc = Number(om.unit_cost || 0)
+      if (uc > 0 && !historicalCostByKey.has(key)) {
+        historicalCostByKey.set(key, uc)
+      }
+    }
+  }
 
   // 3. Prepare stock move inputs
   const stockMoveInputs: any[] = []
-  for (const [, moveInfo] of targetMoves.entries()) {
+  const mainRestoreCostingItems: Array<{
+    key: string
+    productId: string
+    variantId: string | null
+    qty: number
+    unitCost: number
+    reference: string
+    receivedAt: string
+  }> = []
+
+  for (const [moveKey, moveInfo] of targetMoves.entries()) {
     if (!moveInfo || moveInfo.qty <= 0) continue
 
     const isOrderReturn = direction === 'restore' && sourceType === 'order'
@@ -269,6 +346,10 @@ export async function applyStockMovement(
         ? (restoreBucket || 'quarantine')
         : 'main'
     const assignedStatus = isOrderReturn ? 'done' : status
+    const resolvedUnitCost =
+      direction === 'restore' && historicalCostByKey.has(moveKey)
+        ? historicalCostByKey.get(moveKey)!
+        : Number(moveInfo.unitCost !== undefined ? moveInfo.unitCost : (moveInfo.dbProduct.cost_price || 0))
 
     stockMoveInputs.push({
       businessId,
@@ -276,7 +357,7 @@ export async function applyStockMovement(
       variantId: moveInfo.variantId || null,
       reference,
       qty: moveInfo.qty,
-      unitCost: Number(moveInfo.unitCost !== undefined ? moveInfo.unitCost : (moveInfo.dbProduct.cost_price || 0)),
+      unitCost: resolvedUnitCost,
       type: moveType,
       sourceType,
       sourceId,
@@ -284,12 +365,42 @@ export async function applyStockMovement(
       bucket: assignedBucket,
       createdAt
     })
+
+    // Only restore cost layers when FIFO/LIFO goods physically return into 'main' warehouse (GL 102000).
+    // Goods routed to 'quarantine' (102100) create layers only upon QC acceptance into 'main'.
+    // 0ms Fast-Path: AVERAGE restores do not require layer mutations.
+    if (direction === 'restore' && assignedBucket === 'main' && isLayerMethod(moveInfo.dbProduct)) {
+      mainRestoreCostingItems.push({
+        key: moveKey,
+        productId: moveInfo.dbProduct.id,
+        variantId: moveInfo.variantId || null,
+        qty: moveInfo.qty,
+        unitCost: resolvedUnitCost,
+        reference,
+        receivedAt: createdAt || new Date().toISOString()
+      })
+    }
   }
 
-  if (stockMoveInputs.length === 0) return
+  if (stockMoveInputs.length === 0) return actualCogsMap
 
   // 4. Record stock movements (PostgreSQL trigger trg_sync_product_stock_from_moves
   // will automatically and atomically sync products.stock_quantity from stock_moves).
-  await recordStockMovements(stockMoveInputs, supabase)
+  const smRes = await recordStockMovements(stockMoveInputs, supabase)
+
+  // 5. For main-bucket restores, recreate/update cost layers via Global Costing Engine
+  if (direction === 'restore' && mainRestoreCostingItems.length > 0 && smRes.inserted > 0) {
+    await recordCostingInBatch(supabase, {
+      businessId,
+      sourceType: 'sales_return',
+      sourceId: isUuid(sourceId) ? sourceId : null,
+      reference,
+      receivedAt: createdAt || new Date().toISOString(),
+      qtyAlreadyApplied: true,
+      items: mainRestoreCostingItems
+    })
+  }
+
+  return actualCogsMap
 }
 

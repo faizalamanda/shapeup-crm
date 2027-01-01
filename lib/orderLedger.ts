@@ -230,9 +230,60 @@ export async function syncOrderToLedger(
         }
       }
 
-      // Stock Deduction — STRICTLY obey user settings (stockReductionStatuses)
+      // Stock Deduction & Global Costing Engine — STRICTLY obey user settings (stockReductionStatuses)
+      let actualCogsMap: Map<string, any> | undefined
       if (stockReductionStatuses.includes(status)) {
-        await applyStockMovement(businessId, matchedProducts, 'deduct', orderRef, supabase, sharedHppMap, orderId, 'order', 'done', stockMoveTimestamp)
+        actualCogsMap = await applyStockMovement(businessId, matchedProducts, 'deduct', orderRef, supabase, sharedHppMap, orderId, 'order', 'done', stockMoveTimestamp)
+      } else if (journalHppStatuses.includes(status) && isUuid(orderId)) {
+        // 0ms Fast-Path: only query priorConsumptions if any product or recipe ingredient uses FIFO/LIFO
+        const hasLayerProduct = matchedProducts.some((m: any) => {
+          const vm = String(m.dbProduct?.valuation_method || '').toUpperCase()
+          if (vm === 'FIFO' || vm === 'LIFO') return true
+          const hppInfo = m.dbProduct?.id ? sharedHppMap?.get(m.dbProduct.id) : undefined
+          if (hppInfo?.isVariable && Array.isArray(hppInfo.ingredients)) {
+            return hppInfo.ingredients.some((ing: any) => {
+              const ingVm = String(ing?.ingredient?.valuation_method || '').toUpperCase()
+              return ingVm === 'FIFO' || ingVm === 'LIFO'
+            })
+          }
+          return false
+        })
+
+        if (hasLayerProduct) {
+          // Edge-case safeguard: if stock was deducted at an earlier status (e.g. processing -> shipped),
+          // hydrate actualCogsMap from already-recorded FIFO/LIFO consumptions so GL 501000/102000 stays exact.
+          const { data: priorConsumptions } = await supabase
+            .from('inventory_cost_consumptions')
+            .select('product_id, variant_id, qty_consumed, total_cost')
+            .eq('business_id', businessId)
+            .eq('source_type', 'order')
+            .eq('source_id', orderId)
+
+          if (Array.isArray(priorConsumptions) && priorConsumptions.length > 0) {
+            const agg = new Map<string, { qty: number; total: number }>()
+            for (const c of priorConsumptions) {
+              const k = c.variant_id ? `${c.product_id}_${c.variant_id}` : c.product_id
+              const prev = agg.get(k) || { qty: 0, total: 0 }
+              agg.set(k, {
+                qty: prev.qty + Number(c.qty_consumed || 0),
+                total: prev.total + Number(c.total_cost || 0)
+              })
+            }
+            actualCogsMap = new Map()
+            for (const [k, v] of agg.entries()) {
+              if (v.qty > 0) {
+                actualCogsMap.set(k, {
+                  success: true,
+                  method: 'FIFO',
+                  total_cogs: v.total,
+                  effective_unit_cost: v.total / v.qty,
+                  shortage_qty: 0,
+                  consumptions: []
+                })
+              }
+            }
+          }
+        }
       }
 
       // Check if it's a partial commit (tx exists but has 0 lines)
@@ -345,14 +396,15 @@ export async function syncOrderToLedger(
           }
         }
 
-        // HPP Lines — reuse sharedHppMap (tidak query ulang)
+        // HPP Lines — reuse sharedHppMap & actualCogsMap (Global Costing Engine)
         if (journalHppStatuses.includes(status)) {
           const { journalLines: hppLines } = await generateItemizedHppJournalLines(
             matchedProducts,
             accountMap,
             'temp',
             supabase,
-            sharedHppMap  // FIX: pass pre-computed hppMap, skip re-query
+            sharedHppMap,
+            actualCogsMap
           )
           if (hppLines.length > 0) journalLines.push(...hppLines)
         }
@@ -387,7 +439,7 @@ export async function syncOrderToLedger(
           )
         }
       } else {
-        // Fallback for HPP if salesTx exists but missed HPP lines
+        // Fallback for HPP if salesTx exists but missed HPP lines (e.g., Two-Stage Invoice processing -> shipped)
         const existingLines = salesTx.journal_lines || []
         const hasHppLine = existingLines.some((jl: any) => jl.account_id === accountMap['501000'])
         
@@ -396,7 +448,9 @@ export async function syncOrderToLedger(
             matchedProducts,
             accountMap,
             salesTx.id,
-            supabase
+            supabase,
+            sharedHppMap,
+            actualCogsMap
           )
           if (hppLines.length > 0) {
             const dbHppLines = hppLines.map((line: any) => ({

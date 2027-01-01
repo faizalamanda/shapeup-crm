@@ -4,6 +4,7 @@ import { postJournalTransaction } from '@/lib/journalHelper'
 import { recordOrderPayment } from '@/lib/paymentLedger'
 import { calculateProductsHppBatch, ProductHppResult } from '@/lib/recipeHelper'
 import { recordStockMovements, StockMoveInput } from '@/lib/stockLedger'
+import { recordCostingInBatch } from '@/lib/costing'
 import {
   buildDispositionInventoryLines,
   computeReturnableLines,
@@ -1485,6 +1486,26 @@ async function executeRmaNodeFallback(
     }
     if (moves.length > 0) {
       await recordStockMovements(moves, admin)
+      const mainRestockMoves = moves.filter(m => m.bucket === 'main' && m.qty > 0)
+      if (mainRestockMoves.length > 0) {
+        await recordCostingInBatch(admin, {
+          businessId,
+          sourceType: 'rma_receive',
+          sourceId: rmaId,
+          reference: hdr.rma_number,
+          receivedAt: nowIso,
+          qtyAlreadyApplied: true,
+          items: mainRestockMoves.map((m, idx) => ({
+            key: `${m.productId}_${m.variantId || ''}_${idx}`,
+            productId: m.productId,
+            variantId: m.variantId || null,
+            qty: Number(m.qty || 0),
+            unitCost: Number(m.unitCost || 0),
+            reference: m.reference,
+            receivedAt: nowIso
+          }))
+        })
+      }
     }
   }
 

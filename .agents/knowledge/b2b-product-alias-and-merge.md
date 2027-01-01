@@ -47,3 +47,9 @@ Dokumen ini mendokumentasikan arsitektur **Pemetaan Produk Multi-Vendor (`produc
 >    - **Merge Produk Bervarian (`product_variants`):** Dukung pemetaan varian-ke-varian di `MergeProductAliasModal.tsx` dan `merge_product_to_alias_v1` jika ada produk lama bervarian yang perlu digabung.
 >    - **Alias Sisi Pelanggan B2B *(Opsional)*:** `product_customer_bindings` jika pelanggan korporat membutuhkan nama/kode barang versi mereka di Invoice.
 
+
+
+---
+
+## Sinkronisasi Global Inventory Costing Engine (Aturan #21)
+- Diperbarui di `supabase/migrations/20261231120000_costing_engine_phase3_returns_and_merge.sql`: `merge_product_to_alias_v1` kini merutekan perpindahan stok sumber → target melalui `fn_costing_record_out(..., 'merge')` dan `fn_costing_record_in(..., 'merge', p_qty_already_applied => true)` (mendukung penuh `AVERAGE`, `FIFO`, dan `LIFO`). Lihat `.agents/knowledge/inventory-costing-engine.md`.

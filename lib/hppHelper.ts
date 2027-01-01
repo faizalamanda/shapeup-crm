@@ -1,5 +1,7 @@
 import { SupabaseClient } from '@supabase/supabase-js'
 import { calculateProductHpp, calculateProductsHppBatch } from './recipeHelper'
+import type { CostingOutResult } from '@/lib/costing'
+import { isUuid } from './utils'
 
 
 export interface ItemizedHppInput {
@@ -20,6 +22,7 @@ export interface ItemizedHppInput {
     type?: string
     stock_type?: string
     hpp_type?: string
+    valuation_method?: string
     cost_price: number
     stock_quantity?: number
     unit?: string
@@ -67,13 +70,16 @@ function formatAmount(amount: number): string {
  * @param accountMap COA mapping containing '501000' (HPP) & '102000' (Persediaan Barang)
  * @param transactionId Header transaction ID
  * @param supabase Optional Supabase client to resolve recipe / Variable HPP
+ * @param precomputedHppMap Optional shared recipe HPP map from orderLedger
+ * @param actualCogsMap Optional actual layer COGS map from Global Costing Engine (FIFO/LIFO)
  */
 export async function generateItemizedHppJournalLines(
   itemsWithProducts: ItemizedHppInput[],
   accountMap: Record<string, string>,
   transactionId: string,
   supabase?: SupabaseClient,
-  precomputedHppMap?: Map<string, any>  // FIX: terima shared hppMap dari orderLedger, hindari double query
+  precomputedHppMap?: Map<string, any>,
+  actualCogsMap?: Map<string, CostingOutResult>
 ): Promise<ItemizedHppLineResult> {
   const hppAccountId = accountMap['501000']
   const inventoryAccountId = accountMap['102000']
@@ -101,7 +107,9 @@ export async function generateItemizedHppJournalLines(
 
   for (const { item, dbProduct } of itemsWithProducts) {
     const qty = Math.max(1, parseFloat(String(item.quantity || 1)) || 1)
-    const hasVariantId = Boolean((item as any).variant_id || (item as any).variation_id)
+    const rawVariantId = (item as any).variant_id || (item as any).variation_id || (item as any).variantId
+    const variantId = isUuid(rawVariantId) ? String(rawVariantId) : null
+    const hasVariantId = Boolean(variantId)
     const prodName = (hasVariantId && item.name) ? item.name : (dbProduct?.name || item.name || 'Produk')
     const sku = (hasVariantId && item.sku) ? item.sku : (dbProduct?.sku || item.sku || null)
     const prodType = dbProduct?.type || 'physical'
@@ -116,14 +124,36 @@ export async function generateItemizedHppJournalLines(
       : Number((item as any).cost_price || (item as any).costPrice || dbProduct?.cost_price || 0)
     let isVariableHpp = isExplicitVariable
     let hppMissing = false
+    let overrideTotalCogs: number | null = null
 
     // Check if dynamic recipe / Variable HPP calculation applies
     if (dbProduct?.id && supabase) {
       const hppInfo = hppMap.get(dbProduct.id)
       if (hppInfo?.isVariable) {
         isVariableHpp = true
-        if (hppInfo.unitHpp > 0) {
-          effectiveCost = hppInfo.unitHpp
+        // If any recipe ingredient uses FIFO/LIFO in actualCogsMap, compute exact unit HPP from actual layer consumptions
+        let recipeUnitHpp = Number(hppInfo.unitHpp || 0)
+        if (actualCogsMap && actualCogsMap.size > 0 && Array.isArray(hppInfo.ingredients) && hppInfo.ingredients.length > 0) {
+          let hasLayerIngredient = false
+          let computedLayerRecipeUnit = 0
+          for (const ing of hppInfo.ingredients) {
+            const ingId = ing?.ingredient?.id || ing?.ingredient_product_id
+            const ingQty = Number(ing?.quantity || 0)
+            const layerRes = ingId ? actualCogsMap.get(ingId) : undefined
+            if (layerRes && layerRes.method && layerRes.method !== 'AVERAGE' && layerRes.effective_unit_cost > 0) {
+              hasLayerIngredient = true
+              computedLayerRecipeUnit += ingQty * Number(layerRes.effective_unit_cost)
+            } else {
+              computedLayerRecipeUnit += ingQty * Number(ing?.ingredient?.cost_price || 0)
+            }
+          }
+          if (hasLayerIngredient) {
+            recipeUnitHpp = computedLayerRecipeUnit
+          }
+        }
+
+        if (recipeUnitHpp > 0) {
+          effectiveCost = recipeUnitHpp
         } else {
           // Do NOT silently fall back to fixed cost_price or defaultHppPct when recipe HPP is 0
           effectiveCost = 0
@@ -133,6 +163,17 @@ export async function generateItemizedHppJournalLines(
       } else if (isExplicitVariable) {
         hppMissing = true
         console.warn(`[hppHelper] Product ${dbProduct.id} (${prodName}) has hpp_type='variable' but no active recipe.`)
+      }
+    }
+
+    // Global Costing Engine Priority Override for FIFO/LIFO direct physical products
+    // Takes TOP priority over stamped item.cost_price so GL 501000/102000 matches actual consumed layers 100%.
+    if (!isVariableHpp && dbProduct?.id && actualCogsMap && actualCogsMap.size > 0) {
+      const moveKey = variantId ? `${dbProduct.id}_${variantId}` : dbProduct.id
+      const costingRes = actualCogsMap.get(moveKey)
+      if (costingRes && costingRes.method && costingRes.method !== 'AVERAGE') {
+        effectiveCost = Number(costingRes.effective_unit_cost || 0)
+        overrideTotalCogs = Math.round(effectiveCost * qty)
       }
     }
 
@@ -162,7 +203,7 @@ export async function generateItemizedHppJournalLines(
       }
     }
 
-    const itemTotalCogs = effectiveCost * qty
+    const itemTotalCogs = overrideTotalCogs !== null ? overrideTotalCogs : Math.round(effectiveCost * qty)
     if (itemTotalCogs <= 0) {
       if (hppMissing) {
         itemizedBreakdown.push({

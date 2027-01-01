@@ -25,10 +25,10 @@ Tabel `public.purchases` memisahkan status menjadi 3 kolom independen:
 ## 2. Semi-Modular ACID RPCs (Zero Tolerance)
 Semua mutasi pembelian dieksekusi dalam 1 blok transaksi PostgreSQL (`20261211100500_purchase_lifecycle_rpcs.sql`):
 - `save_purchase_draft_v1`: Simpan/edit `draft` (0 jurnal/stok) atau `ordered` (memposting `Dr 102200 / Cr 201000` tanpa `stock_moves`).
-- `receive_purchase_goods_v1`: Penerimaan barang sebagian/penuh (`purchase_receipts` + `purchase_receipt_items`), jurnal Dr Persediaan/Beban / Cr Hutang Usaha, update WAC, dan `stock_moves` (`bucket = 'main'`).
-- `create_purchase_transaction_v1`: Alur instan *Simpan & Terima Barang* sekaligus (`ordered` + `full`).
+- `receive_purchase_goods_v1`: Penerimaan barang sebagian/penuh (`purchase_receipts` + `purchase_receipt_items`), jurnal Dr Persediaan/Beban / Cr Hutang Usaha, `stock_moves` (`bucket = 'main'`), dan Global Costing Engine `fn_costing_record_in()` (`AVERAGE`/`FIFO`/`LIFO` + auto-jurnal `shortage_variance`, diperbarui di `20261231110000`).
+- `create_purchase_transaction_v1`: Alur instan *Simpan & Terima Barang* sekaligus (`ordered` + `full`), memanggil `fn_costing_record_in()` dengan agregasi `(product_id, variant_id)`.
 - `pay_purchase_v1`: Pencatatan pembayaran/DP (`is_advance = true` jika `receipt_status = 'none'`). **DILARANG** rollback manual `transactions.delete()` di API Route.
-- `void_purchase_v1`: Hapus fisik **hanya** untuk `draft`; untuk `ordered`, wajib posting jurnal pembalik (gunakan variabel terpisah `v_main_rev_tx_id`, `v_rec_rev_tx_id`, `v_pay_rev_tx_id` agar `purchases.reversal_transaction_id` tidak tertimpa) + `stock_moves` kompensasi negatif di `bucket = 'main'` (append-only).
+- `void_purchase_v1`: Hapus fisik **hanya** untuk `draft`; untuk `ordered`, wajib posting jurnal pembalik (gunakan variabel terpisah `v_main_rev_tx_id`, `v_rec_rev_tx_id`, `v_pay_rev_tx_id` agar `purchases.reversal_transaction_id` tidak tertimpa) + `stock_moves` kompensasi negatif di `bucket = 'main'` + `fn_costing_record_out(..., p_preferred_source_id => p_purchase_id)` (diperbarui di `20261231110000`).
 - **Aturan Edit (`PUT /api/purchases`, Audit-Safe Immutability):**
   - `draft`: bebas edit seluruh field (0 jurnal/stok) dan bisa transisi `draft → ordered`.
   - `ordered` (sudah berjurnal): **hanya metadata non-finansial** (`due_date`, `payment_terms`, `supplier_reference`, `notes`, `attachment_url`) yang boleh diubah tanpa menyentuh jurnal/stok/WAC; koreksi barang, qty, harga, pemasok, atau pajak **wajib lewat Void + Duplikat**.

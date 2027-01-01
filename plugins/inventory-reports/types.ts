@@ -61,6 +61,8 @@ export interface StockReportItem {
   price?: number
   description?: string | null
   hppType?: string | null
+  valuationMethod?: 'AVERAGE' | 'FIFO' | 'LIFO'
+  lastPurchaseCost?: number | null
   totalValue: number
   incomingShipments: number
   outgoingItems: number

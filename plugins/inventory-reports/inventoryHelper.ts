@@ -354,6 +354,12 @@ export function buildStockReport(products: any[], moves: StockMove[], locations:
       price: Number(prod.price || 0),
       description: prod.description || null,
       hppType: prod.hpp_type || 'fixed',
+      valuationMethod: (['AVERAGE', 'FIFO', 'LIFO'].includes(String(prod.valuation_method || '').toUpperCase())
+        ? String(prod.valuation_method).toUpperCase()
+        : 'AVERAGE') as 'AVERAGE' | 'FIFO' | 'LIFO',
+      lastPurchaseCost: prod.last_purchase_cost !== undefined && prod.last_purchase_cost !== null
+        ? Number(prod.last_purchase_cost)
+        : null,
       onHandQty,
       availableQty,
       reservedQty,

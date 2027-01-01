@@ -75,9 +75,12 @@ export type PreparedPurchaseLedger = {
   journal_lines: PurchaseJournalLine[]
   physical_items_aggregated: Array<{
     product_id: string
+    variant_id: string | null
     qty: number
     net_cost: number
   }>
+  cogs_account_id?: string | null
+  inventory_account_id?: string | null
   payment_journal_lines: PurchaseJournalLine[]
   payment_method_account_id: string | null
   move_timestamp: string
@@ -369,21 +372,26 @@ export async function preparePurchaseLedgerData(
     }
   }
 
-  // Aggregate physical items by product_id and distribute netPhysicalDebit with 1-rupiah remainder guard
+  // Aggregate physical items by (product_id, variant_id) and distribute netPhysicalDebit with 1-rupiah remainder guard
   // so SUM(stock_moves net_cost) === GL 102000 debit strictly.
-  const aggMap = new Map<string, { totalQty: number; rawSubtotal: number }>()
+  const aggMap = new Map<string, { product_id: string; variant_id: string | null; totalQty: number; rawSubtotal: number }>()
   for (const item of sanitizedItems) {
     if (!item.is_physical || !item.product_id) continue
-    const existing = aggMap.get(item.product_id) || { totalQty: 0, rawSubtotal: 0 }
+    const vId = item.variant_id || null
+    const aggKey = vId ? `${item.product_id}_${vId}` : item.product_id
+    const existing = aggMap.get(aggKey) || { product_id: item.product_id, variant_id: vId, totalQty: 0, rawSubtotal: 0 }
     const netLine = Math.max(0, Math.round(item.quantity * item.price) - (item.discount || 0))
-    aggMap.set(item.product_id, {
+    aggMap.set(aggKey, {
+      product_id: item.product_id,
+      variant_id: vId,
       totalQty: existing.totalQty + item.quantity,
       rawSubtotal: existing.rawSubtotal + netLine
     })
   }
 
-  const aggEntries = Array.from(aggMap.entries()).map(([product_id, agg]) => ({
-    product_id,
+  const aggEntries = Array.from(aggMap.values()).map(agg => ({
+    product_id: agg.product_id,
+    variant_id: agg.variant_id,
     qty: agg.totalQty,
     rawSubtotal: agg.rawSubtotal,
     net_cost: 0
@@ -464,9 +472,12 @@ export async function preparePurchaseLedgerData(
       journal_lines: journalLines,
       physical_items_aggregated: aggEntries.map(e => ({
         product_id: e.product_id,
+        variant_id: e.variant_id,
         qty: e.qty,
         net_cost: e.net_cost
       })),
+      cogs_account_id: accountMap['501000'] || null,
+      inventory_account_id: accountMap['102000'] || null,
       payment_journal_lines: payJournalLines,
       payment_method_account_id: paymentMethodAccountId,
       move_timestamp: moveTimestamp
@@ -530,7 +541,7 @@ export async function preparePurchaseReceiptLedgerData(
   }
 
   const itemMap = new Map(pItems.map(i => [i.id, i]))
-  const validLines: { purchase_item_id: string; product_id: string | null; quantity: number; unit_cost: number; line_raw: number; is_physical: boolean }[] = []
+  const validLines: { purchase_item_id: string; product_id: string | null; variant_id: string | null; quantity: number; unit_cost: number; line_raw: number; is_physical: boolean }[] = []
   let physRaw = 0
   let svcRaw = 0
 
@@ -551,6 +562,7 @@ export async function preparePurchaseReceiptLedgerData(
     validLines.push({
       purchase_item_id: dbItem.id,
       product_id: dbItem.product_id,
+      variant_id: isUuid(dbItem.variant_id) ? dbItem.variant_id : null,
       quantity: qty,
       unit_cost: Math.round(netUnitPrice),
       line_raw: lineVal,
@@ -652,13 +664,21 @@ export async function preparePurchaseReceiptLedgerData(
     }
   }
 
-  const aggMap = new Map<string, { qty: number; raw: number }>()
+  const aggMap = new Map<string, { product_id: string; variant_id: string | null; qty: number; raw: number }>()
   for (const l of validLines) {
     if (!l.is_physical || !l.product_id) continue
-    const prev = aggMap.get(l.product_id) || { qty: 0, raw: 0 }
-    aggMap.set(l.product_id, { qty: prev.qty + l.quantity, raw: prev.raw + l.line_raw })
+    const vId = l.variant_id || null
+    const aggKey = vId ? `${l.product_id}_${vId}` : l.product_id
+    const prev = aggMap.get(aggKey) || { product_id: l.product_id, variant_id: vId, qty: 0, raw: 0 }
+    aggMap.set(aggKey, { product_id: l.product_id, variant_id: vId, qty: prev.qty + l.quantity, raw: prev.raw + l.line_raw })
   }
-  const aggEntries = Array.from(aggMap.entries()).map(([product_id, a]) => ({ product_id, qty: a.qty, raw: a.raw, net_cost: 0 }))
+  const aggEntries = Array.from(aggMap.values()).map(a => ({
+    product_id: a.product_id,
+    variant_id: a.variant_id,
+    qty: a.qty,
+    raw: a.raw,
+    net_cost: 0
+  }))
   if (aggEntries.length > 0 && physDebit > 0) {
     let allocated = 0
     let maxIdx = 0
@@ -683,7 +703,14 @@ export async function preparePurchaseReceiptLedgerData(
       attachment_url: attachmentUrl || null,
       items: validLines.map(l => ({ purchase_item_id: l.purchase_item_id, quantity: l.quantity, unit_cost: l.unit_cost })),
       journal_lines: journalLines,
-      physical_items_aggregated: aggEntries.map(e => ({ product_id: e.product_id, qty: e.qty, net_cost: e.net_cost })),
+      physical_items_aggregated: aggEntries.map(e => ({
+        product_id: e.product_id,
+        variant_id: e.variant_id,
+        qty: e.qty,
+        net_cost: e.net_cost
+      })),
+      cogs_account_id: accountMap['501000'] || null,
+      inventory_account_id: accountMap['102000'] || null,
       move_timestamp: new Date().toISOString()
     }
   }

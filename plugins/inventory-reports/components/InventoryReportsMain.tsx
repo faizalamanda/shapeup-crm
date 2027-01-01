@@ -797,7 +797,13 @@ export default function InventoryReportsMain() {
         {activeTab === 'analysis' && <MoveAnalysisTab moves={moves} loading={loadingMoves} />}
 
         {activeTab === 'valuation' && (
-          <ValuationTab stockItems={stockReportItems} moves={moves} loading={loading} />
+          <ValuationTab
+            stockItems={stockReportItems}
+            moves={moves}
+            loading={loading}
+            metrics={metrics}
+            businessId={activeBusiness?.id || null}
+          />
         )}
 
         {activeTab === 'returns' && <PendingReturnsTab />}

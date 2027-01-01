@@ -12,6 +12,7 @@ import {
   validateWholesaleTiers,
   isDimensionUnit
 } from '@/lib/pricing/wholesalePricing'
+import { normalizeValuationMethodInput } from '@/lib/costing'
 import RecipeImportTab from './components/RecipeImportTab'
 
 type Category = {
@@ -46,6 +47,7 @@ const TARGET_FIELDS = [
   { key: 'stock_type', name: 'Manajemen Stok (Track Stock Yes/No)', required: false, desc: 'Status stok: "Yes/Di Track" (tracked), "No/Tersedia" (available), atau "Tidak Tersedia" (unavailable)' },
   { key: 'is_sellable', name: 'Bisa Dijual di POS (Ya / Tidak)', required: false, desc: 'Pilih "Tidak" untuk bahan baku murni agar tidak tampil di layar kasir POS (default: Ya)' },
   { key: 'hpp_type', name: 'Tipe HPP (Fixed / Variable)', required: false, desc: '"fixed" untuk modal tetap/beli, atau "variable" untuk produk berbasis resep' },
+  { key: 'valuation_method', name: 'Metode Valuasi HPP (Opsional: AVERAGE / FIFO / LIFO)', required: false, desc: 'Kosongkan untuk mengikuti default bisnis. Pilihan: AVERAGE (WAC), FIFO, atau LIFO' },
   { key: 'external_id', name: 'ID Eksternal / Internal ID POS', required: false, desc: 'ID referensi dari sistem POS lama (Moka: Internal ID Variant)' },
   { key: 'modifier_groups', name: 'Grup Modifier / Topping (Opsional)', required: false, desc: 'Daftar nama grup modifier dipisah koma (contoh: "Topping Minuman, Level Pedas") atau format kolom Moka ("Modifier Set - ...")' },
   { key: 'description', name: 'Deskripsi / Detail', required: false, desc: 'Catatan detail spesifikasi produk' }
@@ -104,6 +106,16 @@ const detectProductFieldByHeader = (header: string): string => {
   }
   if (h.includes('sku') || h.includes('barcode') || h.includes('kode') || h.includes('itemcode') || h.includes('upc')) {
     return 'sku'
+  }
+  if (
+    h.includes('valuationmethod') ||
+    h.includes('metodehpp') ||
+    h.includes('metodevaluasi') ||
+    h.includes('costingmethod') ||
+    h === 'valuasi' ||
+    h === 'valuation'
+  ) {
+    return 'valuation_method'
   }
   if (h.includes('hpp') || h.includes('modal') || h.includes('hargabeli') || h.includes('costamount') || h.includes('costprice') || h === 'cost' || h.includes('buyprice') || h.includes('hargamodal')) {
     return 'cost_price'
@@ -669,6 +681,7 @@ export default function ProductImportPage() {
       let rawStockType: any = null
       let rawIsSellable: any = null
       let rawHppType: any = null
+      let rawValuationMethod: any = null
       let rawExternalId: any = null
       let rawModGroups: any = null
       let rawDesc: any = null
@@ -693,6 +706,7 @@ export default function ProductImportPage() {
         if (target === 'stock_type') rawStockType = row[h]
         if (target === 'is_sellable') rawIsSellable = row[h]
         if (target === 'hpp_type') rawHppType = row[h]
+        if (target === 'valuation_method') rawValuationMethod = row[h]
         if (target === 'external_id') rawExternalId = row[h]
         if (target === 'modifier_groups') rawModGroups = row[h]
         if (target === 'description') rawDesc = row[h]
@@ -845,6 +859,17 @@ export default function ProductImportPage() {
       // Parse hpp_type (default fixed unless explicitly variable/resep)
       const hppStr = String(rawHppType ?? '').trim().toLowerCase()
       result.hpp_type = (hppStr === 'variable' || hppStr.includes('resep') || hppStr.includes('bom')) ? 'variable' : 'fixed'
+
+      // Parse optional valuation_method (blank => inherit business default)
+      const rawValStr = String(rawValuationMethod ?? '').trim()
+      if (rawValStr !== '') {
+        const normalizedVal = normalizeValuationMethodInput(rawValStr)
+        if (!normalizedVal) {
+          result._errors.push(`Metode HPP "${rawValStr}" tidak dikenali. Gunakan AVERAGE (WAC), FIFO, atau LIFO.`)
+        } else {
+          result.valuation_method = normalizedVal
+        }
+      }
 
       // Parse & validate wholesale_tiers (only when wholesale columns are mapped)
       if (hasWholesaleMapping) {
@@ -1099,6 +1124,7 @@ export default function ProductImportPage() {
         stock_type: d.stock_type,
         description: d.description,
         hpp_type: d.hpp_type || 'fixed',
+        ...(d.valuation_method ? { valuation_method: d.valuation_method } : {}),
         is_sellable: d.is_sellable !== false,
         price_tiers: d.price_tiers,
         ...(d.wholesale_tiers !== undefined ? { wholesale_tiers: d.wholesale_tiers } : {}),

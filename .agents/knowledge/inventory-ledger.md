@@ -96,3 +96,10 @@ Migrasi schema untuk kolom/constraint ledger harus diterapkan sebelum code write
 ## Zoho Inventory Pattern: `stock_moves` Hanya Untuk Mutasi Fisik Nyata
 - Pesanan pembelian (`document_status = 'ordered'`) yang barangnya belum diterima **dilarang** dicatat ke `stock_moves` (termasuk `bucket = 'in_transit'`), agar *Movement History* hanya berisi mutasi fisik gudang (`bucket = 'main'` saat *Terima Barang* atau `quarantine` untuk retur).
 - Jika ingin menampilkan proyeksi *"Akan Datang / To be Received"* di katalog produk seperti Zoho Inventory, agregasikan `SUM(quantity - qty_received)` dari `purchase_items` (`document_status = 'ordered'`), sementara jurnal akuntansi tetap berjalan melalui COA `102200 Persediaan Dalam Perjalanan`.
+
+
+---
+
+## Sinkronisasi Global Inventory Costing Engine (Aturan #21)
+- Setiap mutasi `stock_moves` pada `bucket = 'main'` (Pembelian, Penjualan, Retur, RMA, Opname, Import, Merge) terhubung langsung ke Global Costing Engine (`fn_costing_record_in/out` & `lib/costing/`). Mutasi `bucket = 'quarantine'` (`102100`) tidak membentuk layer biaya sampai barang diterima ke `main`.
+- Penghapusan produk massal (`bulk_delete_products` & `DELETE /api/products/bulk`) wajib membersihkan `inventory_cost_consumptions` & `inventory_cost_layers` sebelum menghapus `stock_moves` & `products`. Lihat `.agents/knowledge/inventory-costing-engine.md`.

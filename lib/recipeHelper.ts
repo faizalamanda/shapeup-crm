@@ -16,6 +16,7 @@ export type RecipeIngredient = {
     stock_type: string
     stock_quantity: number
     unit: string
+    valuation_method?: string | null
   }
 }
 
@@ -81,10 +82,20 @@ export async function calculateProductsHppBatch(
   }
 
   try {
-    const { data: recipes, error } = await supabase
+    let { data: recipes, error } = await supabase
       .from('product_recipes')
-      .select('id, business_id, product_id, ingredient_product_id, quantity, unit, notes, ingredient:products!ingredient_product_id(id, name, cost_price, stock_type, stock_quantity, unit)')
+      .select('id, business_id, product_id, ingredient_product_id, quantity, unit, notes, ingredient:products!ingredient_product_id(id, name, cost_price, stock_type, stock_quantity, unit, valuation_method)')
       .in('product_id', missingIds)
+
+    // Zero-downtime fallback if valuation_method migration has not been applied yet
+    if (error && (error.code === '42703' || error.code === 'PGRST204' || String(error.message || '').includes('valuation_method'))) {
+      const retry = await supabase
+        .from('product_recipes')
+        .select('id, business_id, product_id, ingredient_product_id, quantity, unit, notes, ingredient:products!ingredient_product_id(id, name, cost_price, stock_type, stock_quantity, unit)')
+        .in('product_id', missingIds)
+      recipes = retry.data as any
+      error = retry.error
+    }
 
     if (error || !recipes) {
       console.error('Error in calculateProductsHppBatch:', error)
@@ -131,7 +142,8 @@ export async function calculateProductsHppBatch(
             cost_price: Number(ingObj.cost_price || 0),
             stock_type: ingObj.stock_type,
             stock_quantity: Number(ingObj.stock_quantity || 0),
-            unit: ingObj.unit || 'pcs'
+            unit: ingObj.unit || 'pcs',
+            valuation_method: ingObj.valuation_method || 'AVERAGE'
           } : undefined
         })
       }

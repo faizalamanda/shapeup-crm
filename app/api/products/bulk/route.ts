@@ -5,6 +5,12 @@ import { getOrCreateDefaultAccounts } from '@/lib/accountHelper'
 import { ensureExpenseAccounts } from '@/lib/expenseLedger'
 import { postJournalTransaction } from '@/lib/journalHelper'
 import { normalizeWholesaleTiers, type WholesaleTier } from '@/lib/pricing/wholesalePricing'
+import {
+  getBusinessDefaultValuationMethod,
+  normalizeValuationMethodInput,
+  recordCostingInBatch,
+  recordCostingOutBatch
+} from '@/lib/costing'
 
 interface ProductVariantImportRow {
   name: string
@@ -189,8 +195,18 @@ export async function POST(req: Request) {
     const productsToInsert: { originalIndex: number; payload: any; variants: ProductVariantImportRow[]; modifierGroups: string[] }[] = []
     const productsToUpdate: { originalIndex: number; id: string; existingStock: number; payload: any; variants: ProductVariantImportRow[]; modifierGroups: string[] }[] = []
 
+    const businessDefaultValuation = await getBusinessDefaultValuationMethod(businessId, supabaseAdmin)
+
     const stripExtendedProductCols = (payload: any) => {
-      const { price_tiers, wholesale_tiers, min_stock_alert, external_id, is_sellable, ...safePayload } = payload
+      const {
+        price_tiers,
+        wholesale_tiers,
+        min_stock_alert,
+        external_id,
+        is_sellable,
+        valuation_method,
+        ...safePayload
+      } = payload
       return safePayload
     }
 
@@ -276,6 +292,27 @@ export async function POST(req: Request) {
         existingMatch = existingProductsMap.get(`name:${rawName.toLowerCase()}`)
       }
 
+      // Optional valuation_method column on Excel/CSV import (alias normalization: WAC/AVCO/Rata-Rata -> AVERAGE)
+      let resolvedValuationMethod = businessDefaultValuation
+      const rawValuationMethod = (item as any).valuation_method
+      if (rawValuationMethod !== undefined && rawValuationMethod !== null && String(rawValuationMethod).trim() !== '') {
+        const parsedVal = normalizeValuationMethodInput(rawValuationMethod)
+        if (!parsedVal) {
+          skippedCount++
+          failedItems.push({
+            index: i,
+            name: rawName,
+            sku: rawSku || null,
+            reason: `Metode HPP tidak valid ("${String(rawValuationMethod).trim()}"). Gunakan: AVERAGE, FIFO, atau LIFO.`
+          })
+          continue
+        }
+        resolvedValuationMethod = parsedVal
+      }
+      if (cleanType !== 'physical' || cleanHppType === 'variable') {
+        resolvedValuationMethod = 'AVERAGE'
+      }
+
       const productPayload: any = {
         business_id: businessId,
         name: rawName,
@@ -318,6 +355,7 @@ export async function POST(req: Request) {
         // Ensure uniform keys for bulk PostgREST insert
         const insertPayload = {
           ...productPayload,
+          valuation_method: resolvedValuationMethod,
           wholesale_tiers: productPayload.wholesale_tiers ?? []
         }
         productsToInsert.push({
@@ -747,13 +785,87 @@ export async function POST(req: Request) {
     }
 
     if (stockMovesToInsert.length > 0) {
-      const { error: stockMoveErr } = await supabaseAdmin
+      const { data: insertedMoves, error: stockMoveErr } = await supabaseAdmin
         .from('stock_moves')
         .insert(stockMovesToInsert)
+        .select('id, product_id, variant_id, qty, unit_cost, reference, origin_location_id, created_at')
 
       if (stockMoveErr) {
         console.warn('[ProductsBulk] Warning: Failed to insert stock moves:', stockMoveErr.message)
       } else {
+        // Sync Global Costing Engine (creates opening/excess layers or consumes layers on deficit for FIFO/LIFO)
+        try {
+          const movesList = Array.isArray(insertedMoves) && insertedMoves.length > 0
+            ? insertedMoves
+            : stockMovesToInsert.map(m => ({ ...m, id: null }))
+
+          const inItems: Array<{
+            key: string
+            productId: string
+            variantId: string | null
+            qty: number
+            unitCost: number
+            stockMoveId: string | null
+            reference: string | null
+            receivedAt: string | null
+          }> = []
+
+          const outItems: Array<{
+            key: string
+            productId: string
+            variantId: string | null
+            qty: number
+            stockMoveId: string | null
+          }> = []
+
+          for (const m of movesList) {
+            const qty = Number(m.qty || 0)
+            if (qty <= 0 || !m.product_id) continue
+            if (!m.origin_location_id) {
+              inItems.push({
+                key: `${m.product_id}_${m.variant_id || ''}_${m.id || ''}`,
+                productId: m.product_id,
+                variantId: m.variant_id || null,
+                qty,
+                unitCost: Number(m.unit_cost || 0),
+                stockMoveId: m.id || null,
+                reference: m.reference || 'STOK-AWAL-IMPORT',
+                receivedAt: m.created_at || new Date().toISOString()
+              })
+            } else {
+              outItems.push({
+                key: `${m.product_id}_${m.variant_id || ''}_${m.id || ''}`,
+                productId: m.product_id,
+                variantId: m.variant_id || null,
+                qty,
+                stockMoveId: m.id || null
+              })
+            }
+          }
+
+          // 1-roundtrip batch ACID RPCs (zero N+1 even on 4,000+ imported rows)
+          if (inItems.length > 0) {
+            await recordCostingInBatch(supabaseAdmin, {
+              businessId,
+              sourceType: 'import',
+              reference: 'STOK-AWAL-IMPORT',
+              qtyAlreadyApplied: true,
+              items: inItems
+            })
+          }
+
+          if (outItems.length > 0) {
+            await recordCostingOutBatch(supabaseAdmin, {
+              businessId,
+              sourceType: 'import',
+              reference: 'PENYESUAIAN-STOK-IMPORT',
+              items: outItems
+            })
+          }
+        } catch (costErr: any) {
+          console.warn('[ProductsBulk] Warning: Failed to sync costing layers:', costErr?.message || costErr)
+        }
+
         // Post opening stock & stock adjustment journals so GL Persediaan (102000) stays in sync with stock_moves
         try {
           let initialStockValue = 0
@@ -1003,6 +1115,22 @@ export async function DELETE(req: Request) {
 
     // 6. Delete in chunks of 150
     const chunkSize = 150
+
+    // Clean up Global Costing Engine tables FIRST (strictly scoped by business_id) to avoid FK violation
+    const costingCleanupIds = forceStockCleanup ? targetIds : deletableIds
+    for (let i = 0; i < costingCleanupIds.length; i += chunkSize) {
+      const chunk = costingCleanupIds.slice(i, i + chunkSize)
+      await supabaseAdmin
+        .from('inventory_cost_consumptions')
+        .delete()
+        .eq('business_id', businessId)
+        .in('product_id', chunk)
+      await supabaseAdmin
+        .from('inventory_cost_layers')
+        .delete()
+        .eq('business_id', businessId)
+        .in('product_id', chunk)
+    }
 
     if (forceStockCleanup) {
       for (let i = 0; i < targetIds.length; i += chunkSize) {

@@ -14,6 +14,14 @@ import {
 } from '@/lib/pricing/wholesalePricing'
 import { ProductAliasSection } from '@/components/ProductAliasSection'
 import { MergeProductAliasModal } from '@/components/MergeProductAliasModal'
+import {
+  VALUATION_METHOD_MAP,
+  VALUATION_METHOD_OPTIONS,
+  ValuationMethod,
+  isProductValuationLocked,
+  recordCostingIn,
+  safeValuationMethod
+} from '@/lib/costing'
 
 type Category = {
   id: string
@@ -41,6 +49,7 @@ type Product = {
   min_area?: number
   min_price?: number
   hpp_type?: 'fixed' | 'variable'
+  valuation_method?: ValuationMethod
   prevent_below_hpp?: boolean
 }
 
@@ -111,6 +120,7 @@ export type SavedProductResult = {
   wholesale_tiers?: WholesaleTier[] | null
   stock_type?: 'tracked' | 'available' | 'unavailable'
   stock_quantity?: number | null
+  valuation_method?: ValuationMethod
   product_variants?: SavedProductVariantResult[]
 }
 
@@ -298,6 +308,12 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
   const [minArea, setMinArea] = useState<number>(Number(product?.min_area) || 0)
   const [minPrice, setMinPrice] = useState<number>(Number(product?.min_price) || 0)
   const [hppType, setHppType] = useState<'fixed' | 'variable'>(product?.hpp_type || 'fixed')
+  const [valuationMethod, setValuationMethod] = useState<ValuationMethod>(
+    safeValuationMethod(product?.valuation_method, 'AVERAGE')
+  )
+  const [businessDefaultValuation, setBusinessDefaultValuation] = useState<ValuationMethod>('AVERAGE')
+  const [isValuationLocked, setIsValuationLocked] = useState(false)
+  const userEditedValuationRef = useRef(false)
   const [preventBelowHpp, setPreventBelowHpp] = useState(Boolean((product as any)?.prevent_below_hpp))
   const [globalPriceGuardEnabled, setGlobalPriceGuardEnabled] = useState(false)
 
@@ -441,6 +457,9 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
         }
 
         setHppType(product.hpp_type || 'fixed')
+        setValuationMethod(safeValuationMethod(product.valuation_method, 'AVERAGE'))
+        setIsValuationLocked(false)
+        userEditedValuationRef.current = false
         setPricingType(product.pricing_type || 'standard')
         setMinArea(Number(product.min_area) || 0)
         setMinPrice(Number(product.min_price) || 0)
@@ -465,6 +484,24 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
           fetchProductRecipes(product.id)
           fetchProductVariants(product.id)
           fetchProductModifiers(product.id)
+          // Hydrate authoritative valuation_method + hard-lock status (protects against slim-cached product objects)
+          fetch(`/api/products/${encodeURIComponent(product.id)}/valuation?business_id=${encodeURIComponent(businessId)}`, {
+            headers: { 'x-business-id': businessId }
+          })
+            .then(r => r.json())
+            .then(json => {
+              if (json?.success && json?.valuation) {
+                setIsValuationLocked(Boolean(json.valuation.is_locked))
+                if (!userEditedValuationRef.current && json.valuation.valuation_method) {
+                  setValuationMethod(safeValuationMethod(json.valuation.valuation_method, 'AVERAGE'))
+                }
+              }
+            })
+            .catch(() => {
+              isProductValuationLocked(supabase, businessId, product.id!)
+                .then(locked => setIsValuationLocked(locked))
+                .catch(() => setIsValuationLocked(false))
+            })
         }
       } else {
         setName(initialName?.trim() || '')
@@ -483,6 +520,9 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
         setUnit('pcs')
         setCustomUnit('')
         setHppType('fixed')
+        setValuationMethod(businessDefaultValuation)
+        setIsValuationLocked(false)
+        userEditedValuationRef.current = false
         setPricingType('standard')
         setMinArea(0)
         setMinPrice(0)
@@ -501,6 +541,22 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
         setShowNewCategoryInput(false)
         setNewCategoryName('')
         setCategoryError('')
+
+        // Hydrate business default valuation method for new products (0ms fallback to cached/AVERAGE)
+        if (businessId) {
+          fetch(`/api/settings/inventory?business_id=${encodeURIComponent(businessId)}`, {
+            headers: { 'x-business-id': businessId }
+          })
+            .then(r => r.json())
+            .then(json => {
+              const defMethod = safeValuationMethod(json?.settings?.default_valuation_method, 'AVERAGE')
+              setBusinessDefaultValuation(defMethod)
+              if (!userEditedValuationRef.current) {
+                setValuationMethod(defMethod)
+              }
+            })
+            .catch(() => {})
+        }
       }
   }, [isOpen, product, initialName])
 
@@ -1008,6 +1064,11 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
         min_area: Number(minArea) || 0,
         min_price: Number(minPrice) || 0,
         hpp_type: hppType,
+        ...(type === 'physical' && hppType === 'fixed' && (!product?.id || !isValuationLocked)
+          ? { valuation_method: valuationMethod }
+          : !product?.id
+            ? { valuation_method: 'AVERAGE' }
+            : {}),
         prevent_below_hpp: globalPriceGuardEnabled ? true : preventBelowHpp,
         updated_at: new Date().toISOString()
       }
@@ -1041,12 +1102,13 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
 
       let res = await executeSave(productPayload)
 
-      // Stage 1 Fallback: if price_tiers, wholesale_tiers, or min_stock_alert column not migrated yet
-      if (res.error && res.error.message && (res.error.message.includes('price_tiers') || res.error.message.includes('wholesale_tiers') || res.error.message.includes('min_stock_alert') || res.error.message.includes('schema cache') || res.error.message.includes('column'))) {
+      // Stage 1 Fallback: if price_tiers, wholesale_tiers, min_stock_alert, or valuation_method column not migrated yet
+      if (res.error && res.error.message && (res.error.message.includes('price_tiers') || res.error.message.includes('wholesale_tiers') || res.error.message.includes('min_stock_alert') || res.error.message.includes('valuation_method') || res.error.message.includes('schema cache') || res.error.message.includes('column'))) {
         const fallbackStage1 = { ...productPayload }
         delete fallbackStage1.price_tiers
         delete fallbackStage1.wholesale_tiers
         delete fallbackStage1.min_stock_alert
+        delete fallbackStage1.valuation_method
         res = await executeSave(fallbackStage1)
       }
 
@@ -1056,6 +1118,7 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
         delete fallbackPayload.price_tiers
         delete fallbackPayload.wholesale_tiers
         delete fallbackPayload.min_stock_alert
+        delete fallbackPayload.valuation_method
         delete fallbackPayload.hpp_type
         delete fallbackPayload.unit
         delete fallbackPayload.pricing_type
@@ -1068,25 +1131,47 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
       if (res.error) throw res.error
       if (res.data?.id) savedProductId = res.data.id
 
+      const effectiveValuationMethod: ValuationMethod =
+        type === 'physical' && hppType === 'fixed' ? valuationMethod : 'AVERAGE'
+
       // Record initial opening stock for standard physical product if newly created with stock > 0 and no variants
       if (!product?.id && savedProductId && type === 'physical' && variantRows.length === 0 && stockType === 'tracked' && Number(stockQuantity) > 0) {
-        const { error: smErr } = await supabase.from('stock_moves').insert({
-          business_id: businessId,
-          product_id: savedProductId,
-          reference: 'STOK-AWAL',
-          qty: Number(stockQuantity),
-          unit_cost: Number(finalHpp || 0),
-          type: 'adjustment',
-          status: 'done',
-          bucket: 'main',
-          source_type: 'manual',
-          origin_location_id: null,
-          destination_location_id: null,
-          lot_number: null,
-          created_at: new Date().toISOString()
-        })
+        const nowIso = new Date().toISOString()
+        const { data: smRow, error: smErr } = await supabase
+          .from('stock_moves')
+          .insert({
+            business_id: businessId,
+            product_id: savedProductId,
+            reference: 'STOK-AWAL',
+            qty: Number(stockQuantity),
+            unit_cost: Number(finalHpp || 0),
+            type: 'adjustment',
+            status: 'done',
+            bucket: 'main',
+            source_type: 'manual',
+            origin_location_id: null,
+            destination_location_id: null,
+            lot_number: null,
+            created_at: nowIso
+          })
+          .select('id')
+          .single()
         if (smErr) {
           throw new Error(`Produk tersimpan, tetapi gagal mencatat stok awal ke kartu stok: ${smErr.message}`)
+        }
+        if (effectiveValuationMethod !== 'AVERAGE') {
+          await recordCostingIn(supabase, {
+            businessId,
+            productId: savedProductId,
+            variantId: null,
+            qty: Number(stockQuantity),
+            unitCost: Number(finalHpp || 0),
+            sourceType: 'opening',
+            stockMoveId: smRow?.id || null,
+            reference: 'STOK-AWAL',
+            receivedAt: nowIso,
+            qtyAlreadyApplied: true
+          })
         }
       }
 
@@ -1209,27 +1294,46 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
                 }
 
                 if (newV?.id && type === 'physical' && stockType === 'tracked' && Number(v.stock_quantity) > 0) {
-                  const { error: smErr } = await supabase.from('stock_moves').insert({
-                    business_id: businessId,
-                    product_id: savedProductId,
-                    variant_id: newV.id,
-                    reference: 'STOK-AWAL-VARIAN',
-                    qty: Number(v.stock_quantity),
-                    unit_cost: Number(vEffectiveCostPrice || 0),
-                    type: 'adjustment',
-                    status: 'done',
-                    bucket: 'main',
-                    source_type: 'manual',
-                    origin_location_id: null,
-                    destination_location_id: null,
-                    lot_number: null,
-                    created_at: new Date().toISOString()
-                  })
+                  const nowIso = new Date().toISOString()
+                  const { data: vSmRow, error: smErr } = await supabase
+                    .from('stock_moves')
+                    .insert({
+                      business_id: businessId,
+                      product_id: savedProductId,
+                      variant_id: newV.id,
+                      reference: 'STOK-AWAL-VARIAN',
+                      qty: Number(v.stock_quantity),
+                      unit_cost: Number(vEffectiveCostPrice || 0),
+                      type: 'adjustment',
+                      status: 'done',
+                      bucket: 'main',
+                      source_type: 'manual',
+                      origin_location_id: null,
+                      destination_location_id: null,
+                      lot_number: null,
+                      created_at: nowIso
+                    })
+                    .select('id')
+                    .single()
                   if (smErr) {
                     throw Object.assign(
                       new Error(`Varian "${v.name.trim()}" tersimpan, tetapi gagal mencatat stok awal ke kartu stok: ${smErr.message}`),
                       { isStockMoveError: true }
                     )
+                  }
+                  if (effectiveValuationMethod !== 'AVERAGE') {
+                    await recordCostingIn(supabase, {
+                      businessId,
+                      productId: savedProductId,
+                      variantId: newV.id,
+                      qty: Number(v.stock_quantity),
+                      unitCost: Number(vEffectiveCostPrice || 0),
+                      sourceType: 'opening',
+                      stockMoveId: vSmRow?.id || null,
+                      reference: 'STOK-AWAL-VARIAN',
+                      receivedAt: nowIso,
+                      qtyAlreadyApplied: true
+                    })
                   }
                 }
 
@@ -1306,6 +1410,7 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
             pricing_type: pricingType,
             wholesale_tiers: savedVariants.length === 0 ? normalizeWholesaleTiers(wholesaleTiers) : [],
             stock_type: stockType,
+            valuation_method: effectiveValuationMethod,
             stock_quantity:
               product?.id
                 ? Number(stockQuantity || 0)
@@ -1940,6 +2045,83 @@ export default function ProductModal({ isOpen, onClose, onSave, product, busines
                         </div>
                       )}
                     </div>
+
+                    {/* Metode Penilaian Persediaan (HPP) — Zoho-Style Clean Selector */}
+                    {type === 'physical' && stockType === 'tracked' && hppType === 'fixed' && (
+                      <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
+                            <svg className="w-3.5 h-3.5 text-blue-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" />
+                              <path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65" />
+                              <path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65" />
+                            </svg>
+                            Metode Penilaian Persediaan (HPP)
+                          </label>
+                          {product?.id && isValuationLocked ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-medium bg-slate-200/80 text-slate-700">
+                              <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+                                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                              </svg>
+                              Terkunci
+                            </span>
+                          ) : (
+                            <Link
+                              href="/settings/inventory"
+                              className="text-[11px] font-medium text-blue-600 hover:text-blue-700 hover:underline"
+                            >
+                              Atur Default Bisnis
+                            </Link>
+                          )}
+                        </div>
+
+                        {product?.id && isValuationLocked ? (
+                          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 px-3 py-2 rounded-lg bg-white border border-slate-200 text-[12.5px]">
+                            <span className="font-semibold text-slate-900">
+                              {VALUATION_METHOD_MAP[valuationMethod]?.label || valuationMethod}
+                            </span>
+                            <span className="text-[11px] text-slate-500">
+                              Terkunci otomatis setelah ada transaksi stok pertama.
+                            </span>
+                          </div>
+                        ) : (
+                          <>
+                            <select
+                              value={valuationMethod}
+                              onChange={e => {
+                                userEditedValuationRef.current = true
+                                setValuationMethod(safeValuationMethod(e.target.value, 'AVERAGE'))
+                              }}
+                              className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white text-[13px] font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/15 focus:border-blue-500"
+                            >
+                              {VALUATION_METHOD_OPTIONS.map(opt => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                  {opt.value === businessDefaultValuation ? ' (Default Bisnis)' : ''}
+                                  {!opt.psakCompliant ? ' — Non-PSAK' : ''}
+                                </option>
+                              ))}
+                            </select>
+                            <p className="text-[11px] text-slate-500 leading-relaxed">
+                              {VALUATION_METHOD_MAP[valuationMethod]?.description}
+                            </p>
+                            {valuationMethod === 'LIFO' && (
+                              <div className="flex items-start gap-1.5 px-2.5 py-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-800">
+                                <svg className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
+                                  <path d="M12 9v4" />
+                                  <path d="M12 17h.01" />
+                                </svg>
+                                <span>
+                                  LIFO tidak diakui PSAK 202 &amp; perpajakan Indonesia. Gunakan Average atau FIFO untuk laporan resmi.
+                                </span>
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
 
                     {/* Progressive Disclosure: Harga Khusus Channel / Tipe Layanan */}
                     <div className="p-3.5 rounded-2xl border border-slate-200/90 bg-white space-y-3">

@@ -297,9 +297,10 @@ Di sistem ritel kelas dunia (Shopify Admin & Odoo ERP), pelaporan stok dan stok 
    - Saat disimpan, API `/api/stock-opname` mengecek saldo berjalan dari view `v_stock_moves_ledger` dengan memfilter `variant_id`.
    - **Self-Healing Cache Drift (`diff === 0`):** Jika `actual_quantity === system_stock` (dari `v_stock_moves_ledger`, sehingga `diff === 0` dan tidak ada `stock_moves` baru yang memicu trigger), backend **WAJIB** tetap memeriksa apakah kolom cache `product_variants.stock_quantity` (atau `products.stock_quantity` untuk produk non-varian) berbeda dari `system_stock` ledger, lalu menyinkronkannya dan mengagregasi ulang parent `products.stock_quantity`.
    - Mutasi penyesuaian dicatat via `recordStockMovements()` dengan tipe `adjustment`, menyertakan `variantId: item.variant_id || null`, dan HPP modal `unitCost: variant.cost_price || product.cost_price`.
+   - Untuk produk `FIFO`/`LIFO`, susut (`diff < 0`) memanggil `recordCostingOutBatch('opname')` + sinkronisasi `unit_cost` & selisih GL `502000`/`102000`, sedangkan lebih (`diff > 0`) memanggil `recordCostingInBatch('opname', qtyAlreadyApplied: true)`. Produk `AVERAGE` memakai 0ms fast-path. Lihat skill `inventory-costing-engine` (Aturan #21).
    - Jika `diff < 0` (Susut/Shrinkage): diset dummy `originLocationId: '00000000-0000-0000-0000-000000000000'`.
    - Trigger database `trg_sync_product_stock_from_moves` otomatis memperbarui `product_variants.stock_quantity` untuk varian terkait dan mengagregasi totalnya ke parent `products.stock_quantity`.
-   - Jurnal Akuntansi mencatat Beban Penyesuaian Persediaan (502000) vs Persediaan (102000) secara presisi berdasarkan `cost_price` varian.
+   - Jurnal Akuntansi mencatat Beban Penyesuaian Persediaan (502000) vs Persediaan (102000) secara presisi berdasarkan `cost_price` varian (serta layer aktual FIFO/LIFO). Saat menghapus produk massal (`bulk_delete_products`), tabel `inventory_cost_consumptions` & `inventory_cost_layers` wajib ikut dibersihkan sebelum `stock_moves`.
 
 3. **Flat Discrete Listing in Inventory Reports (`/inventory/reports`):**
    - Tidak menggunakan tombol *accordion/expand/collapse* yang memperlambat audit visual staf.

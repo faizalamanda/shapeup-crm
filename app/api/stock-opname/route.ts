@@ -1,4 +1,5 @@
 import { recordStockMovements, StockMoveInput } from '@/lib/stockLedger'
+import { recordCostingInBatch, recordCostingOutBatch } from '@/lib/costing'
 import { NextResponse } from 'next/server'
 import { ensureExpenseAccounts } from '@/lib/expenseLedger'
 import { getApiContext } from '@/lib/apiContext'
@@ -350,11 +351,20 @@ export async function POST(req: Request) {
       const CHUNK = 300
       for (let i = 0; i < productIds.length; i += CHUNK) {
         const slice = productIds.slice(i, i + CHUNK)
-        const { data: pChunk, error: pErr } = await supabase
+        let { data: pChunk, error: pErr } = await supabase
           .from('products')
-          .select('id, cost_price, stock_quantity')
+          .select('id, cost_price, stock_quantity, valuation_method')
           .in('id', slice)
           .eq('business_id', businessId)
+        if (pErr && (pErr.code === '42703' || pErr.code === 'PGRST204' || String(pErr.message || '').includes('valuation_method'))) {
+          const retry = await supabase
+            .from('products')
+            .select('id, cost_price, stock_quantity')
+            .in('id', slice)
+            .eq('business_id', businessId)
+          pChunk = retry.data as any
+          pErr = retry.error
+        }
         if (pErr) return NextResponse.json({ error: `Failed to fetch products: ${pErr.message}` }, { status: 500 })
         if (pChunk) products = products.concat(pChunk)
       }
@@ -375,6 +385,7 @@ export async function POST(req: Request) {
 
     const productMap = new Map(products?.map(p => [p.id, p.cost_price || 0]) || [])
     const productStockMap = new Map(products?.map(p => [p.id, p.stock_quantity || 0]) || [])
+    const productValuationMap = new Map(products?.map(p => [p.id, String(p.valuation_method || 'AVERAGE').toUpperCase()]) || [])
     const variantCostMap = new Map(variantsData.map(v => [v.id, v.cost_price || 0]))
     const variantStockMap = new Map(variantsData.map(v => [v.id, v.stock_quantity || 0]))
 
@@ -576,19 +587,67 @@ export async function POST(req: Request) {
       moveCreatedAt = date
     }
 
-    // Record SaaS Stock Movement Ledger for Opname Adjustments
+    const opnameRef = stockOpname.opname_number || finalOpnameNumber || `OPN-${stockOpname.id.slice(0, 6)}`
+
+    const isLayerProduct = (prodId: string): boolean => {
+      const vm = productValuationMap.get(prodId) || 'AVERAGE'
+      return vm === 'FIFO' || vm === 'LIFO'
+    }
+
+    // Record SaaS Stock Movement Ledger + Global Costing Engine for Opname Adjustments
+    const opnameShrinkageItems: Array<{
+      key: string
+      productId: string
+      variantId: string | null
+      qty: number
+      estimatedCost: number
+    }> = []
+    const opnameExcessItems: Array<{
+      key: string
+      productId: string
+      variantId: string | null
+      qty: number
+      unitCost: number
+      reference: string
+      receivedAt: string
+    }> = []
+
     const stockMoveInputs: StockMoveInput[] = items
       .map((item: RequestOpnameItem) => {
         const diff = (parseFloat(String(item.actual_quantity)) || 0) - (parseFloat(String(item.recorded_quantity)) || 0)
         const costPrice = item.variant_id
           ? (variantCostMap.get(item.variant_id) || productMap.get(item.product_id) || 0)
           : (productMap.get(item.product_id) || 0)
+        const moveKey = item.variant_id ? `${item.product_id}_${item.variant_id}` : item.product_id
+
+        // 0ms AVERAGE Fast-Path: only collect FIFO/LIFO items for layer mutations
+        if (isLayerProduct(item.product_id)) {
+          if (diff < 0) {
+            opnameShrinkageItems.push({
+              key: moveKey,
+              productId: item.product_id,
+              variantId: item.variant_id || null,
+              qty: Math.abs(diff),
+              estimatedCost: costPrice
+            })
+          } else if (diff > 0) {
+            opnameExcessItems.push({
+              key: moveKey,
+              productId: item.product_id,
+              variantId: item.variant_id || null,
+              qty: diff,
+              unitCost: costPrice,
+              reference: opnameRef,
+              receivedAt: moveCreatedAt
+            })
+          }
+        }
 
         return {
           businessId,
           productId: item.product_id,
           variantId: item.variant_id || null,
-          reference: stockOpname.opname_number || finalOpnameNumber || `OPN-${stockOpname.id.slice(0, 6)}`,
+          reference: opnameRef,
           qty: Math.abs(diff),
           unitCost: costPrice,
           type: 'adjustment' as const,
@@ -604,14 +663,114 @@ export async function POST(req: Request) {
       .filter((m: StockMoveInput) => m.qty > 0)
 
     if (stockMoveInputs.length > 0) {
+      // 1. Insert stock_moves FIRST so failure cleanly rolls back stock_opname/tx with 0 orphan layer consumptions
       const moveRes = await recordStockMovements(stockMoveInputs, supabaseAdmin)
       if (moveRes.error) {
-        // Rollback stock_opname since it failed
         await supabaseAdmin.from('stock_opname').delete().eq('id', stockOpname.id)
         if (journalLines.length > 0) {
           await supabaseAdmin.from('transactions').delete().eq('id', tx.id)
         }
         throw new Error(`Failed to record stock movements: ${moveRes.error}`)
+      }
+
+      // 2. For FIFO/LIFO shrinkage (diff < 0): consume layers & reconcile unit_cost + GL 502000/102000 variance
+      let shrinkageVarianceTotal = 0
+      if (opnameShrinkageItems.length > 0) {
+        const { byKey } = await recordCostingOutBatch(supabaseAdmin, {
+          businessId,
+          sourceType: 'opname',
+          sourceId: stockOpname.id,
+          reference: opnameRef,
+          consumedAt: moveCreatedAt,
+          items: opnameShrinkageItems.map(i => ({
+            key: i.key,
+            productId: i.productId,
+            variantId: i.variantId,
+            qty: i.qty
+          }))
+        })
+
+        // O(N) lookup & update stock_moves.unit_cost where FIFO/LIFO layer cost differed from cached cost_price
+        const unitCostUpdates: Promise<unknown>[] = []
+        for (const sItem of opnameShrinkageItems) {
+          const res = byKey.get(sItem.key)
+          if (res && res.method && res.method !== 'AVERAGE') {
+            const actualUnitCost = Number(res.effective_unit_cost || 0)
+            const actualTotal = Number(res.total_cogs || actualUnitCost * sItem.qty)
+            const estimatedTotal = sItem.qty * sItem.estimatedCost
+            shrinkageVarianceTotal += (actualTotal - estimatedTotal)
+
+            if (Math.abs(actualUnitCost - sItem.estimatedCost) > 0.0001) {
+              let updQuery = supabaseAdmin
+                .from('stock_moves')
+                .update({ unit_cost: actualUnitCost })
+                .eq('business_id', businessId)
+                .eq('source_type', 'stock_opname')
+                .eq('source_id', stockOpname.id)
+                .eq('product_id', sItem.productId)
+                .not('origin_location_id', 'is', null)
+              if (sItem.variantId) {
+                updQuery = updQuery.eq('variant_id', sItem.variantId)
+              } else {
+                updQuery = updQuery.is('variant_id', null)
+              }
+              unitCostUpdates.push(Promise.resolve(updQuery))
+            }
+          }
+        }
+        if (unitCostUpdates.length > 0) {
+          await Promise.all(unitCostUpdates)
+        }
+      }
+
+      // 3. For FIFO/LIFO excess (diff > 0): create layers & sync cached cost_price
+      if (opnameExcessItems.length > 0) {
+        await recordCostingInBatch(supabaseAdmin, {
+          businessId,
+          sourceType: 'opname',
+          sourceId: stockOpname.id,
+          reference: opnameRef,
+          receivedAt: moveCreatedAt,
+          qtyAlreadyApplied: true,
+          items: opnameExcessItems
+        })
+      }
+
+      // 4. Reconcile FIFO/LIFO shrinkage variance on GL 502000/102000 (safe even if original tx was deleted when journalLines was empty)
+      const roundedVar = Math.round(shrinkageVarianceTotal)
+      if (roundedVar !== 0 && accPenyesuaian && accPersediaan) {
+        let targetTxId: string | null = journalLines.length > 0 ? tx.id : null
+        if (!targetTxId) {
+          const { data: varTx } = await supabaseAdmin
+            .from('transactions')
+            .insert({
+              business_id: businessId,
+              date,
+              description: `Stock Opname (Penyesuaian Layer): ${opnameRef}`
+            })
+            .select('id')
+            .single()
+          if (varTx?.id) {
+            targetTxId = varTx.id
+            await supabaseAdmin
+              .from('stock_opname')
+              .update({ transaction_id: targetTxId })
+              .eq('id', stockOpname.id)
+          }
+        }
+
+        if (targetTxId) {
+          const varLines = roundedVar > 0
+            ? [
+                { transaction_id: targetTxId, account_id: accPenyesuaian, debit: roundedVar, credit: 0 },
+                { transaction_id: targetTxId, account_id: accPersediaan, debit: 0, credit: roundedVar }
+              ]
+            : [
+                { transaction_id: targetTxId, account_id: accPersediaan, debit: Math.abs(roundedVar), credit: 0 },
+                { transaction_id: targetTxId, account_id: accPenyesuaian, debit: 0, credit: Math.abs(roundedVar) }
+              ]
+          await supabaseAdmin.from('journal_lines').insert(varLines)
+        }
       }
     }
 

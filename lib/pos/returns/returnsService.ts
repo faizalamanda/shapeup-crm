@@ -33,6 +33,7 @@ import { postJournalTransaction } from '@/lib/journalHelper'
 import { recordOrderPayment } from '@/lib/paymentLedger'
 import { calculateProductsHppBatch, ProductHppResult } from '@/lib/recipeHelper'
 import { recordStockMovements, StockMoveInput } from '@/lib/stockLedger'
+import { recordCostingInBatch, recordCostingOutBatch } from '@/lib/costing'
 import { reversePointsForOrder } from '@/plugins/loyalty/helpers/loyaltyApi'
 
 export interface QuoteReturnParams {
@@ -900,6 +901,45 @@ export async function executeReturnService(
     if (stockMoveInputs.length > 0) {
       try {
         await recordStockMovements(stockMoveInputs, adminClient)
+        const nowIso = new Date().toISOString()
+        const mainInMoves = stockMoveInputs.filter(m => m.type === 'receipt' && (m.bucket || 'main') === 'main' && m.qty > 0)
+        const mainOutMoves = stockMoveInputs.filter(m => m.type === 'delivery' && (m.bucket || 'main') === 'main' && m.qty > 0)
+
+        if (mainInMoves.length > 0) {
+          await recordCostingInBatch(adminClient, {
+            businessId,
+            sourceType: 'sales_return',
+            sourceId: orderId,
+            reference: returnNumber,
+            receivedAt: nowIso,
+            qtyAlreadyApplied: true,
+            items: mainInMoves.map((m, idx) => ({
+              key: `${m.productId}_${m.variantId || ''}_${idx}`,
+              productId: m.productId,
+              variantId: m.variantId || null,
+              qty: Number(m.qty || 0),
+              unitCost: Number(m.unitCost || 0),
+              reference: m.reference,
+              receivedAt: nowIso
+            }))
+          })
+        }
+
+        if (mainOutMoves.length > 0) {
+          await recordCostingOutBatch(adminClient, {
+            businessId,
+            sourceType: 'pos_exchange',
+            sourceId: orderId,
+            reference: returnNumber,
+            consumedAt: nowIso,
+            items: mainOutMoves.map((m, idx) => ({
+              key: `${m.productId}_${m.variantId || ''}_${idx}`,
+              productId: m.productId,
+              variantId: m.variantId || null,
+              qty: Number(m.qty || 0)
+            }))
+          })
+        }
       } catch (smErr) {
         console.warn('[ReturnsService] Stock moves warning:', smErr)
       }

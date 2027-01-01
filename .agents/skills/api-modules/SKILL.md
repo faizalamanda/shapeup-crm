@@ -643,7 +643,7 @@ Modul terpusat untuk evaluasi siklus langganan Owner (`trial` 30 hari → `grace
 6. **Accounts (COA):** Cached selamanya per process → setelah call pertama, 0ms
 7. **Parallelisasi:** Di `orderLedger.ts`, accounts + integration config di-fetch via `Promise.all`
 8. **HPP sharing:** `calculateProductsHppBatch` dipanggil 1x di `syncOrderToLedger`, hasilnya di-share ke `applyStockMovement` dan `generateItemizedHppJournalLines`
-9. **Batch Stock & Cost Updates:** Di `purchases/route.ts` dan `expenses/route.ts`, pembaruan stok & WAC HPP dilakukan secara agregat (batch `.in('id', productIds)`) dan dieksekusi secara paralel (`Promise.all`) untuk menghindari *N+1 query bottleneck*.
+9. **Batch Stock & Global Costing Engine:** Seluruh mutasi stok & penilaian HPP (`AVERAGE` / `FIFO` / `LIFO`) wajib melalui Global Inventory Costing Engine (`lib/costing/` & `fn_costing_record_in/out_batch` / Semi-Modular RPC, Aturan #21). **DILARANG** memakai `Promise.all` untuk mutasi stok/WAC inline.
 10. **Immediate Frontend Fetching:** Pemuatan data utama halaman (seperti `fetchPurchases`) dilakukan seketika di *mount* tanpa menunggu resolution profile *client-side*, karena API route sudah menangani otentikasi via cookie `getApiContext()`.
 11. **Location Caching:** Di API route laporan inventory (`inventory/reports/route.ts`), kueri `inventory_locations` di-cache 5 menit di memori server untuk mempercepat kueri mutasi terindeks (~3ms).
 12. **Client SWR & Cache Sync Status:** Komponen UI yang menampilkan Move History (modal / tab) wajib menggunakan client-side SWR cache (`0ms` instant load). Jika data bersumber dari cache, UI wajib menampilkan badge status `⚡ Sync: Data Tampil dari Cache (0ms)`.
@@ -655,8 +655,9 @@ Modul terpusat untuk evaluasi siklus langganan Owner (`trial` 30 hari → `grace
 API Route (POS/Invoice/Webhook/etc.)
   ├── lib/apiContext.ts          → Auth + Business ID
   ├── lib/guestCustomer.ts       → Guest customer (POS only)
+  ├── lib/costing/               → Global Inventory Costing Engine (AVERAGE / FIFO / LIFO)
   ├── lib/paymentLedger.ts       → Subsequent installments & payment voids (murni kas & piutang)
-  ├── lib/purchaseLedger.ts      → Purchase create/edit preparation (taxes, WAC HPP, stock_moves, AP)
+  ├── lib/purchaseLedger.ts      → Purchase create/edit preparation (taxes, costing payload, stock_moves, AP)
   ├── lib/expenseLedger.ts       → Expense/Bill create/edit/bulk preparation (taxes, AP, Semi-Modular RPC)
   └── lib/orderLedger.ts         → Main order orchestrator (WooCommerce, POS, Invoice, ERP)
         ├── lib/accountHelper.ts    → COA accounts

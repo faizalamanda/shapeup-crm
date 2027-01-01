@@ -601,7 +601,7 @@ export async function GET(req: Request) {
 
     let prodsQuery = supabase
       .from('products')
-      .select('id, name, sku, unit, cost_price, price, description, hpp_type, stock_quantity, category_id, categories(id, name), product_variants(*)', { count: 'exact' })
+      .select('id, name, sku, unit, cost_price, price, description, hpp_type, valuation_method, last_purchase_cost, stock_quantity, category_id, categories(id, name), product_variants(*)', { count: 'exact' })
       .eq('business_id', businessId)
 
     if (search) {
@@ -647,9 +647,16 @@ export async function GET(req: Request) {
       (!requiresJsSort && !isExportAll) ? prodsQuery.range(offset, offset + limit - 1) : prodsQuery.range(0, 999)
     ])
 
-    // Fallback if nested product_variants query fails due to schema cache
+    // Fallback if nested product_variants or unmigrated valuation_method column fails due to schema cache
     let usedFallbackSelect = false
-    if (prodsRes.error && prodsRes.error.message?.includes('product_variants')) {
+    if (
+      prodsRes.error &&
+      (prodsRes.error.message?.includes('product_variants') ||
+        prodsRes.error.code === '42703' ||
+        prodsRes.error.code === 'PGRST204' ||
+        prodsRes.error.message?.includes('valuation_method') ||
+        prodsRes.error.message?.includes('last_purchase_cost'))
+    ) {
       usedFallbackSelect = true
       let fallbackProdsQuery = supabase
         .from('products')
@@ -677,7 +684,7 @@ export async function GET(req: Request) {
     if ((isExportAll || requiresJsSort) && totalItems > 1000 && paginatedProducts.length === 1000) {
       const selectStr = usedFallbackSelect
         ? 'id, name, sku, unit, cost_price, price, description, hpp_type, stock_quantity, category_id, categories(id, name)'
-        : 'id, name, sku, unit, cost_price, price, description, hpp_type, stock_quantity, category_id, categories(id, name), product_variants(*)'
+        : 'id, name, sku, unit, cost_price, price, description, hpp_type, valuation_method, last_purchase_cost, stock_quantity, category_id, categories(id, name), product_variants(*)'
 
       for (let from = 1000; from < totalItems; from += 1000) {
         let chunkQuery = supabase

@@ -3,6 +3,7 @@ import { getApiContext } from '@/lib/apiContext'
 import { getOrCreateDefaultAccounts } from '@/lib/accountHelper'
 import { postJournalTransaction } from '@/lib/journalHelper'
 import { verifyRmaAccess } from '@/lib/rma/rmaService'
+import { recordCostingInBatch } from '@/lib/costing'
 import { isUuid } from '@/lib/utils'
 
 export async function GET(request: Request) {
@@ -311,6 +312,24 @@ export async function POST(request: Request) {
   if (inRows.length > 0) {
     const { error: inErr } = await admin.from('stock_moves').insert(inRows)
     if (inErr) return NextResponse.json({ error: inErr.message }, { status: 500 })
+
+    // Sync main-warehouse arrivals with Global Costing Engine (fallback path only; RPC path handles its own costing)
+    await recordCostingInBatch(admin, {
+      businessId,
+      sourceType: 'rma_receive',
+      reference: `Retur Karantina -> Gudang Utama`,
+      receivedAt: nowIso,
+      qtyAlreadyApplied: true,
+      items: inRows.map((row, idx) => ({
+        key: `${row.product_id}_${row.variant_id || ''}_${idx}`,
+        productId: row.product_id,
+        variantId: row.variant_id || null,
+        qty: Number(row.qty || 0),
+        unitCost: Number(row.unit_cost || 0),
+        reference: row.reference,
+        receivedAt: row.created_at || nowIso
+      }))
+    })
   }
 
   const totalJournalValue = valFromQuarantine + valFromMain

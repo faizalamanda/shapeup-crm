@@ -86,3 +86,9 @@ Mengikuti standar POS SaaS modern (Shopify POS, Lightspeed, Accurate POS + Accur
 
 
 
+
+
+---
+
+## Sinkronisasi Global Inventory Costing Engine (Aturan #21)
+- Diperbarui di `supabase/migrations/20261231120000_costing_engine_phase3_returns_and_merge.sql`: `process_rma_transition_v1` (mode `express` & `inspect` `restock` → `fn_costing_record_in 'rma_receive'`; `exchange_stock` → `fn_costing_record_out 'rma_exchange'` + sync `stock_moves.unit_cost`) dan `process_quarantine_batch_v1` (`terima` ke `main` → `fn_costing_record_in 'rma_receive'`). Jalur fallback JS di `lib/rma/rmaService.ts`, `lib/pos/returns/returnsService.ts`, & `app/api/inventory/returns/route.ts` juga tersinkron tanpa *double-costing*. Lihat `.agents/knowledge/inventory-costing-engine.md`.
