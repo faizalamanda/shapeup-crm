@@ -257,22 +257,17 @@ const menuItems: MenuItem[] = [
   },
   { name: 'Biaya (Pengeluaran)', href: '/expenses', icon: Icons.expenses, group: 2 },
   {
-    name: 'Stok & Gudang', href: '/inventory/reports', icon: Icons.inventory, group: 2,
-    children: [
-      { name: 'Stok & Mutasi', href: '/inventory/reports' },
-      { name: 'Stock Opname',  href: '/stock-opname' },
-      { name: 'Retur & RMA',   href: '/products/rma' },
-    ],
-  },
-
-  // Group 3 — Data Master, Keuangan & Tim
-  {
-    name: 'Produk', href: '/products', icon: Icons.products, group: 3,
+    name: 'Inventori', href: '/products', icon: Icons.products, group: 2,
     children: [
       { name: 'Daftar Produk',        href: '/products' },
       { name: 'Impor Produk & Resep', href: '/products/import' },
+      { name: 'Kartu Stok',           href: '/inventory/reports' },
+      { name: 'Stock Opname',         href: '/stock-opname' },
+      { name: 'Retur & RMA',          href: '/products/rma' },
     ],
   },
+
+  // Group 3 — Relasi, Keuangan & HR
   { name: 'Kontak (Beta)', href: '/contacts', icon: Icons.contacts, group: 3 },
   {
     name: 'Customer', href: '/customers', icon: Icons.customers, group: 3,
