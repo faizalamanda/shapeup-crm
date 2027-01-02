@@ -107,6 +107,11 @@ export async function POST(req: Request) {
       user.email ||
       'Admin'
 
+    const rawTaxIds = Array.isArray(body.tax_ids)
+      ? body.tax_ids.filter((id): id is string => typeof id === 'string' && isUuid(id))
+      : []
+    const taxMode = body.tax_mode === 'inclusive' ? 'inclusive' : 'exclusive'
+
     const result = await createStandaloneReturnService(
       {
         businessId,
@@ -120,6 +125,8 @@ export async function POST(req: Request) {
         reasonCode: String(body.reason_code || 'legacy_return'),
         reasonNote: String(body.reason_note || ''),
         restockingFee: Number(body.restocking_fee || 0),
+        taxIds: rawTaxIds,
+        taxMode,
         items,
         settlementMethod,
         targetOrderId: isUuid(body.target_order_id) ? String(body.target_order_id) : null,

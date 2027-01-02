@@ -211,6 +211,20 @@ export interface RmaRequestRecord {
   return_courier: string | null
   return_tracking_number: string | null
   gross_return_amount: number
+  tax_total?: number
+  tax_mode?: 'exclusive' | 'inclusive' | null
+  tax_lines?: Array<{
+    tax_id?: string | null
+    name: string
+    short_code?: string
+    rate: number
+    dpp_ratio?: number
+    tax_type?: string
+    is_inclusive?: boolean
+    taxable_amount: number
+    tax_amount: number
+    account_id?: string | null
+  }> | null
   restocking_fee: number
   net_credit_amount: number
   refund_paid_amount: number

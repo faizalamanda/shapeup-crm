@@ -28,6 +28,14 @@ const formatIDR = (val: number) =>
     maximumFractionDigits: 0
   }).format(Math.round(Number(val) || 0))
 
+interface StoreCreditParityAudit {
+  subledger_total: number
+  active_customers: number
+  gl_balance_202000: number
+  delta: number
+  is_synced: boolean
+}
+
 export default function RmaHubPage() {
   const { activeBusiness } = useUserContext()
   const businessId = activeBusiness?.id
@@ -43,8 +51,13 @@ export default function RmaHubPage() {
     ready_settle: 0,
     settled: 0,
     total_net_credit: 0,
+    standalone_count: 0,
+    standalone_net_credit: 0,
+    linked_count: 0,
+    linked_net_credit: 0,
     top_reason: null as { code: string; count: number } | null
   })
+  const [storeCreditParity, setStoreCreditParity] = useState<StoreCreditParityAudit | null>(null)
   const [loading, setLoading] = useState(true)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [selectedRma, setSelectedRma] = useState<RmaRequestRecord | null>(null)
@@ -76,8 +89,9 @@ export default function RmaHubPage() {
       const list: RmaRequestRecord[] = Array.isArray(json?.rmas) ? json.rmas : []
       setRmas(list)
       if (json?.summary) {
-        setSummary(json.summary)
+        setSummary((prev) => ({ ...prev, ...json.summary }))
       }
+      setStoreCreditParity(json?.store_credit_parity || null)
       setSelectedRma((prev) => (prev ? list.find((x) => x.id === prev.id) || null : null))
     } catch (err: any) {
       setErrorMsg(err.message)
@@ -192,8 +206,11 @@ export default function RmaHubPage() {
             >
               {formatIDR(summary.total_net_credit)}
             </div>
-            <div className="text-[11px] text-emerald-700 font-semibold mt-1 truncate">
-              {summary.settled} RMA selesai dijurnal
+            <div
+              className="text-[11px] text-emerald-700 font-semibold mt-1 truncate"
+              title={`Retur Mandiri: ${summary.standalone_count} (${formatIDR(summary.standalone_net_credit)}) • Dari Order: ${summary.linked_count} (${formatIDR(summary.linked_net_credit)})`}
+            >
+              Mandiri: {summary.standalone_count} ({formatIDR(summary.standalone_net_credit)}) • Order: {summary.linked_count}
             </div>
           </div>
 
@@ -215,6 +232,30 @@ export default function RmaHubPage() {
             </div>
           </div>
         </div>
+
+        {/* Audit Paritas Sub-Ledger Saldo Kredit Pelanggan vs Buku Besar COA 202000 */}
+        {storeCreditParity && (
+          <div
+            className={`rounded-xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
+              storeCreditParity.is_synced
+                ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                : 'bg-amber-50 border-amber-300 text-amber-900'
+            }`}
+          >
+            <div className="flex items-center gap-2 font-bold">
+              <span>{storeCreditParity.is_synced ? '✓' : '⚠️'}</span>
+              <span>
+                {storeCreditParity.is_synced
+                  ? 'Audit Saldo Kredit Pelanggan (COA 202000) Sinkron 100%'
+                  : `Peringatan Paritas COA 202000 — Selisih ${formatIDR(storeCreditParity.delta)}`}
+              </span>
+            </div>
+            <div className="text-[11px] font-semibold tabular-nums opacity-90">
+              Sub-Ledger: {formatIDR(storeCreditParity.subledger_total)} ({storeCreditParity.active_customers} pelanggan aktif) • Buku Besar 202000:{' '}
+              {formatIDR(storeCreditParity.gl_balance_202000)}
+            </div>
+          </div>
+        )}
 
         {/* 2-Row Toolbar to prevent horizontal clipping on 13-14" laptops (page-layout-ux Rule 2.3) */}
         <div className="bg-white border border-slate-200/90 rounded-xl p-4 shadow-2xs space-y-3 min-w-0">

@@ -17,6 +17,7 @@ import {
   RmaSettlementMethod
 } from '@/lib/rma/types'
 import { RETURN_REASON_MAP } from '@/lib/pos/returns/types'
+import { printCreditNoteA4, printCreditNoteThermal } from '@/lib/rma/creditNotePrint'
 
 // Client-Side SWR Cache for Stock Moves & Financial Ledger (api-modules Perf Rule 12)
 const stockMovesSwrCache = new Map<string, any[]>()
@@ -57,6 +58,7 @@ export function RmaDetailModal({ isOpen, onClose, rma, onUpdated }: Props) {
   >([])
   const [selectedTargetOrderId, setSelectedTargetOrderId] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [printingThermal, setPrintingThermal] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [successMsg, setSuccessMsg] = useState<string | null>(null)
 
@@ -391,6 +393,57 @@ export function RmaDetailModal({ isOpen, onClose, rma, onUpdated }: Props) {
     }
   }
 
+  const handlePrintA4 = () => {
+    if (!rma) return
+    const biz = activeBusiness as {
+      name?: string
+      address?: string | null
+      phone?: string | null
+      logo_url?: string | null
+    } | null
+    printCreditNoteA4(
+      rma,
+      {
+        name: biz?.name || 'ShapeUp CRM',
+        address: biz?.address || null,
+        phone: biz?.phone || null,
+        logo_url: biz?.logo_url || null
+      },
+      timezone
+    )
+  }
+
+  const handlePrintThermal = async () => {
+    if (!rma || printingThermal) return
+    setPrintingThermal(true)
+    setErrorMsg(null)
+    try {
+      const biz = activeBusiness as {
+        name?: string
+        address?: string | null
+        phone?: string | null
+        logo_url?: string | null
+      } | null
+      const result = await printCreditNoteThermal(
+        rma,
+        {
+          name: biz?.name || 'ShapeUp CRM',
+          address: biz?.address || null,
+          phone: biz?.phone || null,
+          logo_url: biz?.logo_url || null
+        },
+        timezone
+      )
+      if (!result.success) {
+        setErrorMsg(result.message || 'Gagal mencetak struk thermal.')
+      }
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mencetak struk thermal.')
+    } finally {
+      setPrintingThermal(false)
+    }
+  }
+
   return (
     <>
     <FullScreenModal
@@ -425,6 +478,21 @@ export function RmaDetailModal({ isOpen, onClose, rma, onUpdated }: Props) {
       footer={
         <div className="flex items-center justify-between w-full flex-wrap gap-2">
           <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={handlePrintA4}
+              className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-extrabold rounded-xl text-xs transition cursor-pointer"
+            >
+              🖨️ Cetak A4
+            </button>
+            <button
+              type="button"
+              disabled={printingThermal}
+              onClick={handlePrintThermal}
+              className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 font-extrabold rounded-xl text-xs transition cursor-pointer disabled:opacity-50"
+            >
+              {printingThermal ? 'Mencetak...' : '🧾 Cetak Struk'}
+            </button>
             {waHref && (
               <a
                 href={waHref}
@@ -570,6 +638,17 @@ export function RmaDetailModal({ isOpen, onClose, rma, onUpdated }: Props) {
                 <div className="text-[11px] font-bold text-blue-700 mt-0.5 tabular-nums">
                   Nilai Kredit: {formatIDR(Number(rma.net_credit_amount || 0))}
                 </div>
+                {(() => {
+                  const sj = rma.settlement_json as Record<string, unknown> | null | undefined
+                  const taxAmt = Number(
+                    rma.tax_total ?? (sj && typeof sj.tax_total === 'number' ? sj.tax_total : 0)
+                  )
+                  return taxAmt > 0 ? (
+                    <div className="text-[10px] font-semibold text-slate-600 mt-0.5 tabular-nums">
+                      Termasuk PPN Retur: {formatIDR(taxAmt)}
+                    </div>
+                  ) : null
+                })()}
               </div>
             </div>
 

@@ -6,6 +6,11 @@ import { DEFAULT_TIMEZONE } from '@/lib/timeUtils'
 import { validatePinFormat, verifyPin } from '@/lib/priceGuard/pinCrypto'
 import { isUuid } from '@/lib/pos/returns/engine'
 import { ReturnError } from '@/lib/pos/returns/types'
+import {
+  filterValidBusinessAccountIds,
+  getOrSeedBusinessTaxes
+} from '@/lib/taxServerHelper'
+import type { BusinessTaxRate, TaxMode } from '@/lib/taxEngine'
 import { verifyRmaAccess } from './rmaService'
 import {
   buildStandaloneReturnJournals,
@@ -32,6 +37,8 @@ export interface CreateStandaloneReturnParams {
   reasonCode: string
   reasonNote: string
   restockingFee?: number
+  taxIds?: string[]
+  taxMode?: TaxMode
   items: Array<{
     productId?: string | null
     variantId?: string | null
@@ -91,11 +98,11 @@ export async function getStandaloneReturnOptions(
 ) {
   const cleanCustomerId = isUuid(customerId) ? customerId : null
 
-  const [paymentAccounts, ownerRes, staffRes, pinsRes, unpaidOrdersRes] = await Promise.all([
+  const [paymentAccounts, ownerRes, staffRes, pinsRes, unpaidOrdersRes, allTaxes] = await Promise.all([
     getActivePaymentAccounts(businessId, supabaseAdmin),
     supabaseAdmin
       .from('businesses')
-      .select('id, owner_id, timezone')
+      .select('id, owner_id, timezone, default_tax_inclusive')
       .eq('id', businessId)
       .maybeSingle(),
     supabaseAdmin
@@ -119,7 +126,8 @@ export async function getStandaloneReturnOptions(
           .or('payment_status.in.(unpaid,partial),payment_status.is.null')
           .order('created_at', { ascending: false })
           .limit(50)
-      : Promise.resolve({ data: [], error: null })
+      : Promise.resolve({ data: [], error: null }),
+    getOrSeedBusinessTaxes(businessId, supabaseAdmin).catch(() => [] as BusinessTaxRate[])
   ])
 
   const isOwnerOrAdmin =
@@ -167,8 +175,16 @@ export async function getStandaloneReturnOptions(
     })
     .filter((o) => o.outstanding > 0)
 
+  const availableTaxes = (allTaxes || []).filter(
+    (t) => t.is_active !== false && t.tax_type === 'sales_tax' && t.applies_to !== 'purchase'
+  )
+
   return {
     paymentAccounts,
+    availableTaxes,
+    defaultTaxInclusive: Boolean(
+      (ownerRes.data as { default_tax_inclusive?: boolean } | null)?.default_tax_inclusive
+    ),
     isOwnerOrAdmin,
     requiresPinForRefund: !isOwnerOrAdmin && approvers.length > 0,
     approvers,
@@ -477,11 +493,39 @@ export async function createStandaloneReturnService(
     }
   })
 
-  // 6. Pure Domain Engine Computation & Balanced Journal Generation
+  // 6. Pure Domain Engine Computation & Balanced Journal Generation (with optional PKP PPN)
+  const selectedTaxIds = Array.isArray(params.taxIds) ? params.taxIds.filter((id) => isUuid(id)) : []
+  let availableTaxes: BusinessTaxRate[] = []
+  if (selectedTaxIds.length > 0) {
+    const rawTaxes = await getOrSeedBusinessTaxes(businessId, supabaseAdmin).catch(
+      () => [] as BusinessTaxRate[]
+    )
+    const candidateAccIds = rawTaxes
+      .map((t) => t.sales_account_id || t.account_id)
+      .filter((id): id is string => isUuid(id))
+    const validAccSet =
+      candidateAccIds.length > 0
+        ? await filterValidBusinessAccountIds(businessId, candidateAccIds, supabaseAdmin)
+        : new Set<string>()
+
+    availableTaxes = rawTaxes
+      .filter((t) => t.is_active !== false && t.tax_type === 'sales_tax')
+      .map((t) => {
+        const chosenAcc = t.sales_account_id || t.account_id || null
+        return {
+          ...t,
+          account_id: chosenAcc && validAccSet.has(chosenAcc) ? chosenAcc : null
+        }
+      })
+  }
+
   const totals = calculateStandaloneReturnTotals({
     items: normalizedItems,
     reasonCode,
-    restockingFeeInput: restockingFee
+    restockingFeeInput: restockingFee,
+    availableTaxes,
+    selectedTaxIds,
+    taxMode: params.taxMode || 'exclusive'
   })
 
   if (totals.items.length === 0 || totals.grossReturnAmount <= 0) {
@@ -492,6 +536,7 @@ export async function createStandaloneReturnService(
   const accounts = {
     salesReturns: acc['401100'] || acc['401000'] || '',
     otherIncome: acc['403000'] || acc['401000'] || '',
+    salesTaxPayable: acc['201200'] || acc['201000'] || '',
     storeCredit: acc['202000'] || acc['203000'] || acc['201000'] || '',
     receivable: acc['103000'] || '',
     inventory: acc['102000'] || '',
@@ -544,6 +589,10 @@ export async function createStandaloneReturnService(
         requested_method: settlement.method,
         customer_name: resolvedCustomerName,
         is_guest: isGuest,
+        dpp_amount: totals.dppAmount,
+        tax_total: totals.taxTotal,
+        tax_mode: totals.taxMode,
+        tax_lines: totals.taxLines,
         refund_account_id: settlement.method === 'refund' ? settlement.refundAccountId : null,
         refund_account_name: settlement.method === 'refund' ? settlement.refundAccountName || null : null,
         target_order_id: settlement.method === 'apply_other_invoice' ? settlement.targetOrderId : null,
@@ -588,6 +637,22 @@ export async function createStandaloneReturnService(
     throw new ReturnError(rpcErr.message || 'Gagal menyimpan Retur Mandiri.', rpcErr.code || 'RPC_ERROR', status)
   }
 
+  const rmaId = rpcRes.rma_id as string
+
+  // Persist optional PKP tax snapshot columns (zero-downtime: tolerates 42703 if Phase 2 SQL not yet applied)
+  if (totals.taxTotal > 0 || totals.taxLines.length > 0) {
+    await supabaseAdmin
+      .from('rma_requests')
+      .update({
+        tax_total: totals.taxTotal,
+        tax_mode: totals.taxMode,
+        tax_lines: totals.taxLines
+      })
+      .eq('id', rmaId)
+      .eq('business_id', businessId)
+      .then(() => undefined, () => undefined)
+  }
+
   // 8. Post-Commit Non-ACID Hooks
   if (settlement.method === 'apply_other_invoice') {
     try {
@@ -596,8 +661,6 @@ export async function createStandaloneReturnService(
       // Non-fatal cache invalidation
     }
   }
-
-  const rmaId = rpcRes.rma_id as string
   const { data: createdRma } = await supabaseAdmin
     .from('rma_requests')
     .select('*, rma_items(*)')

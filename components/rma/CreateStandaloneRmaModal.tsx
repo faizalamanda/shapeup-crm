@@ -18,6 +18,7 @@ import {
   buildStandaloneImpactPreview,
   isGuestCustomerName
 } from '@/lib/rma/standaloneEngine'
+import type { BusinessTaxRate, TaxMode } from '@/lib/taxEngine'
 import {
   RMA_REASONS,
   STANDALONE_DISPOSITION_OPTIONS,
@@ -143,6 +144,7 @@ export function CreateStandaloneRmaModal({ isOpen, onClose, onCreated }: Props) 
   // All Hooks declared unconditionally at top (mobile-modal-ux Rule 10)
   const prevIsOpenRef = useRef(false)
   const idempotencyKeyRef = useRef<string>('')
+  const taxModeTouchedRef = useRef(false)
 
   // Shared 3-Tier Reactive Product Catalog Store ("Sekali Edit, Berubah Semua")
   const { products: rawCatalogProducts } = usePosCatalog(supabase, businessId, {
@@ -173,6 +175,10 @@ export function CreateStandaloneRmaModal({ isOpen, onClose, onCreated }: Props) 
   const [paymentAccounts, setPaymentAccounts] = useState<PaymentAccountOpt[]>([])
   const [otherUnpaidOrders, setOtherUnpaidOrders] = useState<UnpaidOrderOpt[]>([])
   const [approvers, setApprovers] = useState<ApproverOpt[]>([])
+  const [availableTaxes, setAvailableTaxes] = useState<BusinessTaxRate[]>([])
+  const [includeTax, setIncludeTax] = useState(false)
+  const [selectedTaxId, setSelectedTaxId] = useState('')
+  const [taxMode, setTaxMode] = useState<TaxMode>('exclusive')
   const [isOwnerOrAdmin, setIsOwnerOrAdmin] = useState(false)
   const [requiresPinForRefund, setRequiresPinForRefund] = useState(false)
 
@@ -214,6 +220,8 @@ export function CreateStandaloneRmaModal({ isOpen, onClose, onCreated }: Props) 
     setLines([createEmptyLine()])
     setSettlementMethod('refund')
     setTargetOrderId('')
+    setIncludeTax(false)
+    taxModeTouchedRef.current = false
     setShowAdvancedHpp(false)
     setIsPinModalOpen(false)
     setApproverPin('')
@@ -221,7 +229,7 @@ export function CreateStandaloneRmaModal({ isOpen, onClose, onCreated }: Props) 
     setErrorMsg(null)
   }, [isOpen, timezone])
 
-  // Fetch Payment Accounts, Approvers, & Customer's Unpaid Orders
+  // Fetch Payment Accounts, Approvers, Taxes, & Customer's Unpaid Orders
   useEffect(() => {
     if (!isOpen || !businessId) return
     let active = true
@@ -244,6 +252,20 @@ export function CreateStandaloneRmaModal({ isOpen, onClose, onCreated }: Props) 
         if (Array.isArray(json.approvers)) {
           setApprovers(json.approvers)
           setSelectedApproverId((prev) => prev || json.approvers[0]?.id || '')
+        }
+        if (Array.isArray(json.availableTaxes)) {
+          const activeSalesTaxes = (json.availableTaxes as BusinessTaxRate[]).filter(
+            (t) => t.is_active !== false && t.tax_type === 'sales_tax'
+          )
+          setAvailableTaxes(activeSalesTaxes)
+          setSelectedTaxId((prev) =>
+            activeSalesTaxes.some((t) => t.id === prev)
+              ? prev
+              : activeSalesTaxes.find((t) => t.is_default)?.id || activeSalesTaxes[0]?.id || ''
+          )
+        }
+        if (typeof json.defaultTaxInclusive === 'boolean' && !taxModeTouchedRef.current) {
+          setTaxMode(json.defaultTaxInclusive ? 'inclusive' : 'exclusive')
         }
         if (Array.isArray(json.otherUnpaidOrders)) {
           setOtherUnpaidOrders(json.otherUnpaidOrders)
@@ -278,6 +300,11 @@ export function CreateStandaloneRmaModal({ isOpen, onClose, onCreated }: Props) 
     [paymentAccounts, refundAccountId]
   )
 
+  const activeTaxIds = useMemo(
+    () => (includeTax && selectedTaxId ? [selectedTaxId] : []),
+    [includeTax, selectedTaxId]
+  )
+
   // 0ms Isomorphic Live Impact Preview (100% identical to Backend Engine!)
   const preview = useMemo(
     () =>
@@ -300,6 +327,9 @@ export function CreateStandaloneRmaModal({ isOpen, onClose, onCreated }: Props) 
         reasonCode,
         reasonNote,
         restockingFeeInput: restockingFee,
+        availableTaxes,
+        selectedTaxIds: activeTaxIds,
+        taxMode,
         customerName,
         isGuest,
         settlementMethod,
@@ -312,6 +342,9 @@ export function CreateStandaloneRmaModal({ isOpen, onClose, onCreated }: Props) 
       reasonCode,
       reasonNote,
       restockingFee,
+      availableTaxes,
+      activeTaxIds,
+      taxMode,
       customerName,
       isGuest,
       settlementMethod,
@@ -381,6 +414,8 @@ export function CreateStandaloneRmaModal({ isOpen, onClose, onCreated }: Props) 
             reason_code: reasonCode,
             reason_note: reasonNote.trim(),
             restocking_fee: restockingFee,
+            tax_ids: activeTaxIds,
+            tax_mode: taxMode,
             settlement_method: settlementMethod,
             target_order_id:
               settlementMethod === 'apply_other_invoice' ? targetOrderId || null : null,
@@ -449,6 +484,8 @@ export function CreateStandaloneRmaModal({ isOpen, onClose, onCreated }: Props) 
       reasonCode,
       reasonNote,
       restockingFee,
+      activeTaxIds,
+      taxMode,
       settlementMethod,
       targetOrderId,
       refundAccountId,
@@ -836,6 +873,79 @@ export function CreateStandaloneRmaModal({ isOpen, onClose, onCreated }: Props) 
               </div>
             </div>
 
+            {/* Progressive Disclosure: PKP PPN Retur (Default OFF untuk UMKM Non-PKP) */}
+            {availableTaxes.length > 0 && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                <label className="flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={includeTax}
+                    onChange={(e) => setIncludeTax(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  <span className="text-xs font-bold text-slate-800">
+                    Sertakan PPN Retur <span className="text-slate-500 font-medium">(Khusus PKP — Kurangi PPN Keluaran 201200)</span>
+                  </span>
+                </label>
+
+                {includeTax && (
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pt-1 items-end">
+                    <div className="sm:col-span-6">
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        Tarif Pajak Retur
+                      </label>
+                      <select
+                        value={selectedTaxId}
+                        onChange={(e) => setSelectedTaxId(e.target.value)}
+                        className="w-full min-h-[36px] px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-200 bg-white"
+                      >
+                        {availableTaxes.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name} ({t.rate}%{t.dpp_ratio && t.dpp_ratio !== 1 ? ' • DPP Nilai Lain' : ''})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="sm:col-span-6">
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        Mode Harga Input
+                      </label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            taxModeTouchedRef.current = true
+                            setTaxMode('exclusive')
+                          }}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                            taxMode === 'exclusive'
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          Belum Termasuk PPN
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            taxModeTouchedRef.current = true
+                            setTaxMode('inclusive')
+                          }}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                            taxMode === 'inclusive'
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          Sudah Termasuk PPN
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               {/* Card 1: Simpan jadi Saldo Pelanggan */}
               <button
@@ -960,6 +1070,13 @@ export function CreateStandaloneRmaModal({ isOpen, onClose, onCreated }: Props) 
             <div className="text-xs text-slate-800 font-semibold">
               Keuangan: <span className="font-black text-emerald-900">{preview.financialSummary}</span>
             </div>
+            {preview.taxTotal > 0 && (
+              <div className="text-[11px] text-emerald-900/90 font-semibold pt-0.5 tabular-nums">
+                Rincian Pajak PKP: DPP Retur {formatIDR(preview.dppAmount)} + PPN Retur {formatIDR(preview.taxTotal)}
+                {preview.restockingFee > 0 ? ` − Biaya Restocking ${formatIDR(preview.restockingFee)}` : ''}
+                {' = '}Total Kredit {formatIDR(preview.netCreditAmount)}
+              </div>
+            )}
             {preview.blockingReason && (
               <div className="text-xs font-bold text-rose-700 pt-1">{preview.blockingReason}</div>
             )}

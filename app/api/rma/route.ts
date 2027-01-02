@@ -284,14 +284,14 @@ export async function GET(req: Request) {
       posQuery = posQuery.range(0, fetchWindowEnd)
     }
 
-    const [listRes, summaryRes, posListRes, posSummaryRes] = await Promise.all([
+    const [listRes, summaryRes, posListRes, posSummaryRes, parityRes] = await Promise.all([
       query,
       orderId
         ? Promise.resolve({ data: null, error: null })
         : supabaseAdmin
             .from('rma_requests')
             .select(
-              'fulfillment_stage, settlement_stage, net_credit_amount, reason_code'
+              'order_id, fulfillment_stage, settlement_stage, net_credit_amount, reason_code'
             )
             .eq('business_id', businessId)
             .limit(1000),
@@ -306,6 +306,13 @@ export async function GET(req: Request) {
               .select('credit_value, reason_code')
               .eq('business_id', businessId)
               .limit(1000)
+          ).catch(() => ({ data: null, error: null })),
+      orderId
+        ? Promise.resolve({ data: null, error: null })
+        : Promise.resolve(
+            supabaseAdmin.rpc('fn_audit_store_credit_parity', {
+              p_business_id: businessId
+            })
           ).catch(() => ({ data: null, error: null }))
     ])
 
@@ -383,8 +390,13 @@ export async function GET(req: Request) {
             ready_settle: 0,
             settled: 0,
             total_net_credit: 0,
+            standalone_count: 0,
+            standalone_net_credit: 0,
+            linked_count: 0,
+            linked_net_credit: 0,
             top_reason: null
-          }
+          },
+          store_credit_parity: null
         })
       }
       return NextResponse.json({ error: effectiveListError.message }, { status: 500 })
@@ -395,6 +407,10 @@ export async function GET(req: Request) {
     let readySettle = 0
     let settled = 0
     let totalNetCredit = 0
+    let standaloneCount = 0
+    let standaloneNetCredit = 0
+    let linkedCount = 0
+    let linkedNetCredit = 0
     const reasonCounts: Record<string, number> = {}
 
     if (Array.isArray(summaryRes.data)) {
@@ -415,7 +431,15 @@ export async function GET(req: Request) {
         if (r.settlement_stage === 'settled') {
           settled++
         }
-        totalNetCredit += Number(r.net_credit_amount || 0)
+        const netVal = Number(r.net_credit_amount || 0)
+        totalNetCredit += netVal
+        if (!r.order_id) {
+          standaloneCount++
+          standaloneNetCredit += netVal
+        } else {
+          linkedCount++
+          linkedNetCredit += netVal
+        }
         if (r.reason_code) {
           reasonCounts[r.reason_code] = (reasonCounts[r.reason_code] || 0) + 1
         }
@@ -425,7 +449,10 @@ export async function GET(req: Request) {
     if (Array.isArray(posSummaryRes.data)) {
       for (const pr of posSummaryRes.data) {
         settled++
-        totalNetCredit += Number(pr.credit_value || 0)
+        const val = Number(pr.credit_value || 0)
+        totalNetCredit += val
+        linkedCount++
+        linkedNetCredit += val
         if (pr.reason_code) {
           reasonCounts[pr.reason_code] = (reasonCounts[pr.reason_code] || 0) + 1
         }
@@ -477,6 +504,10 @@ export async function GET(req: Request) {
       (!posListRes.error ? (posListRes.count ?? posRows.length) : 0)
 
     const topReasonEntry = Object.entries(reasonCounts).sort((a, b) => b[1] - a[1])[0]
+    const storeCreditParity =
+      !parityRes?.error && parityRes?.data && typeof parityRes.data === 'object'
+        ? parityRes.data
+        : null
 
     return NextResponse.json({
       success: true,
@@ -490,8 +521,13 @@ export async function GET(req: Request) {
         ready_settle: readySettle,
         settled,
         total_net_credit: totalNetCredit,
+        standalone_count: standaloneCount,
+        standalone_net_credit: standaloneNetCredit,
+        linked_count: linkedCount,
+        linked_net_credit: linkedNetCredit,
         top_reason: topReasonEntry ? { code: topReasonEntry[0], count: topReasonEntry[1] } : null
-      }
+      },
+      store_credit_parity: storeCreditParity
     })
   } catch (err: any) {
     if (err instanceof ReturnError) {

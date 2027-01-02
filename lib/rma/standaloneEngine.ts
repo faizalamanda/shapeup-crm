@@ -20,6 +20,12 @@ import {
   type JournalLine
 } from '../pos/returns/engine'
 import {
+  calculateInvoiceTaxes,
+  type BusinessTaxRate,
+  type InvoiceTaxLineSnapshot,
+  type TaxMode
+} from '../taxEngine'
+import {
   RMA_REASON_MAP,
   type StandaloneDisposition,
   type StandaloneSettlementInput
@@ -49,6 +55,10 @@ export interface StandaloneComputedItem extends StandaloneReturnItemInput {
 
 export interface StandaloneTotalsResult {
   items: StandaloneComputedItem[]
+  dppAmount: number
+  taxTotal: number
+  taxMode: TaxMode
+  taxLines: InvoiceTaxLineSnapshot[]
   grossReturnAmount: number
   restockingFee: number
   restockingFeeWaived: boolean
@@ -78,6 +88,9 @@ export interface StandaloneImpactPreview {
   stockMainDelta: number
   stockQuarantineDelta: number
   noStockChangeQty: number
+  dppAmount: number
+  taxTotal: number
+  taxLines: InvoiceTaxLineSnapshot[]
   grossReturnAmount: number
   restockingFee: number
   netCreditAmount: number
@@ -143,12 +156,22 @@ export function calculateStandaloneReturnTotals(params: {
   items: StandaloneReturnItemInput[]
   reasonCode: string
   restockingFeeInput?: number
+  availableTaxes?: BusinessTaxRate[]
+  selectedTaxIds?: string[]
+  taxMode?: TaxMode
 }): StandaloneTotalsResult {
-  const { items, reasonCode, restockingFeeInput = 0 } = params
+  const {
+    items,
+    reasonCode,
+    restockingFeeInput = 0,
+    availableTaxes = [],
+    selectedTaxIds = [],
+    taxMode = 'exclusive'
+  } = params
   const reasonMeta = RMA_REASON_MAP[reasonCode]
   const waiveFee = Boolean(reasonMeta?.waiveFee)
 
-  let grossReturnAmount = 0
+  let rawLineTotal = 0
   const priceWarnings: Array<{ name: string; unitPrice: number; catalogPrice: number }> = []
 
   const computedItems: StandaloneComputedItem[] = items
@@ -171,7 +194,7 @@ export function calculateStandaloneReturnTotals(params: {
         })
       }
 
-      grossReturnAmount += lineRefund
+      rawLineTotal += lineRefund
       return {
         ...it,
         qty,
@@ -182,12 +205,44 @@ export function calculateStandaloneReturnTotals(params: {
       }
     })
 
+  // Optional Sales Tax (PPN) reversal via Single Pure Tax Engine (lib/taxEngine.ts)
+  const salesTaxesOnly = availableTaxes.filter((t) => t.tax_type === 'sales_tax')
+  const activeSelectedTaxIds = selectedTaxIds.filter((id) =>
+    salesTaxesOnly.some((t) => t.id === id)
+  )
+
+  let dppAmount = rawLineTotal
+  let taxTotal = 0
+  let taxLines: InvoiceTaxLineSnapshot[] = []
+  let grossReturnAmount = rawLineTotal
+
+  if (computedItems.length > 0 && activeSelectedTaxIds.length > 0) {
+    const taxCalc = calculateInvoiceTaxes({
+      items: computedItems.map((it) => ({
+        price: it.unitPrice,
+        quantity: it.qty,
+        discount: 0,
+        tax_ids: activeSelectedTaxIds
+      })),
+      availableTaxes: salesTaxesOnly,
+      taxMode
+    })
+    dppAmount = taxCalc.netRevenueSubtotal
+    taxTotal = taxCalc.salesTaxTotal
+    taxLines = taxCalc.taxLines.filter((l) => l.tax_type === 'sales_tax' && l.tax_amount > 0)
+    grossReturnAmount = dppAmount + taxTotal
+  }
+
   const rawFee = waiveFee ? 0 : Math.max(0, round(Number(restockingFeeInput) || 0))
   const restockingFee = Math.min(rawFee, grossReturnAmount)
   const netCreditAmount = Math.max(0, grossReturnAmount - restockingFee)
 
   return {
     items: computedItems,
+    dppAmount,
+    taxTotal,
+    taxMode,
+    taxLines,
     grossReturnAmount,
     restockingFee,
     restockingFeeWaived: waiveFee && Number(restockingFeeInput) > 0,
@@ -212,10 +267,10 @@ export function buildStandaloneReturnJournals(params: {
     | 'returnLoss'
     | 'payable'
     | 'cogs'
-  >
+  > & { salesTaxPayable?: string }
 }): StandaloneJournalBundle {
   const { rmaNumber, customerName, totals, settlement, accounts } = params
-  const { grossReturnAmount, restockingFee, netCreditAmount } = totals
+  const { dppAmount, taxLines, grossReturnAmount, restockingFee, netCreditAmount } = totals
 
   const recognitionLines: JournalLine[] = []
   let settlementJournal: { description: string; lines: JournalLine[] } | null = null
@@ -225,11 +280,25 @@ export function buildStandaloneReturnJournals(params: {
 
   if (grossReturnAmount > 0) {
     // 1. Recognition Journal (ALWAYS contains 'Retur' for Cash Basis compatibility)
-    recognitionLines.push({
-      account_id: accounts.salesReturns,
-      debit: grossReturnAmount,
-      credit: 0
-    })
+    if (dppAmount > 0) {
+      recognitionLines.push({
+        account_id: accounts.salesReturns,
+        debit: dppAmount,
+        credit: 0
+      })
+    }
+
+    // Reverse PPN Keluaran (201200 or validated business tax account_id) for PKP returns
+    for (const tl of taxLines) {
+      if (tl.tax_amount > 0) {
+        const taxAccId = tl.account_id || accounts.salesTaxPayable || accounts.salesReturns
+        recognitionLines.push({
+          account_id: taxAccId,
+          debit: round(tl.tax_amount),
+          credit: 0
+        })
+      }
+    }
 
     if (restockingFee > 0) {
       recognitionLines.push({
@@ -348,6 +417,9 @@ export function buildStandaloneImpactPreview(params: {
   reasonCode: string
   reasonNote: string
   restockingFeeInput?: number
+  availableTaxes?: BusinessTaxRate[]
+  selectedTaxIds?: string[]
+  taxMode?: TaxMode
   customerName: string
   isGuest: boolean
   settlementMethod: 'store_credit' | 'apply_other_invoice' | 'refund'
@@ -358,7 +430,10 @@ export function buildStandaloneImpactPreview(params: {
   const totals = calculateStandaloneReturnTotals({
     items: params.items,
     reasonCode: params.reasonCode,
-    restockingFeeInput: params.restockingFeeInput
+    restockingFeeInput: params.restockingFeeInput,
+    availableTaxes: params.availableTaxes,
+    selectedTaxIds: params.selectedTaxIds,
+    taxMode: params.taxMode
   })
 
   let stockMainDelta = 0
@@ -401,6 +476,9 @@ export function buildStandaloneImpactPreview(params: {
   } else {
     financialSummary = `Pengembalian dana ${fmt(totals.netCreditAmount)} dari ${params.refundAccountName || 'Kas / Bank terpilih'}`
   }
+  if (totals.taxTotal > 0) {
+    financialSummary += ` (termasuk PPN ${fmt(totals.taxTotal)})`
+  }
 
   let blockingReason: string | null = null
   if (totals.items.length === 0) {
@@ -417,6 +495,9 @@ export function buildStandaloneImpactPreview(params: {
     stockMainDelta,
     stockQuarantineDelta,
     noStockChangeQty,
+    dppAmount: totals.dppAmount,
+    taxTotal: totals.taxTotal,
+    taxLines: totals.taxLines,
     grossReturnAmount: totals.grossReturnAmount,
     restockingFee: totals.restockingFee,
     netCreditAmount: totals.netCreditAmount,

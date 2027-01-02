@@ -7,6 +7,7 @@ export * from './types'
 export * from './rmaService'
 export * from './standaloneEngine'
 export * from './standaloneService'
+export * from './creditNotePrint'
 export {
   buildDispositionInventoryLines,
   buildRefundLines,

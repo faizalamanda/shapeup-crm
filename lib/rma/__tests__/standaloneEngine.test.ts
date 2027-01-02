@@ -392,3 +392,99 @@ test('Invariant 8 (Mixed 4-Disposition Return): restock + quarantine + writeoff 
   assert.equal(crCogs, 200_000, 'no_return (3 x 25k = 75k) MUST NOT reverse COGS')
   assert.equal(drMain + drQuar + drLoss, crCogs, 'Total Dr must equal Cr 501000')
 })
+
+test('Invariant 9 (PKP PPN Exclusive 11% + Restocking Fee): Dr 401100 + Dr 201200 === Cr 403000 + Cr 202000', () => {
+  const ppnTax = {
+    id: 'tax-ppn-11',
+    name: 'PPN 11%',
+    short_code: 'PPN',
+    rate: 11,
+    tax_type: 'sales_tax' as const,
+    account_id: 'acc-201200'
+  }
+  const totals = calculateStandaloneReturnTotals({
+    items: [
+      {
+        productId: 'p1',
+        name: 'Mesin Kopi',
+        qty: 1,
+        unitPrice: 100_000,
+        unitCost: 60_000,
+        trackStock: true,
+        disposition: 'restock'
+      }
+    ],
+    reasonCode: 'changed_mind',
+    restockingFeeInput: 10_000,
+    availableTaxes: [ppnTax],
+    selectedTaxIds: ['tax-ppn-11'],
+    taxMode: 'exclusive'
+  })
+
+  assert.equal(totals.dppAmount, 100_000)
+  assert.equal(totals.taxTotal, 11_000)
+  assert.equal(totals.grossReturnAmount, 111_000)
+  assert.equal(totals.netCreditAmount, 101_000)
+
+  const bundle = buildStandaloneReturnJournals({
+    rmaNumber: 'CN-20270102-0009',
+    customerName: 'PT Sejahtera',
+    totals,
+    settlement: { method: 'store_credit', customerId: 'cust-pkp', isGuest: false },
+    accounts: { ...MOCK_ACCOUNTS, salesTaxPayable: 'acc-201200' }
+  })
+
+  const sum = sumLines(bundle.recognitionJournal.lines)
+  assert.equal(sum.debit, 111_000)
+  assert.equal(sum.credit, 111_000)
+  assert.equal(
+    bundle.recognitionJournal.lines.find((l) => l.account_id === 'acc-201200')?.debit,
+    11_000
+  )
+})
+
+test('Invariant 10 (PKP PPN Inclusive 12% DPP 11/12): DPP + PPN === Gross strictly balanced', () => {
+  const ppnDppTax = {
+    id: 'tax-ppn-12-dpp',
+    name: 'PPN 12% (DPP 11/12)',
+    short_code: 'PPN',
+    rate: 12,
+    dpp_ratio: 11 / 12,
+    tax_type: 'sales_tax' as const,
+    account_id: 'acc-201200'
+  }
+  const totals = calculateStandaloneReturnTotals({
+    items: [
+      {
+        productId: 'p1',
+        name: 'Produk PKP',
+        qty: 1,
+        unitPrice: 111_000,
+        unitCost: 50_000,
+        trackStock: true,
+        disposition: 'restock'
+      }
+    ],
+    reasonCode: 'legacy_return',
+    availableTaxes: [ppnDppTax],
+    selectedTaxIds: ['tax-ppn-12-dpp'],
+    taxMode: 'inclusive'
+  })
+
+  assert.equal(totals.dppAmount, 100_000)
+  assert.equal(totals.taxTotal, 11_000)
+  assert.equal(totals.dppAmount + totals.taxTotal, 111_000)
+  assert.equal(totals.netCreditAmount, 111_000)
+
+  const bundle = buildStandaloneReturnJournals({
+    rmaNumber: 'CN-20270102-0010',
+    customerName: 'PT Sejahtera',
+    totals,
+    settlement: { method: 'store_credit', customerId: 'cust-pkp', isGuest: false },
+    accounts: { ...MOCK_ACCOUNTS, salesTaxPayable: 'acc-201200' }
+  })
+
+  const sum = sumLines(bundle.recognitionJournal.lines)
+  assert.equal(sum.debit, 111_000)
+  assert.equal(sum.credit, 111_000)
+})
