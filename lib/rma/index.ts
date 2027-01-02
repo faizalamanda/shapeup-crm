@@ -5,6 +5,8 @@
 
 export * from './types'
 export * from './rmaService'
+export * from './standaloneEngine'
+export * from './standaloneService'
 export {
   buildDispositionInventoryLines,
   buildRefundLines,

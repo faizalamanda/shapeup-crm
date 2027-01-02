@@ -462,6 +462,7 @@ export type ExtendedDisposition =
   | ReturnDisposition
   | 'rtv_vendor'
   | 'lost_in_transit'
+  | 'no_return'
   | 'pending'
 
 /**

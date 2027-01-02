@@ -25,6 +25,32 @@ export type RmaDisposition =
   | 'writeoff'
   | 'rtv_vendor'
   | 'lost_in_transit'
+  | 'no_return'
+
+export type StandaloneDisposition = 'restock' | 'quarantine' | 'writeoff' | 'no_return'
+
+export type StandaloneSettlementInput =
+  | {
+      method: 'store_credit'
+      customerId: string
+      isGuest: false
+    }
+  | {
+      method: 'apply_other_invoice'
+      customerId: string
+      isGuest: false
+      targetOrderId: string
+      targetOrderNumber?: string | null
+      targetOrderOutstanding?: number
+    }
+  | {
+      method: 'refund'
+      refundAccountId: string
+      refundAccountName?: string | null
+      shiftId?: string | null
+      isGuest: boolean
+      customerId: string | null
+    }
 
 export interface RmaReasonOption {
   code: string
@@ -71,6 +97,12 @@ export const RMA_REASONS: RmaReasonOption[] = [
     suggestedDisposition: 'restock'
   },
   {
+    code: 'legacy_return',
+    label: 'Retur Nota Lama / Sebelum Sistem',
+    waiveFee: true,
+    suggestedDisposition: 'restock'
+  },
+  {
     code: 'other',
     label: 'Lainnya',
     waiveFee: false,
@@ -111,8 +143,14 @@ export const RMA_DISPOSITION_OPTIONS: RmaDispositionOption[] = [
   {
     value: 'writeoff',
     shortLabel: 'Rusak Parah — Buang / Rugi',
-    smbDescription: 'Tidak layak jual; dicatat sebagai beban kerugian barang rusak.',
+    smbDescription: 'Tidak layak jual; stok rak utama tidak bertambah.',
     badgeClass: 'bg-rose-50 text-rose-800 border-rose-200'
+  },
+  {
+    value: 'no_return',
+    shortLabel: 'Barang Tidak Dikembalikan',
+    smbDescription: 'Barang tetap di pelanggan; stok gudang tidak berubah.',
+    badgeClass: 'bg-slate-100 text-slate-700 border-slate-300'
   },
   {
     value: 'lost_in_transit',
@@ -122,6 +160,14 @@ export const RMA_DISPOSITION_OPTIONS: RmaDispositionOption[] = [
   }
 ]
 
+export const STANDALONE_DISPOSITION_OPTIONS: RmaDispositionOption[] = RMA_DISPOSITION_OPTIONS.filter(
+  (opt) =>
+    opt.value === 'restock' ||
+    opt.value === 'quarantine' ||
+    opt.value === 'writeoff' ||
+    opt.value === 'no_return'
+)
+
 export const RMA_DISPOSITION_MAP: Record<string, RmaDispositionOption> = Object.fromEntries(
   RMA_DISPOSITION_OPTIONS.map((d) => [d.value, d])
 )
@@ -130,8 +176,8 @@ export interface RmaItemRecord {
   id: string
   rma_id: string
   business_id: string
-  order_id: string
-  order_item_ref: string
+  order_id: string | null
+  order_item_ref: string | null
   product_id: string | null
   variant_id: string | null
   name: string
@@ -151,10 +197,12 @@ export interface RmaItemRecord {
 export interface RmaRequestRecord {
   id: string
   business_id: string
-  order_id: string
+  order_id: string | null
   customer_id: string | null
   rma_number: string
   channel: string
+  is_standalone?: boolean
+  external_reference_no?: string | null
   fulfillment_stage: RmaFulfillmentStage
   settlement_stage: RmaSettlementStage
   settlement_method: RmaSettlementMethod | null
@@ -174,6 +222,10 @@ export interface RmaRequestRecord {
   receipt_transaction_id?: string | null
   disposition_transaction_id?: string | null
   settlement_transaction_id?: string | null
+  void_reason?: string | null
+  voided_at?: string | null
+  voided_by?: string | null
+  void_transaction_id?: string | null
   created_by_name?: string | null
   received_at?: string | null
   inspected_at?: string | null
@@ -181,6 +233,11 @@ export interface RmaRequestRecord {
   created_at: string
   updated_at: string
   rma_items?: RmaItemRecord[]
+  customer?: {
+    id: string
+    name: string
+    phone: string | null
+  } | null
   orders?: {
     id: string
     order_number: string

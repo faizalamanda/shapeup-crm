@@ -267,11 +267,13 @@ export async function GET(req: Request) {
           .eq('settlement_stage', 'pending')
       } else if (stageFilter === 'settled') {
         query = query.eq('settlement_stage', 'settled')
+      } else if (stageFilter === 'standalone') {
+        query = query.eq('is_standalone', true)
       }
 
       if (search) {
         query = query.or(
-          `rma_number.ilike.%${search}%,return_tracking_number.ilike.%${search}%,reason_note.ilike.%${search}%`
+          `rma_number.ilike.%${search}%,return_tracking_number.ilike.%${search}%,reason_note.ilike.%${search}%,external_reference_no.ilike.%${search}%`
         )
         posQuery = posQuery.or(
           `return_number.ilike.%${search}%,reason_note.ilike.%${search}%`
@@ -307,11 +309,66 @@ export async function GET(req: Request) {
           ).catch(() => ({ data: null, error: null }))
     ])
 
-    if (listRes.error) {
+    let effectiveListData = listRes.data
+    let effectiveListCount = listRes.count
+    let effectiveListError = listRes.error
+
+    // Zero-Downtime Fallback: if DB hasn't applied standalone migration yet (42703 on is_standalone / external_reference_no)
+    if (
+      effectiveListError &&
+      (effectiveListError.code === '42703' ||
+        effectiveListError.message?.includes('is_standalone') ||
+        effectiveListError.message?.includes('external_reference_no'))
+    ) {
+      if (stageFilter === 'standalone') {
+        effectiveListData = []
+        effectiveListCount = 0
+        effectiveListError = null
+      } else {
+        let legacyQuery = supabaseAdmin
+          .from('rma_requests')
+          .select(
+            `
+            *,
+            rma_items (*),
+            orders (
+              id, order_number, grand_total, amount_paid, payment_status, status, source_platform,
+              customers (id, name, phone)
+            )
+          `,
+            { count: 'exact' }
+          )
+          .eq('business_id', businessId)
+          .order('created_at', { ascending: false })
+
+        if (stageFilter === 'awaiting_parcel') {
+          legacyQuery = legacyQuery.in('fulfillment_stage', ['requested', 'approved'])
+        } else if (stageFilter === 'needs_qc') {
+          legacyQuery = legacyQuery.eq('fulfillment_stage', 'received_quarantine')
+        } else if (stageFilter === 'ready_settle') {
+          legacyQuery = legacyQuery
+            .in('fulfillment_stage', ['received_quarantine', 'inspected'])
+            .eq('settlement_stage', 'pending')
+        } else if (stageFilter === 'settled') {
+          legacyQuery = legacyQuery.eq('settlement_stage', 'settled')
+        }
+        if (search) {
+          legacyQuery = legacyQuery.or(
+            `rma_number.ilike.%${search}%,return_tracking_number.ilike.%${search}%,reason_note.ilike.%${search}%`
+          )
+        }
+        const retryRes = await legacyQuery.range(0, fetchWindowEnd)
+        effectiveListData = retryRes.data
+        effectiveListCount = retryRes.count
+        effectiveListError = retryRes.error
+      }
+    }
+
+    if (effectiveListError) {
       if (
-        listRes.error.code === 'PGRST205' ||
-        listRes.error.code === '42P01' ||
-        listRes.error.message?.includes('does not exist')
+        effectiveListError.code === 'PGRST205' ||
+        effectiveListError.code === '42P01' ||
+        effectiveListError.message?.includes('does not exist')
       ) {
         return NextResponse.json({
           success: true,
@@ -330,7 +387,7 @@ export async function GET(req: Request) {
           }
         })
       }
-      return NextResponse.json({ error: listRes.error.message }, { status: 500 })
+      return NextResponse.json({ error: effectiveListError.message }, { status: 500 })
     }
 
     let awaitingParcel = 0
@@ -375,7 +432,36 @@ export async function GET(req: Request) {
       }
     }
 
-    const rmaRows = (listRes.data || []) as RmaRequestRecord[]
+    const rawRmaRows = (effectiveListData || []) as RmaRequestRecord[]
+    const standaloneCustIds = Array.from(
+      new Set(
+        rawRmaRows
+          .filter((r) => !r.order_id && isUuid(r.customer_id))
+          .map((r) => r.customer_id as string)
+      )
+    )
+    let standaloneCustMap = new Map<string, { id: string; name: string; phone: string | null }>()
+    if (standaloneCustIds.length > 0) {
+      const { data: custRows } = await supabaseAdmin
+        .from('customers')
+        .select('id, name, phone')
+        .eq('business_id', businessId)
+        .in('id', standaloneCustIds)
+      if (Array.isArray(custRows)) {
+        standaloneCustMap = new Map(
+          (custRows as Array<{ id: string; name: string; phone: string | null }>).map((c) => [
+            c.id,
+            { id: c.id, name: c.name, phone: c.phone || null }
+          ])
+        )
+      }
+    }
+
+    const rmaRows = rawRmaRows.map((r) =>
+      !r.order_id && r.customer_id && standaloneCustMap.has(r.customer_id)
+        ? { ...r, customer: standaloneCustMap.get(r.customer_id) || null }
+        : r
+    )
     const posRows =
       !posListRes.error && Array.isArray(posListRes.data)
         ? (posListRes.data as unknown as PosReturnRow[]).map(normalizePosReturnToRmaRecord)
@@ -387,7 +473,7 @@ export async function GET(req: Request) {
     const pagedRows =
       orderId && isUuid(orderId) ? mergedRows : mergedRows.slice(offset, offset + limit)
     const totalCount =
-      (listRes.count ?? rmaRows.length) +
+      (effectiveListCount ?? rmaRows.length) +
       (!posListRes.error ? (posListRes.count ?? posRows.length) : 0)
 
     const topReasonEntry = Object.entries(reasonCounts).sort((a, b) => b[1] - a[1])[0]

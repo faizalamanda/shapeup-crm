@@ -10,9 +10,11 @@ import PendingReturnsTab from '@/plugins/inventory-reports/components/PendingRet
 import { RMA_REASON_MAP, RmaRequestRecord } from '@/lib/rma/types'
 import { RETURN_REASON_MAP } from '@/lib/pos/returns/types'
 import { RmaDetailModal } from '@/components/rma/RmaDetailModal'
+import { CreateStandaloneRmaModal } from '@/components/rma/CreateStandaloneRmaModal'
 
 type StageTab =
   | 'all'
+  | 'standalone'
   | 'awaiting_parcel'
   | 'needs_qc'
   | 'ready_settle'
@@ -46,6 +48,7 @@ export default function RmaHubPage() {
   const [loading, setLoading] = useState(true)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [selectedRma, setSelectedRma] = useState<RmaRequestRecord | null>(null)
+  const [isStandaloneOpen, setIsStandaloneOpen] = useState(false)
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(searchInput.trim()), 250)
@@ -62,7 +65,9 @@ export default function RmaHubPage() {
       if (stageTab !== 'all') params.set('stage', stageTab)
       if (debouncedSearch) params.set('search', debouncedSearch)
 
-      const res = await fetch(`/api/rma?${params.toString()}`)
+      const res = await fetch(`/api/rma?${params.toString()}`, {
+        headers: businessId ? { 'x-business-id': businessId } : undefined
+      })
       const json = await res.json().catch(() => null)
       if (!res.ok) {
         throw new Error(json?.error || `Gagal memuat daftar RMA (Status: ${res.status})`)
@@ -89,10 +94,16 @@ export default function RmaHubPage() {
   const handleExportExcel = () => {
     if (rmas.length === 0) return
     const rows = rmas.map((r) => ({
-      'No. RMA': r.rma_number,
+      'No. RMA / Credit Note': r.rma_number,
+      Tipe: r.is_standalone || !r.order_id ? 'Retur Mandiri (Tanpa Order)' : 'Dari Order/Invoice',
+      'No. Ref Nota Lama': r.external_reference_no || '-',
       Tanggal: formatDisplayDate(r.created_at, 'datetime', timezone),
       'No. Pesanan / Invoice': r.orders?.order_number || '-',
-      Pelanggan: r.orders?.customers?.name || 'Umum',
+      Pelanggan:
+        r.customer?.name ||
+        r.orders?.customers?.name ||
+        (r.settlement_json as any)?.customer_name ||
+        'Umum',
       Saluran: r.channel,
       Alasan:
         RMA_REASON_MAP[r.reason_code]?.label ||
@@ -122,6 +133,13 @@ export default function RmaHubPage() {
       mobileBackFallback="/onboarding"
       actions={
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setIsStandaloneOpen(true)}
+            className="px-3.5 py-2 text-xs font-extrabold bg-slate-900 hover:bg-slate-800 text-white rounded-xl shadow-2xs transition cursor-pointer"
+          >
+            + Retur Mandiri (Tanpa Order)
+          </button>
           <Link
             href="/orders"
             className="px-3.5 py-2 text-xs font-bold bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl shadow-2xs transition"
@@ -203,6 +221,7 @@ export default function RmaHubPage() {
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
             {[
               { id: 'all', label: 'Semua Tiket RMA' },
+              { id: 'standalone', label: 'Retur Mandiri' },
               { id: 'awaiting_parcel', label: `Menunggu Paket (${summary.awaiting_parcel})` },
               { id: 'ready_settle', label: `Siap Refund / Kredit (${summary.ready_settle})` },
               { id: 'settled', label: `Selesai (${summary.settled})` },
@@ -229,7 +248,7 @@ export default function RmaHubPage() {
                 type="text"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Cari No. RMA / Retur POS, No. Resi, atau catatan..."
+                placeholder="Cari No. RMA / Credit Note, No. Ref Lama, Resi, atau catatan..."
                 className="w-full sm:w-80 text-xs border border-slate-300 rounded-xl px-3.5 py-2 bg-slate-50 focus:bg-white"
               />
               <button
@@ -282,19 +301,28 @@ export default function RmaHubPage() {
                       </td>
                     </tr>
                   ) : (
-                    rmas.map((r) => (
+                    rmas.map((r) => {
+                      const isStandalone = Boolean(r.is_standalone || !r.order_id)
+                      const custName =
+                        r.customer?.name ||
+                        r.orders?.customers?.name ||
+                        (r.settlement_json as any)?.customer_name ||
+                        'Pelanggan Umum'
+                      return (
                       <tr key={r.id} className="hover:bg-slate-50/70 transition">
                         <td className="py-3.5 px-5">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="font-mono font-black text-slate-900">{r.rma_number}</span>
                             <span
                               className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase border ${
-                                r.channel === 'pos'
+                                isStandalone
+                                  ? 'bg-violet-50 text-violet-700 border-violet-200'
+                                  : r.channel === 'pos'
                                   ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
                                   : 'bg-slate-100 text-slate-600 border-slate-200'
                               }`}
                             >
-                              {r.channel === 'pos' ? 'POS' : 'RMA'}
+                              {isStandalone ? 'MANDIRI' : r.channel === 'pos' ? 'POS' : 'RMA'}
                             </span>
                           </div>
                           <div className="text-[11px] text-slate-400 mt-0.5">
@@ -303,10 +331,14 @@ export default function RmaHubPage() {
                         </td>
                         <td className="py-3.5 px-4">
                           <div className="font-extrabold text-blue-700">
-                            #{r.orders?.order_number || '-'}
+                            {isStandalone
+                              ? r.external_reference_no
+                                ? `Ref: ${r.external_reference_no}`
+                                : 'Tanpa Order'
+                              : `#${r.orders?.order_number || '-'}`}
                           </div>
                           <div className="text-[11px] text-slate-600 mt-0.5">
-                            {r.orders?.customers?.name || 'Pelanggan Umum'}
+                            {custName}
                           </div>
                         </td>
                         <td className="py-3.5 px-4 max-w-xs">
@@ -322,14 +354,18 @@ export default function RmaHubPage() {
                         <td className="py-3.5 px-4">
                           <span
                             className={`inline-flex px-2.5 py-1 rounded-full text-[10px] font-extrabold border ${
-                              r.fulfillment_stage === 'inspected'
+                              r.fulfillment_stage === 'cancelled'
+                                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                : r.fulfillment_stage === 'inspected'
                                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                                 : r.fulfillment_stage === 'received_quarantine'
                                 ? 'bg-amber-50 text-amber-800 border-amber-200'
                                 : 'bg-slate-100 text-slate-700 border-slate-200'
                             }`}
                           >
-                            {r.fulfillment_stage === 'inspected'
+                            {r.fulfillment_stage === 'cancelled'
+                              ? 'Dibatalkan (Void)'
+                              : r.fulfillment_stage === 'inspected'
                               ? '✓ Selesai QC'
                               : r.fulfillment_stage === 'received_quarantine'
                               ? '📦 Di Karantina'
@@ -339,12 +375,16 @@ export default function RmaHubPage() {
                         <td className="py-3.5 px-4">
                           <span
                             className={`inline-flex px-2.5 py-1 rounded-full text-[10px] font-extrabold border ${
-                              r.settlement_stage === 'settled'
+                              r.fulfillment_stage === 'cancelled'
+                                ? 'bg-slate-100 text-slate-500 border-slate-200'
+                                : r.settlement_stage === 'settled'
                                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                                 : 'bg-blue-50 text-blue-700 border-blue-200'
                             }`}
                           >
-                            {r.settlement_stage === 'settled'
+                            {r.fulfillment_stage === 'cancelled'
+                              ? 'Void'
+                              : r.settlement_stage === 'settled'
                               ? r.settlement_method === 'apply_other_invoice' ||
                                 (r as any).settlement_json?.requested_method === 'apply_other_invoice'
                                 ? '✓ Potong Nota Lain'
@@ -352,7 +392,7 @@ export default function RmaHubPage() {
                                 ? '✓ Tukar Barang'
                                 : r.credit_memo_amount > 0
                                 ? '✓ Nota Kredit'
-                                : r.store_credit_issued > 0
+                                : r.store_credit_issued > 0 && r.refund_paid_amount <= 0
                                 ? '✓ Saldo Kredit'
                                 : '✓ Refund Lunas'
                               : 'Belum Diselesaikan'}
@@ -371,7 +411,7 @@ export default function RmaHubPage() {
                           </button>
                         </td>
                       </tr>
-                    ))
+                    )})
                   )}
                 </tbody>
               </table>
@@ -386,7 +426,14 @@ export default function RmaHubPage() {
                   Belum ada dokumen RMA pada filter ini.
                 </div>
               ) : (
-                rmas.map((r) => (
+                rmas.map((r) => {
+                  const isStandalone = Boolean(r.is_standalone || !r.order_id)
+                  const custName =
+                    r.customer?.name ||
+                    r.orders?.customers?.name ||
+                    (r.settlement_json as any)?.customer_name ||
+                    'Umum'
+                  return (
                   <div key={r.id} className="p-4 space-y-3">
                     <div className="flex items-start justify-between gap-2">
                       <div>
@@ -396,16 +443,23 @@ export default function RmaHubPage() {
                           </span>
                           <span
                             className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase border ${
-                              r.channel === 'pos'
+                              isStandalone
+                                ? 'bg-violet-50 text-violet-700 border-violet-200'
+                                : r.channel === 'pos'
                                 ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
                                 : 'bg-slate-100 text-slate-600 border-slate-200'
                             }`}
                           >
-                            {r.channel === 'pos' ? 'POS' : 'RMA'}
+                            {isStandalone ? 'MANDIRI' : r.channel === 'pos' ? 'POS' : 'RMA'}
                           </span>
                         </div>
                         <div className="text-[11px] font-bold text-blue-700">
-                          #{r.orders?.order_number || '-'} • {r.orders?.customers?.name || 'Umum'}
+                          {isStandalone
+                            ? r.external_reference_no
+                              ? `Ref: ${r.external_reference_no}`
+                              : 'Tanpa Order'
+                            : `#${r.orders?.order_number || '-'}`}{' '}
+                          • {custName}
                         </div>
                       </div>
                       <div className="font-black text-sm text-slate-900 tabular-nums">
@@ -428,7 +482,7 @@ export default function RmaHubPage() {
                       Buka & Proses RMA
                     </button>
                   </div>
-                ))
+                )})
               )}
             </div>
           </div>
@@ -440,6 +494,17 @@ export default function RmaHubPage() {
         onClose={() => setSelectedRma(null)}
         rma={selectedRma}
         onUpdated={fetchRmas}
+      />
+
+      <CreateStandaloneRmaModal
+        isOpen={isStandaloneOpen}
+        onClose={() => setIsStandaloneOpen(false)}
+        onCreated={(createdRma) => {
+          if (createdRma) {
+            setRmas((prev) => [createdRma, ...prev.filter((x) => x.id !== createdRma.id)])
+          }
+          fetchRmas()
+        }}
       />
     </PageLayout>
   )

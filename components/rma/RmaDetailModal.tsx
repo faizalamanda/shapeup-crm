@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef } from 'react'
 import { FullScreenModal } from '@/components/ui/FullScreenModal'
+import { useModalBackHandler } from '@/hooks/useModalBackHandler'
 import { supabase } from '@/lib/supabase'
 import { useUserContext } from '@/components/UserContext'
 import { formatDisplayDate, DEFAULT_TIMEZONE } from '@/lib/timeUtils'
@@ -58,6 +59,15 @@ export function RmaDetailModal({ isOpen, onClose, rma, onUpdated }: Props) {
   const [submitting, setSubmitting] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [successMsg, setSuccessMsg] = useState<string | null>(null)
+
+  // Standalone Void Sub-Modal (Nested LIFO Back Handler)
+  const [isVoidModalOpen, setIsVoidModalOpen] = useState(false)
+  const [voidReason, setVoidReason] = useState('')
+  const [voiding, setVoiding] = useState(false)
+
+  useModalBackHandler(isVoidModalOpen, () => {
+    if (!voiding) setIsVoidModalOpen(false)
+  })
 
   // Lazy-loaded Tab 2 (Stock Moves) & Tab 3 (Financial Journal) states
   const [stockMoves, setStockMoves] = useState<any[]>([])
@@ -148,7 +158,7 @@ export function RmaDetailModal({ isOpen, onClose, rma, onUpdated }: Props) {
         let query = supabase
           .from('v_stock_moves_ledger')
           .select('*, products(name, sku)')
-          .ilike('reference', `${currentRmaNumber}%`)
+          .ilike('reference', `%${currentRmaNumber}%`)
           .order('created_at', { ascending: false })
 
         if (businessId) {
@@ -174,7 +184,15 @@ export function RmaDetailModal({ isOpen, onClose, rma, onUpdated }: Props) {
     const currentRmaId = rma?.id
     const currentOrderId = rma?.order_id
     const currentRmaNumber = rma?.rma_number
-    if (!isOpen || activeTab !== 'financial_ledger' || !currentRmaId || !currentOrderId) return
+    if (
+      !isOpen ||
+      activeTab !== 'financial_ledger' ||
+      !currentRmaId ||
+      !currentRmaNumber ||
+      (!businessId && !currentOrderId)
+    ) {
+      return
+    }
 
     const cached = journalSwrCache.get(currentRmaId)
     if (cached) {
@@ -194,7 +212,7 @@ export function RmaDetailModal({ isOpen, onClose, rma, onUpdated }: Props) {
 
         if (businessId) {
           query = query.eq('business_id', businessId)
-        } else {
+        } else if (currentOrderId) {
           query = query.eq('order_id', currentOrderId)
         }
 
@@ -306,7 +324,9 @@ export function RmaDetailModal({ isOpen, onClose, rma, onUpdated }: Props) {
   const newGrandEst = Math.max(0, orderGrand - Number(rma.net_credit_amount || 0))
   const refundEligible = Math.max(0, orderPaid - newGrandEst)
 
-  const customerPhone = String(rma.orders?.customers?.phone || '').replace(/[^0-9]/g, '')
+  const customerPhone = String(
+    rma.customer?.phone || rma.orders?.customers?.phone || ''
+  ).replace(/[^0-9]/g, '')
   const itemsSummary = (rma.rma_items || [])
     .map((i) => `${i.name}${i.variant_name ? ` (${i.variant_name})` : ''} x${i.qty}`)
     .join(', ')
@@ -316,14 +336,63 @@ export function RmaDetailModal({ isOpen, onClose, rma, onUpdated }: Props) {
         buildRmaWhatsAppMessage({
           businessName: activeBusiness?.name || 'Toko Kami',
           rmaNumber: rma.rma_number,
-          orderNumber: rma.orders?.order_number || rma.order_id,
-          customerName: rma.orders?.customers?.name,
+          orderNumber:
+            rma.orders?.order_number ||
+            rma.external_reference_no ||
+            rma.order_id ||
+            rma.rma_number,
+          customerName: rma.customer?.name || rma.orders?.customers?.name,
           itemsSummary
         })
       )}`
     : null
 
+  const isStandalone = Boolean(rma.is_standalone || !rma.order_id)
+  const displayCustomerName =
+    rma.customer?.name ||
+    rma.orders?.customers?.name ||
+    (rma.settlement_json as any)?.customer_name ||
+    'Pelanggan Umum'
+
+  const handleVoidStandalone = async () => {
+    if (!businessId || !rma?.id || voiding || voidReason.trim().length < 5) return
+    setVoiding(true)
+    setErrorMsg(null)
+    try {
+      const res = await fetch('/api/rma/standalone/void', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-business-id': businessId
+        },
+        body: JSON.stringify({
+          business_id: businessId,
+          rma_id: rma.id,
+          void_reason: voidReason.trim()
+        })
+      })
+      const json = await res.json().catch(() => null)
+      if (!res.ok) {
+        throw new Error(json?.error || `Gagal membatalkan Retur Mandiri (${res.status})`)
+      }
+      setIsVoidModalOpen(false)
+      setVoidReason('')
+      stockMovesSwrCache.delete(rma.id)
+      journalSwrCache.delete(rma.id)
+      setSuccessMsg('Retur Mandiri berhasil dibatalkan (Void) beserta jurnal & stok pembalik.')
+      try {
+        invalidatePosCatalogCache(businessId, true)
+      } catch {}
+      onUpdated?.()
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Gagal membatalkan Retur Mandiri.')
+    } finally {
+      setVoiding(false)
+    }
+  }
+
   return (
+    <>
     <FullScreenModal
       isOpen={isOpen}
       onClose={onClose}
@@ -331,20 +400,31 @@ export function RmaDetailModal({ isOpen, onClose, rma, onUpdated }: Props) {
       title={
         <div className="flex items-center gap-2 flex-wrap">
           <span className="font-mono font-black text-slate-900">{rma.rma_number}</span>
-          <span className="text-xs font-bold text-slate-500">
-            • Pesanan #{rma.orders?.order_number || '-'}
-          </span>
+          {isStandalone ? (
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-violet-50 text-violet-700 border border-violet-200">
+              Retur Mandiri
+            </span>
+          ) : (
+            <span className="text-xs font-bold text-slate-500">
+              • Pesanan #{rma.orders?.order_number || '-'}
+            </span>
+          )}
+          {isStandalone && rma.external_reference_no && (
+            <span className="text-xs font-bold text-slate-500">
+              • Ref: {rma.external_reference_no}
+            </span>
+          )}
         </div>
       }
       description={
         <span className="text-xs text-slate-500">
-          Pelanggan: <strong className="text-slate-800">{rma.orders?.customers?.name || 'Umum'}</strong> • Dibuat:{' '}
+          Pelanggan: <strong className="text-slate-800">{displayCustomerName}</strong> • Dibuat:{' '}
           {formatDisplayDate(rma.created_at, 'datetime', timezone)}
         </span>
       }
       footer={
         <div className="flex items-center justify-between w-full flex-wrap gap-2">
-          <div>
+          <div className="flex items-center gap-2 flex-wrap">
             {waHref && (
               <a
                 href={waHref}
@@ -354,6 +434,18 @@ export function RmaDetailModal({ isOpen, onClose, rma, onUpdated }: Props) {
               >
                 📲 Chat WA Pelanggan
               </a>
+            )}
+            {isStandalone && rma.fulfillment_stage !== 'cancelled' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setVoidReason('')
+                  setIsVoidModalOpen(true)
+                }}
+                className="px-4 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-extrabold rounded-xl text-xs transition cursor-pointer"
+              >
+                Batalkan (Void)
+              </button>
             )}
           </div>
           <button
@@ -827,6 +919,52 @@ export function RmaDetailModal({ isOpen, onClose, rma, onUpdated }: Props) {
         )}
       </div>
     </FullScreenModal>
+
+    {isVoidModalOpen && (
+      <div className="fixed inset-0 z-[130] bg-slate-900/60 flex items-center justify-center p-4">
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-5 space-y-4">
+          <div>
+            <h3 className="text-sm font-black text-slate-900">
+              Batalkan (Void) Retur Mandiri {rma.rma_number}
+            </h3>
+            <p className="text-xs text-slate-500 mt-1">
+              Sistem akan memposting jurnal pembalik (Same-Date Reversal) dan mengembalikan stok secara append-only tanpa menghapus riwayat audit.
+            </p>
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1.5">
+              Alasan Pembatalan <span className="text-rose-600">*</span>
+            </label>
+            <input
+              type="text"
+              value={voidReason}
+              onChange={(e) => setVoidReason(e.target.value)}
+              placeholder="Minimal 5 karakter (mis. Salah pilih produk / dobel input)"
+              className="w-full min-h-[38px] px-3 py-2 text-xs rounded-lg border border-slate-300"
+            />
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={voiding}
+              onClick={() => setIsVoidModalOpen(false)}
+              className="px-3.5 py-2 rounded-lg text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={voiding || voidReason.trim().length < 5}
+              onClick={handleVoidStandalone}
+              className="px-4 py-2 rounded-lg text-xs font-extrabold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-45 cursor-pointer"
+            >
+              {voiding ? 'Memproses Void...' : 'Ya, Batalkan Retur'}
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+    </>
   )
 }
 
